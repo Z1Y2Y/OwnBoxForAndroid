@@ -33,8 +33,11 @@ class SubscriptionUpdateDialogContractTest {
             // 1. If not byUser (background auto update / app open check), suppress all dialogs completely
             if (!byUser) return
 
-            // 2. If byUser (manual update / update all), always show dialog for each subscription
-            dialogShownList.add(group.displayName())
+            // 2. If byUser (manual update / update all) with changes, show dialog for each subscription
+            // 3. If byUser without changes, show snackbar only (group_no_difference), no dialog
+            if (changed > 0 || duplicate.isNotEmpty() || retained.isNotEmpty()) {
+                dialogShownList.add(group.displayName())
+            }
         }
 
         override suspend fun onUpdateFailure(group: ProxyGroup, message: String) {
@@ -64,7 +67,7 @@ class SubscriptionUpdateDialogContractTest {
     }
 
     @Test
-    fun testUserManualUpdateTriggersDialogEvenWithoutChanges() = runBlocking {
+    fun testUserManualUpdateWithoutChangesShowsNoDialog() = runBlocking {
         val ui = MockUserInterface()
         val group = ProxyGroup(id = 2L, name = "AirportVIP")
 
@@ -80,9 +83,8 @@ class SubscriptionUpdateDialogContractTest {
         )
 
         assertEquals(1, ui.successCalls)
-        // Manual update MUST display dialog to confirm result to user
-        assertEquals(1, ui.dialogShownList.size)
-        assertEquals("AirportVIP", ui.dialogShownList[0])
+        // Manual update without changes shows snackbar only, no dialog
+        assertTrue(ui.dialogShownList.isEmpty())
     }
 
     @Test

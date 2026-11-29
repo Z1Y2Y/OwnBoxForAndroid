@@ -77,22 +77,18 @@ class GroupInterfaceAdapter(val context: ThemedActivity) : GroupManager.Interfac
             ).show()
         }
 
-        val dialogMessage = if (status.isNotBlank()) {
-            status.trim()
-        } else {
-            context.getString(R.string.group_no_difference, group.displayName())
-        }
+        if (hasDiff) {
+            onMainDispatcher {
+                if (context.isFinishing || context.isDestroyed) return@onMainDispatcher
+                delay(500L)
+                if (context.isFinishing || context.isDestroyed) return@onMainDispatcher
 
-        onMainDispatcher {
-            if (context.isFinishing || context.isDestroyed) return@onMainDispatcher
-            delay(500L)
-            if (context.isFinishing || context.isDestroyed) return@onMainDispatcher
-
-            MaterialAlertDialogBuilder(context).setTitle(
-                    context.getString(
-                            R.string.group_diff, group.displayName()
-                    )
-            ).setMessage(dialogMessage).setPositiveButton(android.R.string.ok, null).show()
+                MaterialAlertDialogBuilder(context).setTitle(
+                        context.getString(
+                                R.string.group_diff, group.displayName()
+                        )
+                ).setMessage(status.trim()).setPositiveButton(android.R.string.ok, null).show()
+            }
         }
 
     }
