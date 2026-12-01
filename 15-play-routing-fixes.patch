@@ -1,0 +1,301 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+index 98843952..34045b76 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+@@ -606,8 +606,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+     var subscriptionFilterRegex by profileCacheStore.string(Key.SUBSCRIPTION_FILTER_REGEX)
+     var subscriptionServerDns by profileCacheStore.string(Key.SUBSCRIPTION_SERVER_DNS)
+ 
+-    var rulesFirstCreate by profileCacheStore.boolean("rulesFirstCreate")
+-
+     // var enableTLSFragment by configurationStore.boolean(Key.ENABLE_TLS_FRAGMENT)
+ 
+     var webdavServer: String?
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt b/app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt
+index cc13e5de..d4461e4e 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt
+@@ -192,143 +192,6 @@ object ProfileManager {
+         }
+     }
+ 
+-    suspend fun getRules(): List<RuleEntity> {
+-        var rules = SagerDatabase.rulesDao.allRules()
+-        if (rules.isEmpty() && !DataStore.rulesFirstCreate) {
+-            DataStore.rulesFirstCreate = true
+-            createRule(
+-                RuleEntity(
+-                    name = app.getString(R.string.route_opt_block_quic),
+-                    network = "udp",
+-                    protocol = "quic",
+-                    outbound = -2
+-                )
+-            )
+-            createRule(
+-                RuleEntity(
+-                    name = app.getString(R.string.route_opt_block_ads),
+-                    ruleset = "geosite-category-ads-all",
+-                    outbound = -2
+-                )
+-            )
+-            val fuckedCountry = mutableListOf("cn:中国")
+-            if (Locale.getDefault().country != Locale.CHINA.country) {
+-                // 非中文用户
+-                fuckedCountry += "ir:Iran"
+-                fuckedCountry += "ru:Russia"
+-            }
+-            for (c in fuckedCountry) {
+-                val country = c.substringBefore(":")
+-                val displayCountry = c.substringAfter(":")
+-                //
+-                if (country == "cn") createRule(
+-                    RuleEntity(
+-                        name = app.getString(R.string.route_play_store, displayCountry),
+-                        domains = listOf(
+-                            "geosite:google-play",
+-                            "geosite:google@cn",
+-                            "domain:googleapis.cn",
+-                            "domain:gvt1.com",
+-                            "domain:gvt2.com",
+-                            "domain:gvt3.com",
+-                            "domain:gvt5.com",
+-                            "domain:gvt6.com",
+-                            "domain:gvt7.com",
+-                            "domain:gvt9.com",
+-                            "domain:gvt1-cn.com",
+-                            "domain:gvt2-cn.com",
+-                            "domain:googleusercontent.com",
+-                            "domain:play.googleapis.com",
+-                            "domain:android.clients.google.com",
+-                            "domain:playstoregatewayadapter-pa.googleapis.com",
+-                            "domain:firebaselogging-pa.googleapis.com",
+-                            "domain:ggpht.com",
+-                            "domain:xn--ngstr-lra8j.com",
+-                            "domain:xn--ngstr-cn-8za9o.com"
+-                        ).joinToString("\n"),
+-                        packages = setOf(
+-                            "com.android.vending",
+-                            "com.google.android.gms",
+-                            "com.google.android.gsf",
+-                        )
+-                    ), true
+-                )
+-                createRule(
+-                    RuleEntity(
+-                        name = app.getString(R.string.route_bypass_domain, displayCountry),
+-                        domains = "geosite:$country",
+-                        outbound = -1
+-                    ), false
+-                )
+-                createRule(
+-                    RuleEntity(
+-                        name = app.getString(R.string.route_bypass_ip, displayCountry),
+-                        ip = "geoip:$country",
+-                        outbound = -1
+-                    ), false
+-                )
+-            }
+-            rules = SagerDatabase.rulesDao.allRules()
+-        } else if (rules.isNotEmpty()) {
+-            // Auto-enrich existing Play Store rules for existing users without resetting DB
+-            var needReload = false
+-            rules.forEach { rule ->
+-                val isPlayStoreRule = rule.domains.contains("googleapis.cn") || rule.packages.contains("com.android.vending")
+-                if (isPlayStoreRule) {
+-                    var changed = false
+-                    if (!rule.domains.contains("playstoregatewayadapter-pa.googleapis.com") || !rule.packages.contains("com.google.android.gsf")) {
+-                        val currentDomains = rule.domains.split("\n").map { it.trim() }.filter { it.isNotBlank() }
+-                        val newDomains = listOf(
+-                            "geosite:google-play",
+-                            "geosite:google@cn",
+-                            "domain:googleapis.cn",
+-                            "domain:gvt1.com",
+-                            "domain:gvt2.com",
+-                            "domain:gvt3.com",
+-                            "domain:gvt5.com",
+-                            "domain:gvt6.com",
+-                            "domain:gvt7.com",
+-                            "domain:gvt9.com",
+-                            "domain:gvt1-cn.com",
+-                            "domain:gvt2-cn.com",
+-                            "domain:googleusercontent.com",
+-                            "domain:play.googleapis.com",
+-                            "domain:android.clients.google.com",
+-                            "domain:playstoregatewayadapter-pa.googleapis.com",
+-                            "domain:firebaselogging-pa.googleapis.com",
+-                            "domain:ggpht.com",
+-                            "domain:xn--ngstr-lra8j.com",
+-                            "domain:xn--ngstr-cn-8za9o.com"
+-                        )
+-                        rule.domains = (currentDomains + newDomains).distinct().joinToString("\n")
+-                        rule.packages = rule.packages + setOf(
+-                            "com.android.vending",
+-                            "com.google.android.gms",
+-                            "com.google.android.gsf",
+-                        )
+-                        changed = true
+-                    }
+-                    // Strip legacy injected system download manager packages so domestic DownloadManager downloads are not hijacked
+-                    if (rule.domains.contains("googleapis.cn") &&
+-                        (rule.packages.contains("com.android.providers.downloads") || rule.packages.contains("com.android.providers.downloads.ui"))
+-                    ) {
+-                        rule.packages = rule.packages - setOf(
+-                            "com.android.providers.downloads",
+-                            "com.android.providers.downloads.ui",
+-                        )
+-                        changed = true
+-                    }
+-                    if (changed) {
+-                        SagerDatabase.rulesDao.updateRule(rule)
+-                        needReload = true
+-                    }
+-                }
+-            }
+-            if (needReload) {
+-                rules = SagerDatabase.rulesDao.allRules()
+-            }
+-        }
+-        return rules
+-    }
++    suspend fun getRules(): List<RuleEntity> = SagerDatabase.rulesDao.allRules()
+ 
+ }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+index ac66e41e..2106aaac 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+@@ -2595,31 +2595,6 @@ fun buildConfig(
+                 topRouteRules.addAll(earlyRejectUserRules)
+             }
+ 
+-            // 8. Google Play 防误杀专线保护：置于用户第一条直连/绕过规则之前（避免覆盖用户自定义节点分流，同时防止被 geosite:cn 截断）
+-            if (!DataStore.globalMode) {
+-                val googlePlayRouteRules = buildList {
+-                    add(Rule_DefaultOptions().apply {
+-                        domain_suffix = GOOGLE_PLAY_DOMAIN_SUFFIXES
+-                        outbound = mainProxyTag
+-                    })
+-                    if (isVPN) {
+-                        add(Rule_DefaultOptions().apply {
+-                            package_name = listOf(
+-                                "com.android.vending",
+-                                "com.google.android.gms",
+-                                "com.google.android.gsf",
+-                            )
+-                            outbound = mainProxyTag
+-                        })
+-                    }
+-                }
+-                val firstUserDirectIdx = (userRulesStartIndex until route.rules.size).firstOrNull { idx ->
+-                    val r = route.rules[idx] as? Rule_DefaultOptions
+-                    r != null && (r.outbound == TAG_BYPASS || r.outbound == TAG_DIRECT)
+-                } ?: route.rules.size
+-                route.rules.addAll(firstUserDirectIdx, googlePlayRouteRules)
+-            }
+-
+             // 9. 智能分流模式下本国主流服务静态直连兜底规则（置于所有用户/智能分流规则之后）
+             if (isSmartRouting) {
+                 route.rules.add(Rule_DefaultOptions().apply {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt
+index 79919184..3b9aba0f 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt
+@@ -265,7 +265,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
+                     .setPositiveButton(R.string.yes) { _, _ ->
+                         runOnDefaultDispatcher {
+                             SagerDatabase.rulesDao.reset()
+-                            DataStore.rulesFirstCreate = false
+                             ruleAdapter.reload()
+                             autoReloadServiceIfStarted()
+                         }
+diff --git a/app/src/main/res/menu/add_profile_menu.xml b/app/src/main/res/menu/add_profile_menu.xml
+index 485accf4..f71ceb48 100644
+--- a/app/src/main/res/menu/add_profile_menu.xml
++++ b/app/src/main/res/menu/add_profile_menu.xml
+@@ -148,7 +148,6 @@
+             <group android:id="@+id/group_actions_ops">
+                 <item
+                     android:id="@+id/action_batch_multiselect"
+-                    android:icon="@drawable/solar_checklist_minimalistic_linear"
+                     android:title="@string/action_batch_multiselect" />
+                 <item
+                     android:id="@+id/action_export"
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt
+index 26b1d9b4..a26179dc 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt
+@@ -38,7 +38,7 @@ class ConfigBuilderRouteIssuesTest {
+     }
+ 
+     @Test
+-    fun topRouteRulesAndPlayAndDomesticPriorityPreserveCustomRules() {
++    fun topRouteRulesWithoutPlayInterceptionAndDomesticPriorityPreserveCustomRules() {
+         val text = resolveSourceFile("src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt").readText()
+         val topRouteStart = text.indexOf("val topRouteRules =")
+         assertTrue("Expected topRouteRules builder block", topRouteStart >= 0)
+@@ -46,20 +46,30 @@ class ConfigBuilderRouteIssuesTest {
+         val blockQuicIf = text.indexOf("if (DataStore.blockQuic)", topRouteStart)
+         val sniffIf = text.indexOf("if (needSniff)", topRouteStart)
+         val rejectBucketAdd = text.indexOf("topRouteRules.addAll(earlyRejectUserRules)", topRouteStart)
+-        val playSuffixAdd = text.indexOf("domain_suffix = GOOGLE_PLAY_DOMAIN_SUFFIXES", topRouteStart)
+-        val firstUserDirectLookup = text.indexOf("val firstUserDirectIdx =", topRouteStart)
+         val smartDomesticGuard = text.indexOf("if (isSmartRouting)", topRouteStart)
+         val domesticAdd = text.indexOf("domain_suffix = domesticCoreDomainSuffixes", smartDomesticGuard)
+ 
+         assertTrue("Expected DataStore.blockQuic toggle guard", blockQuicIf >= 0)
+         assertTrue("Expected needSniff guard in topRouteRules", sniffIf >= 0)
+         assertTrue("Expected earlyRejectUserRules injection in topRouteRules", rejectBucketAdd >= 0)
+-        assertTrue("Expected suffix-based Google Play protection rule", playSuffixAdd >= 0)
+-        assertTrue("Expected firstUserDirectIdx lookup so user proxy rules precede Play fallback", firstUserDirectLookup >= 0)
+         assertTrue("Expected domesticCoreDomainSuffixes scoped to isSmartRouting", smartDomesticGuard >= 0 && domesticAdd > smartDomesticGuard)
+ 
+-        assertTrue("needSniff must precede Google Play rules", sniffIf < playSuffixAdd)
+-        assertTrue("Google Play protection must precede smart domestic fallback", playSuffixAdd < domesticAdd)
++        // .85 behaviour: no built-in Google Play route rule may intercept user rules.
++        // GOOGLE_PLAY_DOMAIN_SUFFIXES is only used by the DNS rule (dns-remote), which
++        // lives before the route-rules section; nothing after topRouteRules may reference it.
++        assertFalse(
++            "Built-in Google Play route rule must be gone (no firstUserDirectIdx lookup)",
++            text.contains("val firstUserDirectIdx ="),
++        )
++        assertTrue(
++            "Google Play DNS rule (dns-remote) must still exist",
++            text.contains("domain_suffix = GOOGLE_PLAY_DOMAIN_SUFFIXES"),
++        )
++        assertTrue(
++            "Google Play suffix list must only be used by the DNS rule, before the route-rules section",
++            text.indexOf("domain_suffix = GOOGLE_PLAY_DOMAIN_SUFFIXES") < topRouteStart &&
++                text.indexOf("domain_suffix = GOOGLE_PLAY_DOMAIN_SUFFIXES", topRouteStart) < 0,
++        )
+         assertTrue(
+             "Smart routing must keep its own ordering without routing reject rules into earlyRejectUserRules",
+             text.contains("if (!isSmartRouting && routingAction == \"reject\")"),
+@@ -79,7 +89,7 @@ class ConfigBuilderRouteIssuesTest {
+     }
+ 
+     @Test
+-    fun downloadManagerRemovedFromRoutingRulesWhilePreservedInTunWhitelist() {
++    fun downloadManagerNotInjectedIntoRoutingRulesWhilePreservedInTunWhitelist() {
+         val configBuilder = resolveSourceFile("src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt").readText()
+         val profileManager = resolveSourceFile("src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt").readText()
+         val vpnService = resolveSourceFile("src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt").readText()
+@@ -88,15 +98,11 @@ class ConfigBuilderRouteIssuesTest {
+             "ConfigBuilder must not force com.android.providers.downloads into user rule packages",
+             configBuilder.contains("com.android.providers.downloads"),
+         )
+-        val beforeStripSection = profileManager.substringBefore("Strip legacy injected system download manager packages")
++        // .85 behaviour: getRules() is a plain allRules() passthrough — nothing injects
++        // DownloadManager into rule packages, so there is nothing to strip either.
+         assertFalse(
+-            "ProfileManager default rule definitions/upgrades must not inject com.android.providers.downloads",
+-            beforeStripSection.contains("com.android.providers.downloads"),
+-        )
+-        assertTrue(
+-            "ProfileManager must actively strip legacy com.android.providers.downloads from existing Play Store rules",
+-            profileManager.contains("rule.packages = rule.packages - setOf(") &&
+-                profileManager.contains("\"com.android.providers.downloads\""),
++            "ProfileManager must not mention com.android.providers.downloads at all (no injection, no strip)",
++            profileManager.contains("com.android.providers.downloads"),
+         )
+         assertTrue(
+             "VpnService TUN whitelist must keep DownloadManager allowed so Play Store downloads keep working",

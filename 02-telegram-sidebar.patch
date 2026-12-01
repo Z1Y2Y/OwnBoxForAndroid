@@ -1,0 +1,41 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+@@ -1086,11 +1019,6 @@ class MainActivity : ThemedActivity(),
+             }
+             R.id.nav_tools -> displayFragment(ToolsFragment())
+             R.id.nav_logcat -> displayFragment(LogcatFragment())
+-            R.id.nav_faq -> {
+-                launchCustomTab("https://t.me/OwnBoxs")
+-                return false
+-            }
+-
+             R.id.nav_docs -> displayFragment(DocsFragment())
+ 
+             R.id.nav_about -> displayFragment(AboutFragment())
+diff --git a/app/src/main/res/menu/main_drawer_menu.xml b/app/src/main/res/menu/main_drawer_menu.xml
+--- a/app/src/main/res/menu/main_drawer_menu.xml
++++ b/app/src/main/res/menu/main_drawer_menu.xml
+@@ -23,9 +23,5 @@
+     <group
+         android:id="@+id/misc"
+         android:checkableBehavior="single">
+-        <item
+-            android:id="@+id/nav_diagnostics"
+-            android:icon="@drawable/ic_baseline_health_and_safety_24"
+-            android:title="@string/menu_diagnostics" />
+         <item
+             android:id="@+id/nav_connections"
+@@ -55,9 +50,9 @@
+         android:id="@+id/about"
+         android:checkableBehavior="single">
+         <item
+-            android:id="@+id/nav_faq"
+-            android:icon="@drawable/baseline_send_24"
+-            android:title="@string/menu_community" />
++            android:id="@+id/nav_diagnostics"
++            android:icon="@drawable/ic_baseline_health_and_safety_24"
++            android:title="@string/menu_diagnostics" />
+         <item
+             android:id="@+id/nav_docs"
+             android:icon="@drawable/ic_baseline_import_contacts_24"

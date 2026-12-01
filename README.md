@@ -1,0 +1,420 @@
+# 要求—文件对照表（OwnBox 补丁集）
+
+底包：Own716/OwnBoxForAndroid **v26.11.24**，commit `86b6c31a`。
+参考：MyBox .85，commit `db83f95f`（Z1Y2Y/OwnBoxForAndroid `mybox` 分支）。
+移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）。
+正式版修复后状态：26.11.24.5，formal-26.11.24 分支 HEAD `bd6103c4`
+（远程 `191caa18`；26.11.24.1 的 Play 修复 3 项 + 26.11.24.2 的 B-list 修复 6 项
++ 26.11.24.3 的订阅无变化不弹对话框 1 项 + 26.11.24.4 的工具页底部遮挡修复 1 项
++ 26.11.24.5 的自定义图标页底部遮挡修复 1 项，
+见 15、16、17、18、19）。
+要求来源：`~/workspace/ownbox/REQUIREMENTS-26.11.24.md`（15 项）。
+
+应用顺序：`00a → 00 → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19`
+（无 12、无 15，见下）。20 块均已 `git apply --check` 通过；20 块全贴后与正式版
+26.11.24.5 树对比，仅差 9 个正式版身份文件 + 1 行残留（见“校验结果”）。
+
+行数统计口径：`+` 新增行 / `-` 删除行（按补丁文件实测；`00a` 为整文件行尾改写，
+`+`/`-` 相等不代表无变化）。
+
+## 00a-strings-crlf-to-lf.patch（前置，非要求）
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/res/values/strings.xml | +1653 / -1653 |
+| app/src/main/res/values-zh-rCN/strings.xml | +1574 / -1574 |
+
+底包两个 strings.xml 是 CRLF，test6 是 LF（port(c) 三方合并时被统一）。本补丁只做
+整文件 CRLF→LF，不改任何内容，必须最先贴，否则所有 strings 内容 hunk 都贴不上。
+若新底包的 strings.xml 已是 LF，本补丁 `git apply --check` 会失败——属正常，直接跳过。
+
+## 00-test-identity.patch（测试版身份）
+
+12 个文件，+304 / -41。
+
+| 文件 | 说明 |
+|---|---|
+| .github/workflows/test1-artifact-only.yml（新增） | Test1 Artifact Only 工作流，只出 artifact |
+| app/build.gradle.kts | arm64-only 等构建配置 |
+| app/src/main/java/io/nekohasekai/sagernet/Constants.kt | 包名/应用名常量 |
+| app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgetProvider.kt | 小部件包名 |
+| app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgets.kt | 小部件包名 |
+| app/src/main/res/xml/shortcuts.xml | 快捷方式 targetPackage |
+| app/src/test/java/io/nekohasekai/sagernet/ui/dashboard/DashboardManagerTest.kt | com.ownbox.app→com.ownbox.test1 单行 |
+| buildSrc/src/main/kotlin/Helpers.kt | 版本号等 |
+| libcore/build.sh | 构建脚本 |
+| nb4a.properties | PACKAGE_NAME / VERSION_NAME / VERSION_CODE |
+| app/src/main/res/values/strings.xml（+12 / -12） | app_name/app_name_long、widget 名等 OwnBox→MyBoxTest；另含 lan_sharing / notification_permission_rationale 文案内的 OwnBox→MyBoxTest 改名（确属身份改名，非合并噪音） |
+| app/src/main/res/values-zh-rCN/strings.xml（+10 / -10） | 同上（另含 ignore_battery_optimizations_summary） |
+
+注意：本补丁是**测试版身份**（包名 com.ownbox.test1、应用名 MyBoxTest）。
+正式版不要直接贴它——正式版身份（包名 com.ownbox.fork、应用名 MyBox、版本
+26.11.24/2667）按 formal-26.11.24 的做法单独改，见《换底包操作手册》。
+
+## 01-theme.patch（要求 1：主题/颜色/图标/开关/文字亮度同 .85）
+
+42 个文件，+295 / -378。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | 抽屉恢复、顶部栏/抽屉图标、refreshNavMenu 去 connectionsMonitor 参数 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt | 主题相关 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt | 删 1 行 |
+| app/src/main/res/values/themes.xml | 主题色值 |
+| app/src/main/res/layout/layout_main.xml | 抽屉标题 OwnBox→MyBox（bef5f812 主题提交，非 00） |
+| app/src/main/res/menu/main_drawer_menu.xml | nav_connections 取消隐藏 + 换图标（另见 02：同一 hunk 内 nav_diagnostics 的 4 行删除归 02，见“拆分说明”） |
+| app/src/main/res/menu/add_profile_menu.xml | 菜单图标 |
+| app/src/main/res/drawable/ic_connection_close.xml（新增） | 连接页关闭图标（被 connections.xml 菜单引用） |
+| app/src/main/res/drawable/ic_platform_*.xml（新增 10 个） | chatgpt / claude / disney / gemini / netflix / prime / spotify / tiktok / wikipedia / youtube 平台图标（矢量版） |
+| app/src/main/res/drawable-nodpi/ic_platform_*.png（删除 10 个） | 同名 PNG 旧图标删除（被上面 10 个矢量图标取代） |
+| app/src/main/res/drawable/baseline_construction_24.xml 等 13 个 xml | 图标矢量微调（另见清单：实际 14 个改 xml，含 baseline_construction_24.xml） |
+
+## 02-telegram-sidebar.patch（要求 2：删侧边栏 Telegram 开关，保留关于页链接）
+
+2 个文件，+3 / -12。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | 删 nav_telegram 相关 5 行 |
+| app/src/main/res/menu/main_drawer_menu.xml | 删 misc 组 nav_diagnostics 4 行（hunk 0 拆分，见“拆分说明”）+ diagnostics 移到 about 组（hunk 1，+3 / -3） |
+
+## 03-strategy-group.patch（要求 3：策略组只留 .85 的 5 项策略下拉）
+
+25 个文件，+3276 / -49。最大的一块。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt | 5 策略映射（leastPing→urltest，其余→loadbalance）、v11 序列化 |
+| app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java | legacy/sticky/front-landing 字段（hunk 0 打包，见“混合 hunk”） |
+| app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt | 成员解析 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt | 策略组页重写（“选择方式”行移除等） |
+| app/src/main/res/values/arrays.xml | 策略下拉 5 项 |
+| app/src/main/res/xml/balancer_preferences.xml | 策略组偏好 |
+| app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | 策略组相关存储 |
+| libcore/protocol/loadbalance/outbound.go | loadbalance 实现 |
+| libcore/protocol/urltest/outbound.go | urltest 实现 |
+| libcore/protocol/autoselect/outbound.go、options.go | autoselect（仅作策略组底层） |
+| libcore/protocol/appsticky/store.go（新增）及 store_test.go | sticky 存储（libcore 侧） |
+| buildScript/lib/core/get_source.sh | 取源码脚本 |
+| buildScript/lib/core/test_patches.sh（新增） | 补丁测试脚本 |
+| app/src/test/.../BalancerBeanMigrationTest.kt、BalancerMemberResolverTest.kt、ConfigBuilderAutoSelectTest.kt、ConfigBuilderLoadBalanceTest.kt | 测试 |
+| libcore/protocol/loadbalance/*_test.go、autoselect/sticky_by_app_test.go、urltest 相关 | libcore 测试 |
+| app/src/main/res/values/strings.xml、values-zh-rCN/strings.xml | group_is_url_test/sum、group_is_load_balance/sum、route_invalid_outbound_warning、route_probe_failed_no_fallback、connection_test_url_single、connection_test_tcp_ping_single（各 +8） |
+
+## 04-strategy-retained.patch（要求 4：保留其他可用策略组功能）
+
+3 个文件，+14 / -1。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt | 混搭预览、指定节点、国家筛选、测速项等保留项 |
+| app/src/main/res/values/strings.xml、values-zh-rCN/strings.xml | balancer_preview_summary_mixed_extra、balancer_tolerance_unit（各 +2） |
+
+## 05-balance-switch.patch（要求 5：“在最佳配置之间分配流量”开关）
+
+1 个文件，+13 / -3。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt | 有策略时隐藏、无策略时保留 |
+
+## 06-dead-features.patch（要求 6：死功能修复 N1–N5 + F1/F2）
+
+6 个文件，+299 / -8。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt | N1–N5 修复 |
+| app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt | N4 门控按 .85 放开：非 GROUP 类型忽略 front/landing 开关，仅 TYPE_GROUP 生效等 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | F1：插件缺失对话框补回取消按钮 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatter.kt（新增） | chainList() 定义（F2 的链显示函数；文件主体是 test5 的，port(a) 原版只有 format()） |
+| app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatterTest.kt（新增） | chainList 测试（含 test5 新增的一节，另 3 节 port(a) format() 测试随文件走） |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt | 配套测试 |
+
+注意：`ConnectionChainFormatter.kt` 归 06（定义 chainList），而调用它的两个位置
+（ConnectionsFragment 里 libcore 路径与 Clash 路径的两处调用）归 09。06 先于 09
+应用，顺序自洽。
+
+## 07-settings-title.patch（要求 7：策略组页标题“自动选择”→“策略组设置”）
+
+1 个文件，+8 / -1。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt | 标题改名 |
+
+## 08-sticky-switches.patch（要求 8：两个粘性开关移到“配置”下、“高级”上）
+
+3 个文件，+28 / -0。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/res/xml/balancer_preferences.xml | 两个开关位置（order 9500/9501） |
+| app/src/main/res/values/strings.xml、values-zh-rCN/strings.xml | balancer_sticky_by_app/sum、balancer_persist_sticky_by_app/sum（各 +4，含 test5 两次中文文案改写：“节点”→“代理”） |
+
+## 09-connection-chain.patch（要求 9：分连接行显示完整代理链）
+
+11 个文件，+563 / -55。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionAddressFormatter.kt（新增） | 地址格式化 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionsFragment.kt | 链显示调用点（libcore 路径与 Clash 路径两个调用点，归一处） |
+| app/src/main/res/menu/connections.xml（新增） | 连接页菜单（刷新 + 全部关闭） |
+| app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionAddressFormatterTest.kt（新增） | 测试 |
+| libcore/box.go | ActiveOutbound 字段（链显示的 libcore 侧） |
+| buildScript/lib/core/patches/v1.15.0-alpha.13/active-outbound-runtime.patch 等 4 个（新增） | libcore 补丁：active-outbound、clashapi connections 测试、route outbound group handler、resolve_outbound 测试 |
+| app/src/main/res/values/strings.xml、values-zh-rCN/strings.xml | connections_* 通用键整块（各 +35，见“混合说明”） |
+
+## 10-connection-icons-layout.patch（要求 10：应用图标准确、行距拉开、无截断）
+
+4 个文件，+320 / -111。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionPackageResolver.kt（新增） | 按 UID/进程提示解析应用包名（解决共享 UID 兄弟应用图标错位） |
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionsFragment.kt | resolveAppDisplay 重写、ViewHolder 字段 + bind 重写 |
+| app/src/main/res/layout/item_connection.xml | 行布局重写（拉开间距、包名行、conn_time 上下文） |
+| app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionPackageResolverTest.kt（新增） | 测试 |
+
+## 11-connection-traffic.patch（要求 11：上传/下载流量，速率 + 累计，▲▼ 三角）
+
+1 个文件，+36 / -0。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionsFragment.kt | 仅 formatShortSize + buildTrafficText（CF hunk 1 的 traffic 部分，拆分成功） |
+
+**11 的其余部分随其他补丁走（拆分限制，见“不能干净拆分的项”）：**
+- `item_connection.xml` 的 conn_traffic 行 → 在 10 的 hunk 2 里；
+- `ConnectionsFragment` 的 `traffic.text = buildTrafficText` 调用、ViewHolder 的 traffic 字段 → 在 10 的 hunk 9（bind 重写）里；
+- 字符串 `connections_item_traffic`、`connections_detail_traffic`、`connections_status_active` → 在 09 的 strings hunk 16 里。
+
+## 12-connection-time（要求 12：连接时间，同 .24）
+
+**无补丁。** 底包 .24 本就含 `conn_time`（layout 第 72 行、ConnectionsFragment bind
+行）；test3 删了它，test6 又加回来，底包→test6 净 diff 为 0。`conn_time` 只作为上下文
+出现在 ConnectionsFragment hunk 9 与 item_connection.xml hunk 1 里。换底包时无需任何
+操作（新底包若自带 conn_time，直接保留；若上游删了它，再按 test6 的恢复方式补回）。
+
+## 13-ipv6.patch（要求 13：IPv6 节点可测速、可用，同 .85）
+
+5 个文件，+332 / -13。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt | IPv6 相关 |
+| app/src/main/java/io/nekohasekai/sagernet/fmt/DirectIpv6DnsPolicy.kt（新增） | 直连 IPv6 DNS 策略 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/DirectIpv6DnsPolicyTest.kt（新增） | 测试 |
+| libcore/protocol/urltest/probe.go、probe_test.go | IPv6 探测 |
+
+## 14-smart-routing.patch（要求 14：分应用智能分流，同 .85）
+
+11 个文件，+439 / -57。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/route/PerAppRoutePolicy.kt（新增） | 分应用路由策略 |
+| app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt | 智能分流规则 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt | VPN 服务侧 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/AppManagerActivity.kt | 应用管理页 |
+| app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | 存储 |
+| app/src/main/java/io/nekohasekai/sagernet/Constants.kt | 常量 |
+| app/src/main/res/layout/layout_apps.xml、layout_apps_item.xml | 布局 |
+| app/src/test/java/io/nekohasekai/sagernet/route/PerAppRoutePolicyTest.kt（新增） | 测试 |
+| app/src/main/res/values/strings.xml、values-zh-rCN/strings.xml | smart_app_route_policy_* 10 键、24 键移位块（见下）、rr_apps_modes（Root TUN 措辞，归属未完全确定，见下） |
+
+## 15-learn-from-connections（要求 15：从连接中学习移植）
+
+**已搁置，无补丁。** 用户 2026-11-27 明确“5先不做”。
+唯一相关改动是 test5 把策略组页的“从连接中学习”开关隐藏（`balancer_preferences.xml`
+1 行 `app:isPreferenceVisible="false"`），该行被有意排除在补丁集之外（见“残留”），
+不随任何补丁贴上——开关在 test6 里是隐藏且无功能的，.85 本来就没有这功能。
+
+## 15-play-routing-fixes.patch（正式版修复 26.11.24.1：Play 路由三项，按 .85）
+
+6 个文件，+23 / -183。来源：正式分支 `f80efbd2`（父提交 `ce11233b` 的身份改动已排除；
+`nb4a.properties` 版本名与工作流期望值不进补丁，正式版按 formal 分支的做法单独改）。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt（+0 / -25） | 删内置 Play 路由规则整块（“8. Google Play 防误杀专线保护”，含 firstUserDirectIdx）；常量与 DNS 专线规则（:2461，dns-remote）保留 |
+| app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt（+1 / -138） | getRules() 整段（首次创建播种 + auto-enrich）→ 一行 allRules()，回 .85 语义；删了就是删了，不再恢复 |
+| app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt（+0 / -2） | 删 rulesFirstCreate 字段（随 getRules 整段删除而无用） |
+| app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt（+0 / -1） | “重置路由”不再写 rulesFirstCreate = false |
+| app/src/main/res/menu/add_profile_menu.xml（+0 / -1） | “多选”删图标（solar_checklist_minimalistic_linear），与下方文字对齐 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt（+22 / -16） | 两个测试改名并按 .85 行为改断言（Play 路由规则不存在、DNS 规则仍在、下载管理器不注入） |
+
+注意：ProfileManager 的 auto-enrich 块里还含下载管理器路由剥离（B-list 第 5 项的
+5(a)），随整段删除自动消失；16 的第 5 项只需删 VpnService 一处。
+
+## 16-blist-routing-fixes.patch（正式版修复 26.11.24.2：B-list 六项，按 .85）
+
+15 个文件，+69 / -128。来源：正式分支 `be8b784c`（父提交 `f80efbd2`；
+`nb4a.properties` 版本名不进补丁）。**必须在 15 之后贴**（DataStore /
+ConfigBuilder / ConfigBuilderRouteIssuesTest 三处与 15 同文件、顺序衔接）。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt（+14 / -43） | ① QUIC 规则块删除；② AdGuard 域名/IP 各删 1 行（DNS 隔离规则本身保留）；③ reject 提前桶删除（声明 + 分流 + 插入，add 改回 route.rules）；④ Telegram 三变体自动补全删 8 行；⑤ Play DNS 专线改 append（保留 27 后缀单条规则）；⑥ 补 .85 规则 7（port 53 / protocol dns → 主代理） |
+| app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt（+0 / -1） | 删 blockQuic 字段 |
+| app/src/main/java/io/nekohasekai/sagernet/Constants.kt（+0 / -1） | 删 BLOCK_QUIC 常量（注意：同文件的 broadcast 动作 test1→fork 是正式版身份，不在本补丁里） |
+| app/src/main/res/xml/settings_core.xml（+0 / -7） | 删“拦截 QUIC”开关 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/settings/CoreSettingsFragment.kt（+0 / -1） | 删开关监听行 |
+| app/src/main/java/io/nekohasekai/sagernet/utils/BackupCodec.kt（+0 / -1） | 删备份映射行 |
+| app/src/main/res/values/strings.xml、values-zh-rCN/strings.xml（各 +0 / -2） | 删 block_quic / block_quic_summary；孤儿文案 route_opt_block_quic 按 .85 留着不动（同文件的 MyBoxTest→MyBox 是正式版身份，不在本补丁里） |
+| app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt（+0 / -11） | 删 TUN 白名单自动追加块（vending 勾选时追加 downloads/gsf/gms） |
+| app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt（+0 / -9） | SYSTEM_EXCLUDED_PACKAGES 缩减为 .85 的 11 项（去掉 downloads 等 9 项） |
+| app/src/main/java/io/nekohasekai/sagernet/ui/DocsCatalog.kt（+13 / -15） | 两处过时文案同步改：QUIC 推荐删除、Play 下载联动改为手动勾选 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt（+23 / -17）、GoogleRouteRuleTest.kt（+5 / -4）、SmartRouteRulesTest.kt（+13 / -10）、BackupCompatibilityTest.kt（+1 / -4） | 测试按 .85 行为改 |
+
+## 17-subscription-no-change-dialog.patch（正式版修复 26.11.24.3：订阅更新无变化不弹居中对话框，按 .85）
+
+2 个文件，+19 / -21。来源：正式分支 `a55ab43e`（父提交 `aef46cbb`；
+`nb4a.properties` 版本名与工作流期望值不进补丁，正式版按 formal 分支的做法单独改）。
+**必须在 16 之后贴**（15、16 未碰这两个文件，顺序上只需在 16 之后）。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/group/GroupInterfaceAdapter.kt（+9 / -13） | `onUpdateSuccess()` 里弹居中对话框的 `onMainDispatcher { … MaterialAlertDialogBuilder … }` 一段用 `if (hasDiff)` 包起来，无变化时不弹对话框；对话框消息简化为 `status.trim()`（无变化时回退到 `group_no_difference` 的 `dialogMessage` 分支随之删除）。其余不动：`if (!byUser) return`、两个 snackbar 分支、500ms 延迟、isFinishing/isDestroyed 保护 |
+| app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateDialogContractTest.kt（+10 / -8） | 旧行为测试按新行为改断言：`testUserManualUpdateTriggersDialogEvenWithoutChanges` → `testUserManualUpdateWithoutChangesShowsNoDialog`（无变化只弹 snackbar、不弹对话框）；mock 的对话框守卫与正式版 `hasDiff` 同义（`changed > 0 \|\| duplicate.isNotEmpty() \|\| retained.isNotEmpty()`） |
+
+等价性说明：正式版 `hasDiff`（`changed > 0 || status.isNotBlank() || duplicate.isNotEmpty() || retained.isNotEmpty()`）
+与 .85 无变化条件（`changed == 0 && duplicate.isEmpty() && retained.isEmpty()`）的否定等价
+（RawUpdater 里 `changed` 只在新增/更新/删除时递增），所以直接用现成的 `hasDiff` 作守卫即可。
+.85 的同一函数无变化时只弹 snackbar（`group_no_difference`）、有变化时先弹 snackbar
+（`group_updated`）1000ms 后再弹对话框；正式版保留自己的 500ms 延迟与 isFinishing/isDestroyed
+保护，只改“无变化不弹对话框”这一点。
+
+## 18-backup-window-insets.patch（正式版修复 26.11.24.4：工具页底部按钮被导航栏遮挡，按 .85）
+
+1 个文件，+3 / -0。来源：正式分支 `f16c40ab`（父提交 `a55ab43e`；
+`nb4a.properties` 版本名与工作流期望值不进补丁，正式版按 formal 分支的做法单独改）。
+**必须在 17 之后贴**（15、16、17 未碰这个文件，顺序上只需在 17 之后）。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/BackupFragment.kt（+3 / -0） | 恢复 .85 的 3 行：`import androidx.core.view.ViewCompat`、`import io.nekohasekai.sagernet.widget.ListListener`，以及 `onViewCreated` 里 `LayoutBackupBinding.bind(view)` 之后加 `ViewCompat.setOnApplyWindowInsetsListener(binding.root, ListListener)` |
+
+根因：移植时漏带了 .85 的这 3 行（`git log -S ListListener` 证实 test1 历史中从未出现过）。
+`ThemedActivity.kt:71` 全应用 edge-to-edge（`setDecorFitsSystemWindows(window, false)`），
+`ListListener`（`widget/WindowInsetsListeners.kt:8-12`）把视图底部 padding 设为实时导航栏高度；
+`BackupFragment` 的根视图是 `layout_backup.xml` 的 `ScrollView`，对它设 bottom padding 会扩大
+滚动范围，让最后一个按钮（`restore_from_webdav`）滚到导航栏上方。布局改动无法在无真机环境里
+看效果，需用户安装后真机确认。
+
+注意：`CustomIconFragment` 在 .85 里同样没修（同病），见 19 号补丁；
+网络 tab 有写死的 80dp paddingBottom，动它反而会坏事，同样不动。
+
+---
+
+## 19-custom-icon-window-insets.patch（正式版修复 26.11.24.5：自定义图标页底部按钮被导航栏遮挡，照搬备份页做法）
+
+1 个文件，+3 / -0。来源：正式分支 `bd6103c4`（父提交 `f16c40ab`；
+`nb4a.properties` 版本名与工作流期望值不进补丁，正式版按 formal 分支的做法单独改）。
+**必须在 18 之后贴**（15、16、17、18 未碰这个文件，顺序上只需在 18 之后）。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/CustomIconFragment.kt（+3 / -0） | 照搬备份页（18 号补丁）的做法：`import androidx.core.view.ViewCompat`、`import io.nekohasekai.sagernet.widget.ListListener`，以及 `onViewCreated` 里 `LayoutCustomIconBinding.bind(view)` 之后加 `ViewCompat.setOnApplyWindowInsetsListener(binding.root, ListListener)` |
+
+根因：.85 的 `CustomIconFragment.kt` 与正式版逐字相同，.85 里就没有 insets 处理，
+不是移植漏带；修法是照搬备份页的 3 行。`ThemedActivity.kt:71` 全应用 edge-to-edge
+（`setDecorFitsSystemWindows(window, false)`），`ListListener`
+（`widget/WindowInsetsListeners.kt:8-12`）把视图底部 padding 设为实时导航栏高度；
+`CustomIconFragment` 的根视图是 `layout_custom_icon.xml` 的 `ScrollView`，对它设
+bottom padding 会扩大滚动范围，让最后一个按钮（`btn_apply_pack`“应用此图标包”）
+滚到导航栏上方。布局改动无法在无真机环境里看效果，需用户安装后真机确认。
+网络 tab 有写死的 80dp paddingBottom，同样不动。
+
+---
+
+## 拆分说明（成功拆分的 hunk）
+
+- **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
+  拆成两个子 hunk——10 取 resolveAppDisplay 部分（body 0–68，另补尾部上下文
+  `}`/空行/`parseChainsList` 三行作锚点），11 取 formatShortSize + buildTrafficText
+  部分（body 69–107）。两者均已验证可独立贴上。
+- **main_drawer_menu.xml hunk 0**：02 取删 nav_diagnostics 的 4 行，01 取
+  nav_connections 取消隐藏 + 换图标。02 因此完整（含 hunk 1 的 diagnostics 移到
+  about 组），不再出现 nav_diagnostics 重复。
+- **en strings.xml hunk 0**：00 取 app_name/app_name_long 改值 4 行，14 取其后新增的
+  24 键移位块。zh 文件无 app_name 改值，hunk 0 整体归 14。
+
+## 混合 hunk（按多数行归属，余部随 hunk 走）
+
+- BalancerSettingsActivity hunk 10/11/12/15：混有 03/05/06/07 的行，整体归 03。
+- BalancerBean hunk 0：legacy/sticky/front-landing 字段打包，整体归 03。
+- BalancerSettingsActivity hunk 12：另含 sticky 开关联动（persist），随 03 走。
+- ConnectionsFragment hunk 3 / hunk 7：同一改动的两个调用点（libcore 路径 / Clash
+  路径），整体归 09；chainList() 定义在 06 的 ConnectionChainFormatter.kt 里。
+- strings.xml 内容 hunk 16（connections_* 整块 35 键）：整体归 09，内含 11 的
+  3 个流量键（connections_item_traffic、connections_detail_traffic、
+  connections_status_active）。
+- strings.xml 24 键移位块（hunk 0 新增 / hunk 14 删除，同一批键换位置）：
+  整体归 14。其中 12 键是分应用智能分流（smart_route_country、smart_country_*、
+  status_*），另 12 键是个人资料排序（action_paste、reorder_* 等，port(c) 合并
+  带入，与 15 项要求无直接关系，随 14 走）。
+- rr_apps_modes 改值：归 14（Root TUN 分应用说明，port(c) 带入，归属未完全确定，
+  但与 14 的分应用主题最接近）。
+- ConnectionChainFormatterTest.kt：整体归 06（test5 新增 chainList 一节，另 3 节
+  port(a) format() 测试随文件走）。
+
+## 不能干净拆分的项（已说明原因，未硬凑）
+
+- **ConnectionsFragment hunk 9（ViewHolder 字段 + bind 重写）**：10、09、11 三组
+  的行交错在同一 hunk 内（packageName 字段、traffic 字段、chains.text、
+  traffic.text、rule/download/upload 删除彼此相邻，中间无未改动的上下文行隔开；
+  且 11 的字段子 hunk 会横跨 10 的 packageName 插入点，单独贴不上）。整体归 10；
+  09 的 chains.text、11 的 traffic.text 与 traffic 字段随 hunk 走。
+- **item_connection.xml hunk 2（行布局三处替换）**：10（conn_network/package 行）、
+  11（conn_traffic 行）、09（conn_chains 行）三组相邻，11 的子 hunk 无尾部上下文
+  可锚定（后邻是 09 的删除行），单独贴不上。整体归 10；09 的 conn_chains 行、
+  11 的 conn_traffic 行随 hunk 走。
+- 上述两处若将来要再拆，需按“补丁应用顺序”算上下文（后贴的补丁要把先贴补丁已
+  插入的行当作上下文），本次未做，保持整体归属 + 本表注明。
+
+## 残留（已知、未进补丁）
+
+- `balancer_preferences.xml` 1 行（`app:isPreferenceVisible="false"`，第 15 项
+  的开关隐藏）：有意排除。全贴后与 test6 的唯一差异就是这一行。换底包时如需
+  同样隐藏该开关，手动加这一行；如第 15 项将来要做，应先实现功能再决定开关去留。
+- TYPE_GROUP + front/landing 开关关闭时，预览仍排除 front/landing 实体而构建不
+  排除（.85 预览同样如此，未改动）。
+- sticky 诊断（libcore P3）未移植；共享 UID 图标可能显示错的兄弟应用；
+  “Play 商店”链头语义未定；字体亮度需真机并排对比。
+
+## 校验结果
+
+- 15 块补丁（00a、00、01–11、13、14）按顺序对全新底包 `git apply --check` 全部通过，
+  逐块 `git apply` 成功。
+- 全贴后与 test6 树对比：文件数相同（1328 / 1328），仅差上面“残留”里的 1 行。
+- 二进制文件：10 个 ic_platform_*.png 删除保留了完整 index 行（git apply 要求），
+  已验证可贴上。
+- 17 块补丁（00a、00、01–11、13、14、15、16）按顺序对全新底包 `git apply --check`
+  全部通过，逐块 `git apply` 成功。
+- 17 块全贴后与正式版 26.11.24.2 树对比：文件数相同（1328 / 1328），差异仅 10 个文件：
+  9 个正式版身份文件（`.github/workflows/test1-artifact-only.yml`、`Constants.kt`、
+  `OwnBoxWidgetProvider.kt`、`OwnBoxWidgets.kt`、`values/strings.xml`、
+  `values-zh-rCN/strings.xml`、`shortcuts.xml`、`DashboardManagerTest.kt`、
+  `nb4a.properties`——其中 `Constants.kt` 与两个 `strings.xml` 的差异经逐行核对
+  仅为 `ce11233b` 的身份 hunk，其余文件仅为身份/版本号改动）+ 上面“残留”里的
+  `balancer_preferences.xml` 1 行。
+- 18 块补丁（00a、00、01–11、13、14、15、16、17）按顺序对全新底包 `git apply --check`
+  全部通过，逐块 `git apply` 成功。
+- 18 块全贴后与正式版 26.11.24.3 树对比：文件数相同（1329 / 1329），差异仅上面
+  同样的 10 个文件（9 个正式版身份文件 + `balancer_preferences.xml` 1 行残留）；
+  其中 `Constants.kt` 与两个 `strings.xml` 的差异仍仅为 `ce11233b` 的身份 hunk，
+  `nb4a.properties` 的差异仅为包名/版本号（test1 / 26.11.24-test6 vs fork / 26.11.24.3）。
+- 19 块补丁（00a、00、01–11、13、14、15、16、17、18）按顺序对全新底包 `git apply --check`
+  全部通过，逐块 `git apply` 成功。
+- 19 块全贴后与正式版 26.11.24.4 树对比：文件数相同（1329 / 1329），差异仅上面
+  同样的 10 个文件（9 个正式版身份文件 + `balancer_preferences.xml` 1 行残留）；
+  其中 `Constants.kt` 与两个 `strings.xml` 的差异仍仅为 `ce11233b` 的身份 hunk，
+  `nb4a.properties` 的差异仅为包名/版本号（test1 / 26.11.24-test6 vs fork / 26.11.24.4）。
+- 20 块补丁（00a、00、01–11、13、14、15、16、17、18、19）按顺序对全新底包 `git apply --check`
+  全部通过，逐块 `git apply` 成功。
+- 20 块全贴后与正式版 26.11.24.5 树对比：文件数相同（1329 / 1329），差异仅上面
+  同样的 10 个文件（9 个正式版身份文件 + `balancer_preferences.xml` 1 行残留）；
+  其中 `Constants.kt` 与两个 `strings.xml` 的差异仍仅为 `ce11233b` 的身份 hunk，
+  `nb4a.properties` 的差异仅为包名/版本号（test1 / 26.11.24-test6 vs fork / 26.11.24.5）。

@@ -1,0 +1,1391 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
+@@ -1239,36 +1239,6 @@ class ConfigurationFragment @JvmOverloads constructor(
+         )
+     }
+ 
+-    private fun resolveTopBarIconTint(ctx: Context): Int {
+-        val isBlack = Theme.isBlackTheme(ctx)
+-        val isNight = Theme.usingNightMode(ctx)
+-        return when {
+-            isBlack -> Color.WHITE
+-            isNight -> Color.parseColor("#94A3B8")
+-            else -> Color.parseColor("#475569")
+-        }
+-    }
+-
+-    private fun applyTopBarIconTint(iconColor: Int) {
+-        if (!isToolbarInitialized) return
+-        (toolbar as? com.google.android.material.appbar.MaterialToolbar)?.setNavigationIconTint(iconColor)
+-        toolbar.navigationIcon?.let {
+-            val tinted = it.mutate()
+-            DrawableCompat.setTint(tinted, iconColor)
+-            toolbar.navigationIcon = tinted
+-        }
+-        toolbar.overflowIcon?.let {
+-            val tinted = it.mutate()
+-            DrawableCompat.setTint(tinted, iconColor)
+-            toolbar.overflowIcon = tinted
+-        }
+-        tintMenuIcons(toolbar.menu, iconColor)
+-        val searchItem = toolbar.menu.findItem(R.id.action_search)
+-        val sv = (searchItem?.actionView as? SearchView) ?: toolbar.findViewById<SearchView>(R.id.action_search)
+-        sv?.findViewById<ImageView>(androidx.appcompat.R.id.search_button)?.setColorFilter(iconColor)
+-        sv?.findViewById<ImageView>(androidx.appcompat.R.id.search_mag_icon)?.setColorFilter(iconColor)
+-        sv?.findViewById<ImageView>(androidx.appcompat.R.id.search_close_btn)?.setColorFilter(iconColor)
+-    }
+ 
+     private var tabCapsuleDrawable: SingleFloatingCapsuleDrawable? = null
+     private var tabCapsuleStyleKey: String? = null
+@@ -1380,7 +1350,6 @@ class ConfigurationFragment @JvmOverloads constructor(
+             shadowBaseColor = shadowBaseColor,
+             isDark = isBlack || isNight,
+         )
+-        applyTopBarIconTint(resolveTopBarIconTint(ctx))
+ 
+         // 2. Style Inner Active Sliding Pill & Text colors
+         val capsuleBg: Int
+@@ -1463,7 +1432,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+             showSoftKeyboard(editText)
+         }
+ 
+-        val iconColor = resolveTopBarIconTint(ctx)
++        val iconColor = textColor
+         val closeBtn = searchView.findViewById<ImageView>(androidx.appcompat.R.id.search_close_btn)
+         closeBtn?.setColorFilter(iconColor)
+ 
+@@ -1701,7 +1670,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+                 view.findViewById<View>(R.id.toolbar_title_view)?.visibility = View.GONE
+                 toolbar.menu.findItem(R.id.action_add)?.isVisible = false
+                 toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = false
+-                toolbar.menu.findItem(R.id.action_locate_active_profile)?.isVisible = false
++                toolbar.menu.findItem(R.id.action_speed_test_group)?.isVisible = false
+                 toolbar.title = null
+                 updateSearchMaxWidth(searchView)
+                 updateToolbarMenuTitles()
+@@ -1709,7 +1678,12 @@ class ConfigurationFragment @JvmOverloads constructor(
+                 // Show back navigation arrow on the toolbar for clear exit path
+                 if (!select) {
+                     val searchContext = requireContext()
+-                    val iconTint = resolveTopBarIconTint(searchContext)
++                    val iconTint = when {
++                        Theme.isBlackTheme(searchContext) -> Color.WHITE
++                        Theme.isWhiteTheme(searchContext) -> Color.parseColor("#212121")
++                        Theme.isLightGrayTheme(searchContext) -> Color.parseColor("#1F2937")
++                        else -> searchContext.getColorAttr(android.R.attr.textColorPrimary)
++                    }
+                     (toolbar as? com.google.android.material.appbar.MaterialToolbar)?.setNavigationIconTint(iconTint)
+                     toolbar.setNavigationIcon(R.drawable.baseline_arrow_back_24)
+                     toolbar.navigationIcon?.let {
+@@ -2330,7 +2304,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+         customTitle?.text = getString(R.string.reorder_mode_title)
+ 
+         toolbar.setNavigationIcon(R.drawable.baseline_arrow_back_24)
+-        val iconColor = resolveTopBarIconTint(requireContext())
++        val iconColor = requireContext().getColorAttr(android.R.attr.textColorPrimary)
+         toolbar.navigationIcon?.let {
+             val tinted = it.mutate()
+             androidx.core.graphics.drawable.DrawableCompat.setTint(tinted, iconColor)
+@@ -2343,7 +2317,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+         toolbar.menu.findItem(R.id.action_search)?.isVisible = false
+         toolbar.menu.findItem(R.id.action_add)?.isVisible = false
+         toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = false
+-        toolbar.menu.findItem(R.id.action_locate_active_profile)?.isVisible = false
++        toolbar.menu.findItem(R.id.action_speed_test_group)?.isVisible = false
+         toolbar.menu.findItem(R.id.action_misc)?.isVisible = false
+ 
+         toolbar.menu.findItem(R.id.action_reorder_save)?.let {
+@@ -2362,7 +2336,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+         customTitle?.text = getString(R.string.app_name)
+ 
+         toolbar.setNavigationIcon(R.drawable.ic_navigation_menu)
+-        val iconColor = resolveTopBarIconTint(requireContext())
++        val iconColor = requireContext().getColorAttr(android.R.attr.textColorPrimary)
+         toolbar.navigationIcon?.let {
+             val tinted = it.mutate()
+             androidx.core.graphics.drawable.DrawableCompat.setTint(tinted, iconColor)
+@@ -2375,7 +2349,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+         toolbar.menu.findItem(R.id.action_search)?.isVisible = true
+         toolbar.menu.findItem(R.id.action_add)?.isVisible = true
+         toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = true
+-        toolbar.menu.findItem(R.id.action_locate_active_profile)?.isVisible = true
++        toolbar.menu.findItem(R.id.action_speed_test_group)?.isVisible = true
+         toolbar.menu.findItem(R.id.action_misc)?.isVisible = true
+ 
+         toolbar.menu.findItem(R.id.action_reorder_save)?.isVisible = false
+@@ -2558,7 +2532,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+         customTitle?.text = if (count > 0) getString(R.string.batch_selected_count, count) else getString(R.string.action_batch_multiselect)
+ 
+         toolbar.setNavigationIcon(R.drawable.baseline_arrow_back_24)
+-        val iconColor = resolveTopBarIconTint(requireContext())
++        val iconColor = requireContext().getColorAttr(android.R.attr.textColorPrimary)
+         toolbar.navigationIcon?.let {
+             val tinted = it.mutate()
+             androidx.core.graphics.drawable.DrawableCompat.setTint(tinted, iconColor)
+@@ -2571,7 +2545,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+         toolbar.menu.findItem(R.id.action_search)?.isVisible = false
+         toolbar.menu.findItem(R.id.action_add)?.isVisible = false
+         toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = false
+-        toolbar.menu.findItem(R.id.action_locate_active_profile)?.isVisible = false
++        toolbar.menu.findItem(R.id.action_speed_test_group)?.isVisible = false
+         toolbar.menu.findItem(R.id.action_misc)?.isVisible = false
+         toolbar.menu.findItem(R.id.action_reorder_save)?.isVisible = false
+ 
+@@ -2607,7 +2581,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+         customTitle?.text = getString(R.string.app_name)
+ 
+         toolbar.setNavigationIcon(R.drawable.ic_navigation_menu)
+-        val iconColor = resolveTopBarIconTint(requireContext())
++        val iconColor = requireContext().getColorAttr(android.R.attr.textColorPrimary)
+         toolbar.navigationIcon?.let {
+             val tinted = it.mutate()
+             androidx.core.graphics.drawable.DrawableCompat.setTint(tinted, iconColor)
+@@ -2620,7 +2594,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+         toolbar.menu.findItem(R.id.action_search)?.isVisible = true
+         toolbar.menu.findItem(R.id.action_add)?.isVisible = true
+         toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = true
+-        toolbar.menu.findItem(R.id.action_locate_active_profile)?.isVisible = true
++        toolbar.menu.findItem(R.id.action_speed_test_group)?.isVisible = true
+         toolbar.menu.findItem(R.id.action_misc)?.isVisible = true
+ 
+         listOf(
+@@ -3195,10 +3169,6 @@ class ConfigurationFragment @JvmOverloads constructor(
+                 return true
+             }
+ 
+-            R.id.action_locate_active_profile -> {
+-                locateActiveProfile()
+-                return true
+-            }
+ 
+             R.id.action_speed_test_group -> {
+                 confirmSpeedTest()
+@@ -6639,7 +6609,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+             }
+             toolbar.menu.findItem(R.id.action_add)?.isVisible = true
+             toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = true
+-            toolbar.menu.findItem(R.id.action_locate_active_profile)?.isVisible = true
++            toolbar.menu.findItem(R.id.action_speed_test_group)?.isVisible = true
+             toolbar.title = null
+ 
+             if (!select) {
+@@ -6649,7 +6619,11 @@ class ConfigurationFragment @JvmOverloads constructor(
+                 }
+             }
+ 
+-            applyTopBarIconTint(resolveTopBarIconTint(cancelContext))
++            toolbar.navigationIcon?.let {
++                val tinted = it.mutate()
++                DrawableCompat.setTint(tinted, primaryColor)
++                toolbar.navigationIcon = tinted
++            }
+             adjustToolbarActionButtons()
+ 
+             val imm = requireContext().getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+@@ -149,19 +149,11 @@ class MainActivity : ThemedActivity(),
+             binding.drawerLayout.removeView(binding.navView)
+         }
+         val drawerFactor = UiScaleManager.drawerFactor()
+-        val baseDrawerWidthDp = 265f
+         val drawerWidth = minOf(
+-            (baseDrawerWidthDp * resources.displayMetrics.density * drawerFactor.coerceIn(0.8f, 1.15f)).toInt(),
+-            resources.displayMetrics.widthPixels - (72 * resources.displayMetrics.density).toInt(),
++            (320f * resources.displayMetrics.density * drawerFactor.coerceIn(0.8f, 1.15f)).toInt(),
++            resources.displayMetrics.widthPixels - (56 * resources.displayMetrics.density).toInt(),
+         )
+         drawerRoot.layoutParams = drawerRoot.layoutParams.apply { width = drawerWidth }
+-        val drawerRadius = resources.getDimension(R.dimen.drawer_corner_radius)
+-        drawerRoot.outlineProvider = object : android.view.ViewOutlineProvider() {
+-            override fun getOutline(view: View, outline: android.graphics.Outline) {
+-                outline.setRoundRect(-drawerRadius.toInt(), 0, view.width, view.height, drawerRadius)
+-            }
+-        }
+-        drawerRoot.clipToOutline = true
+         drawerRoot.elevation = dp(8).toFloat()
+         if (drawerFactor != 1.0f) {
+             drawerSettingsButton.scaleX = drawerFactor
+@@ -289,7 +281,7 @@ class MainActivity : ThemedActivity(),
+             onNewIntent(intent)
+         }
+ 
+-        refreshNavMenu(DataStore.enableClashAPI, DataStore.enableConnectionsMonitor)
++        refreshNavMenu(DataStore.enableClashAPI)
+ 
+         // sdk 33 notification
+         if (Build.VERSION.SDK_INT >= 33) {
+@@ -326,7 +318,7 @@ class MainActivity : ThemedActivity(),
+ 
+         checkClipboardOnResume()
+         binding.stats.refreshDisplay()
+-        refreshNavMenu(DataStore.enableClashAPI, DataStore.enableConnectionsMonitor)
++        refreshNavMenu(DataStore.enableClashAPI)
+         updateProxyModeCard()
+     }
+ 
+@@ -426,12 +418,8 @@ class MainActivity : ThemedActivity(),
+         }
+     }
+ 
+-    fun refreshNavMenu(
+-        clashApi: Boolean = DataStore.enableClashAPI,
+-        connectionsMonitor: Boolean = DataStore.enableConnectionsMonitor,
+-    ) {
++    fun refreshNavMenu(clashApi: Boolean = DataStore.enableClashAPI) {
+         navigation.menu.findItem(R.id.nav_dashboard)?.isVisible = clashApi
+-        navigation.menu.findItem(R.id.nav_connections)?.isVisible = connectionsMonitor
+         rebuildDrawerItems()
+     }
+ 
+@@ -695,7 +686,7 @@ class MainActivity : ThemedActivity(),
+             val row = LinearLayout(this).apply {
+                 orientation = LinearLayout.HORIZONTAL
+                 gravity = Gravity.CENTER_VERTICAL
+-                setPadding(dp(14), 0, dp(14), 0)
++                setPadding(dp(13), 0, dp(12), 0)
+                 isClickable = true
+                 isFocusable = true
+                 tag = item.itemId
+@@ -711,13 +702,12 @@ class MainActivity : ThemedActivity(),
+                 bottomMargin = dp(5)
+             }
+             row.background = drawerRowBackground(selected = item.isChecked)
+-            val contentColor = resolveDrawerItemContentColor(selected = item.isChecked)
+ 
+             val icon = ImageView(this).apply {
+                 scaleType = ImageView.ScaleType.CENTER_INSIDE
+                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                 val iconDrawable = item.icon?.mutate()
+-                iconDrawable?.setTint(contentColor)
++                iconDrawable?.setTint(getColorAttr(R.attr.colorOnSurfaceVariant))
+                 setImageDrawable(iconDrawable)
+             }
+             row.addView(icon, LinearLayout.LayoutParams(iconSize, iconSize))
+@@ -725,8 +715,8 @@ class MainActivity : ThemedActivity(),
+             val title = TextView(this).apply {
+                 text = item.title
+                 textSize = 16f * drawerFactor
+-                setTextColor(contentColor)
+-                typeface = Typeface.create("sans-serif-medium", if (item.isChecked) Typeface.BOLD else Typeface.NORMAL)
++                setTextColor(getColorAttr(R.attr.colorOnSurface))
++                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                 maxLines = 1
+                 ellipsize = android.text.TextUtils.TruncateAt.END
+@@ -740,16 +730,6 @@ class MainActivity : ThemedActivity(),
+         drawerMenuItems.post { drawerMenuScroll.requestLayout() }
+     }
+ 
+-    private fun resolveDrawerItemContentColor(selected: Boolean): Int {
+-        val isBlack = Theme.isBlackTheme(this)
+-        val isNight = Theme.usingNightMode(this)
+-        return when {
+-            isBlack -> if (selected) Color.WHITE else Color.parseColor("#A1A1AA")
+-            isNight -> if (selected) Color.parseColor("#E2E8F0") else Color.parseColor("#94A3B8")
+-            else -> Color.parseColor("#475569")
+-        }
+-    }
+-
+     private fun updateDrawerItemSelection(selectedId: Int) {
+         for (index in 0 until drawerMenuItems.childCount) {
+             val row = drawerMenuItems.getChildAt(index) as? LinearLayout ?: continue
+@@ -757,11 +737,9 @@ class MainActivity : ThemedActivity(),
+             val selected = itemId == selectedId
+             row.isSelected = selected
+             row.background = drawerRowBackground(selected)
+-            val contentColor = resolveDrawerItemContentColor(selected)
+-            (row.getChildAt(0) as? ImageView)?.drawable?.setTint(contentColor)
+-            val titleView = row.getChildAt(1) as? TextView
+-            titleView?.setTextColor(contentColor)
+-            titleView?.typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
++            (row.getChildAt(0) as? ImageView)?.drawable?.setTint(
++                getColorAttr(if (selected) R.attr.colorOnSurface else R.attr.colorOnSurfaceVariant)
++            )
+         }
+         updateProxyModeCard()
+     }
+@@ -821,28 +799,6 @@ class MainActivity : ThemedActivity(),
+         drawerMenuItems.addView(proxyModeView)
+     }
+ 
+-    private fun createActiveModeToggleBackground(accentColor: Int, isDark: Boolean): RippleDrawable {
+-        val density = resources.displayMetrics.density
+-        val strokePx = (1.5f * density).toInt().coerceAtLeast(1)
+-        val fill = GradientDrawable().apply {
+-            shape = GradientDrawable.RECTANGLE
+-            cornerRadius = dp(12).toFloat()
+-            setColor(ColorUtils.setAlphaComponent(accentColor, if (isDark) 36 else 22))
+-            setStroke(strokePx, accentColor)
+-        }
+-        val ripple = ColorUtils.setAlphaComponent(accentColor, 32)
+-        return RippleDrawable(ColorStateList.valueOf(ripple), fill, null)
+-    }
+-
+-    private fun createThemeStatusChipBackground(accentColor: Int, isDark: Boolean): GradientDrawable {
+-        return GradientDrawable().apply {
+-            shape = GradientDrawable.RECTANGLE
+-            cornerRadius = dp(999).toFloat()
+-            setColor(ColorUtils.setAlphaComponent(accentColor, if (isDark) 46 else 36))
+-            setStroke(dp(1), ColorUtils.setAlphaComponent(accentColor, if (isDark) 130 else 115))
+-        }
+-    }
+-
+     fun refreshProxyModeCard() {
+         updateProxyModeCard()
+     }
+@@ -858,24 +814,14 @@ class MainActivity : ThemedActivity(),
+         val textSmart = view.findViewById<TextView>(R.id.text_mode_smart)
+         val textGlobal = view.findViewById<TextView>(R.id.text_mode_global)
+ 
+-        val isBlack = Theme.isBlackTheme(this)
+-        val isNight = Theme.usingNightMode(this)
+-        val isDark = isBlack || isNight
+-        val themeColor = Theme.getPrimaryColor(this)
+-        val accentTextColor = when {
+-            isBlack -> Color.WHITE
+-            isNight -> ColorUtils.blendARGB(themeColor, Color.WHITE, 0.25f)
+-            ColorUtils.calculateLuminance(themeColor) > 0.50 -> ColorUtils.blendARGB(themeColor, Color.BLACK, 0.35f)
+-            else -> themeColor
+-        }
++        val primaryColor = getColorAttr(R.attr.colorPrimary)
+         val onSurfaceColor = getColorAttr(R.attr.colorOnSurface)
+         val onSurfaceVariantColor = getColorAttr(R.attr.colorOnSurfaceVariant)
+ 
+-        // 3A: Selected mode button uses theme color border + soft theme fill + theme icon/text
+         if (isSmart) {
+-            btnSmart.background = createActiveModeToggleBackground(themeColor, isDark)
+-            iconSmart.drawable?.mutate()?.setTint(accentTextColor)
+-            textSmart.setTextColor(accentTextColor)
++            btnSmart.setBackgroundResource(R.drawable.bg_proxy_mode_btn_active)
++            iconSmart.drawable?.mutate()?.setTint(primaryColor)
++            textSmart.setTextColor(primaryColor)
+         } else {
+             btnSmart.setBackgroundResource(R.drawable.bg_proxy_mode_btn_inactive)
+             iconSmart.drawable?.mutate()?.setTint(onSurfaceVariantColor)
+@@ -883,31 +829,29 @@ class MainActivity : ThemedActivity(),
+         }
+ 
+         if (isGlobal) {
+-            btnGlobal.background = createActiveModeToggleBackground(themeColor, isDark)
+-            iconGlobal.drawable?.mutate()?.setTint(accentTextColor)
+-            textGlobal.setTextColor(accentTextColor)
++            btnGlobal.setBackgroundResource(R.drawable.bg_proxy_mode_btn_active)
++            iconGlobal.drawable?.mutate()?.setTint(primaryColor)
++            textGlobal.setTextColor(primaryColor)
+         } else {
+             btnGlobal.setBackgroundResource(R.drawable.bg_proxy_mode_btn_inactive)
+             iconGlobal.drawable?.mutate()?.setTint(onSurfaceVariantColor)
+             textGlobal.setTextColor(onSurfaceVariantColor)
+         }
+ 
+-        // 4A: App proxy keeps borderless row, only inner "已开启 ●" status pill uses user theme color
++        // App proxy status
+         val isAppProxyEnabled = DataStore.proxyApps
+-        val btnAppProxy = view.findViewById<LinearLayout>(R.id.btn_app_proxy)
+         val chipAppProxy = view.findViewById<LinearLayout>(R.id.chip_app_proxy)
+         val textStatusAppProxy = view.findViewById<TextView>(R.id.status_text_app_proxy)
+         val dotStatusAppProxy = view.findViewById<View>(R.id.status_dot_app_proxy)
+ 
+-        btnAppProxy?.setBackgroundResource(R.drawable.bg_proxy_mode_row)
+         if (chipAppProxy != null && textStatusAppProxy != null && dotStatusAppProxy != null) {
+             if (isAppProxyEnabled) {
+-                chipAppProxy.background = createThemeStatusChipBackground(themeColor, isDark)
++                chipAppProxy.setBackgroundResource(R.drawable.bg_chip_status_connected)
+                 textStatusAppProxy.text = getString(R.string.status_enabled)
+-                textStatusAppProxy.setTextColor(accentTextColor)
++                textStatusAppProxy.setTextColor(Color.parseColor("#34D399"))
+                 dotStatusAppProxy.background = GradientDrawable().apply {
+                     shape = GradientDrawable.OVAL
+-                    setColor(accentTextColor)
++                    setColor(Color.parseColor("#10B981"))
+                 }
+             } else {
+                 chipAppProxy.setBackgroundResource(R.drawable.bg_chip_status_disconnected)
+@@ -920,7 +864,7 @@ class MainActivity : ThemedActivity(),
+             }
+         }
+ 
+-        // 5A: Custom route three-state indicator: 走智能分流 / 全局生效中 / 按规则运行
++        // Custom route three-state indicator: 走智能分流 / 全局生效中 / 按规则运行
+         val btnCustomRoute = view.findViewById<LinearLayout>(R.id.btn_custom_route)
+         val iconCustomRoute = view.findViewById<ImageView>(R.id.icon_custom_route)
+         val chipCustomRoute = view.findViewById<LinearLayout>(R.id.chip_custom_route)
+@@ -932,12 +876,17 @@ class MainActivity : ThemedActivity(),
+                 isSmart -> {
+                     btnCustomRoute?.setBackgroundResource(R.drawable.bg_proxy_mode_row)
+                     iconCustomRoute?.drawable?.mutate()?.setTint(onSurfaceColor)
+-                    chipCustomRoute.background = createThemeStatusChipBackground(themeColor, isDark)
++                    chipCustomRoute.background = GradientDrawable().apply {
++                        shape = GradientDrawable.RECTANGLE
++                        cornerRadius = dp(999).toFloat()
++                        setColor(Color.parseColor("#243B82F6"))
++                        setStroke(dp(1), Color.parseColor("#663B82F6"))
++                    }
+                     textStatusCustomRoute.text = getString(R.string.status_smart_routing)
+-                    textStatusCustomRoute.setTextColor(accentTextColor)
++                    textStatusCustomRoute.setTextColor(Color.parseColor("#3B82F6"))
+                     dotStatusCustomRoute.background = GradientDrawable().apply {
+                         shape = GradientDrawable.OVAL
+-                        setColor(accentTextColor)
++                        setColor(Color.parseColor("#3B82F6"))
+                     }
+                 }
+                 isGlobal -> {
+@@ -957,21 +906,19 @@ class MainActivity : ThemedActivity(),
+                     }
+                 }
+                 else -> {
+-                    val density = resources.displayMetrics.density
+-                    val strokePx = (1.2f * density).toInt().coerceAtLeast(1)
+                     btnCustomRoute?.background = GradientDrawable().apply {
+                         shape = GradientDrawable.RECTANGLE
+                         cornerRadius = dp(14).toFloat()
+-                        setColor(ColorUtils.setAlphaComponent(themeColor, if (isDark) 32 else 20))
+-                        setStroke(strokePx, ColorUtils.setAlphaComponent(themeColor, if (isDark) 130 else 105))
++                        setColor(Color.parseColor("#1410B981"))
++                        setStroke(dp(1), Color.parseColor("#5910B981"))
+                     }
+-                    iconCustomRoute?.drawable?.mutate()?.setTint(accentTextColor)
+-                    chipCustomRoute.background = createThemeStatusChipBackground(themeColor, isDark)
++                    iconCustomRoute?.drawable?.mutate()?.setTint(Color.parseColor("#10B981"))
++                    chipCustomRoute.setBackgroundResource(R.drawable.bg_chip_status_connected)
+                     textStatusCustomRoute.text = getString(R.string.status_rule_active)
+-                    textStatusCustomRoute.setTextColor(accentTextColor)
++                    textStatusCustomRoute.setTextColor(Color.parseColor("#10B981"))
+                     dotStatusCustomRoute.background = GradientDrawable().apply {
+                         shape = GradientDrawable.OVAL
+-                        setColor(accentTextColor)
++                        setColor(Color.parseColor("#10B981"))
+                     }
+                 }
+             }
+@@ -979,23 +926,9 @@ class MainActivity : ThemedActivity(),
+     }
+ 
+     private fun drawerRowBackground(selected: Boolean): RippleDrawable {
+-        val fillColor = if (!selected) {
+-            Color.TRANSPARENT
+-        } else {
+-            val isBlack = Theme.isBlackTheme(this)
+-            val isNight = Theme.usingNightMode(this)
+-            val isMonoLight = Theme.isWhiteTheme(this) || Theme.isLightGrayTheme(this)
+-            val themeColor = Theme.getPrimaryColor(this)
+-            when {
+-                isBlack -> Color.parseColor("#27272A")
+-                isMonoLight -> getColorAttr(R.attr.colorSurfaceVariant)
+-                isNight -> ColorUtils.setAlphaComponent(themeColor, 48)
+-                else -> ColorUtils.blendARGB(Color.WHITE, themeColor, 0.13f)
+-            }
+-        }
+         val fill = GradientDrawable().apply {
+             cornerRadius = dp(16).toFloat()
+-            setColor(fillColor)
++            setColor(if (selected) getColorAttr(R.attr.colorSurfaceVariant) else Color.TRANSPARENT)
+         }
+         val ripple = ColorUtils.setAlphaComponent(getColorAttr(R.attr.colorOnSurface), 20)
+         return RippleDrawable(ColorStateList.valueOf(ripple), fill, null)
+@@ -1185,7 +1113,7 @@ class MainActivity : ThemedActivity(),
+             when (key) {
+                 Key.SERVICE_MODE -> onBinderDied()
+                 Key.ENABLE_CLASH_API, Key.ENABLE_CONNECTIONS_MONITOR -> {
+-                    refreshNavMenu(DataStore.enableClashAPI, DataStore.enableConnectionsMonitor)
++                    refreshNavMenu(DataStore.enableClashAPI)
+                 }
+                 Key.PROFILE_ID -> {
+                     LandingIpManager.clearCache()
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt
+@@ -35,7 +35,6 @@ class AdvancedSettingsFragment : BaseSettingsPreferenceFragment() {
+         findPreference<SwitchPreferenceCompat>(Key.ENABLE_CONNECTIONS_MONITOR)?.setOnPreferenceChangeListener { _, newValue ->
+             (activity as? MainActivity)?.refreshNavMenu(
+                 clashApi = DataStore.enableClashAPI,
+-                connectionsMonitor = newValue as Boolean,
+             )
+             true
+         }
+diff --git a/app/src/main/res/drawable-nodpi/ic_platform_chatgpt.png b/app/src/main/res/drawable-nodpi/ic_platform_chatgpt.png
+deleted file mode 100644
+index 5d14e9eaf2c0eead439a162ee07ebd9584130f8c..0000000000000000000000000000000000000000
+Binary files a/app/src/main/res/drawable-nodpi/ic_platform_chatgpt.png and /dev/null differ
+diff --git a/app/src/main/res/drawable-nodpi/ic_platform_claude.png b/app/src/main/res/drawable-nodpi/ic_platform_claude.png
+deleted file mode 100644
+index 67cf3f49034717d0c168cd6556a94d12ec5e08dd..0000000000000000000000000000000000000000
+Binary files a/app/src/main/res/drawable-nodpi/ic_platform_claude.png and /dev/null differ
+diff --git a/app/src/main/res/drawable-nodpi/ic_platform_disney.png b/app/src/main/res/drawable-nodpi/ic_platform_disney.png
+deleted file mode 100644
+index d74848ad81ddf75c3f922b38d8118d1dc9f65c75..0000000000000000000000000000000000000000
+Binary files a/app/src/main/res/drawable-nodpi/ic_platform_disney.png and /dev/null differ
+diff --git a/app/src/main/res/drawable-nodpi/ic_platform_gemini.png b/app/src/main/res/drawable-nodpi/ic_platform_gemini.png
+deleted file mode 100644
+index 4dc8d9e36ea64d459f4f55c5139e6efe5e9c5c07..0000000000000000000000000000000000000000
+Binary files a/app/src/main/res/drawable-nodpi/ic_platform_gemini.png and /dev/null differ
+diff --git a/app/src/main/res/drawable-nodpi/ic_platform_netflix.png b/app/src/main/res/drawable-nodpi/ic_platform_netflix.png
+deleted file mode 100644
+index c62a7282b38166a31fe0dc44ade1f380fed769f6..0000000000000000000000000000000000000000
+Binary files a/app/src/main/res/drawable-nodpi/ic_platform_netflix.png and /dev/null differ
+diff --git a/app/src/main/res/drawable-nodpi/ic_platform_prime.png b/app/src/main/res/drawable-nodpi/ic_platform_prime.png
+deleted file mode 100644
+index 42c77f97e08a892aae5a5690e420ac6f60160c34..0000000000000000000000000000000000000000
+Binary files a/app/src/main/res/drawable-nodpi/ic_platform_prime.png and /dev/null differ
+diff --git a/app/src/main/res/drawable-nodpi/ic_platform_spotify.png b/app/src/main/res/drawable-nodpi/ic_platform_spotify.png
+deleted file mode 100644
+index daea4e5c819a7982487fc39e31748e06a8839d5b..0000000000000000000000000000000000000000
+Binary files a/app/src/main/res/drawable-nodpi/ic_platform_spotify.png and /dev/null differ
+diff --git a/app/src/main/res/drawable-nodpi/ic_platform_tiktok.png b/app/src/main/res/drawable-nodpi/ic_platform_tiktok.png
+deleted file mode 100644
+index 12481b6972e39e4c197b253de3f0a8f66f5a9bc5..0000000000000000000000000000000000000000
+Binary files a/app/src/main/res/drawable-nodpi/ic_platform_tiktok.png and /dev/null differ
+diff --git a/app/src/main/res/drawable-nodpi/ic_platform_wikipedia.png b/app/src/main/res/drawable-nodpi/ic_platform_wikipedia.png
+deleted file mode 100644
+index 454ff984ecfa23bf00ca7b9d7977d0366b56f33f..0000000000000000000000000000000000000000
+Binary files a/app/src/main/res/drawable-nodpi/ic_platform_wikipedia.png and /dev/null differ
+diff --git a/app/src/main/res/drawable-nodpi/ic_platform_youtube.png b/app/src/main/res/drawable-nodpi/ic_platform_youtube.png
+deleted file mode 100644
+index 982831fb6a715e9d698fb2f71adca9d49a870d00..0000000000000000000000000000000000000000
+Binary files a/app/src/main/res/drawable-nodpi/ic_platform_youtube.png and /dev/null differ
+diff --git a/app/src/main/res/drawable/baseline_construction_24.xml b/app/src/main/res/drawable/baseline_construction_24.xml
+--- a/app/src/main/res/drawable/baseline_construction_24.xml
++++ b/app/src/main/res/drawable/baseline_construction_24.xml
+@@ -1,14 +1,13 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+     android:width="24dp"
+     android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
++    android:viewportWidth="24"
++    android:viewportHeight="24"
+     android:tint="?attr/colorControlNormal">
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:fillAlpha="0.35"
+-        android:pathData="M224,96a64,64,0,0,1-94.94,56L73,217A24,24,0,0,1,39,183L104,126.94a64,64,0,0,1,80-90.29L144,80l5.66,26.34L176,112l43.35-40A63.8,63.8,0,0,1,224,96Z" />
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M226.76,69a8,8,0,0,0-12.84-2.88l-40.3,37.19-17.23-3.7-3.7-17.23,37.19-40.3A8,8,0,0,0,187,29.24,72,72,0,0,0,88,96,72.34,72.34,0,0,0,94,124.94L33.79,177c-.15.12-.29.26-.43.39a32,32,0,0,0,45.26,45.26c.13-.13.27-.28.39-.42L131.06,162A72,72,0,0,0,232,96,71.56,71.56,0,0,0,226.76,69ZM160,152a56.14,56.14,0,0,1-27.07-7,8,8,0,0,0-9.92,1.77L67.11,211.51a16,16,0,0,1-22.62-22.62L109.18,133a8,8,0,0,0,1.77-9.93,56,56,0,0,1,58.36-82.31l-31.2,33.81a8,8,0,0,0-1.94,7.1L141.83,108a8,8,0,0,0,6.14,6.14l26.35,5.66a8,8,0,0,0,7.1-1.94l33.81-31.2A56.06,56.06,0,0,1,160,152Z" />
++  <path
++      android:fillColor="@android:color/white"
++      android:pathData="M13.7827,15.1719l2.1213,-2.1213l5.9962,5.9962l-2.1213,2.1213z"/>
++  <path
++      android:fillColor="@android:color/white"
++      android:pathData="M17.5,10c1.93,0 3.5,-1.57 3.5,-3.5c0,-0.58 -0.16,-1.12 -0.41,-1.6l-2.7,2.7L16.4,6.11l2.7,-2.7C18.62,3.16 18.08,3 17.5,3C15.57,3 14,4.57 14,6.5c0,0.41 0.08,0.8 0.21,1.16l-1.85,1.85l-1.78,-1.78l0.71,-0.71L9.88,5.61L12,3.49c-1.17,-1.17 -3.07,-1.17 -4.24,0L4.22,7.03l1.41,1.41H2.81L2.1,9.15l3.54,3.54l0.71,-0.71V9.15l1.41,1.41l0.71,-0.71l1.78,1.78l-7.41,7.41l2.12,2.12L16.34,9.79C16.7,9.92 17.09,10 17.5,10z"/>
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_action_description.xml b/app/src/main/res/drawable/ic_action_description.xml
+--- a/app/src/main/res/drawable/ic_action_description.xml
++++ b/app/src/main/res/drawable/ic_action_description.xml
+@@ -1,14 +1,10 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+-    android:width="24dp"
+-    android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
+-    android:tint="?attr/colorControlNormal">
++        android:width="24dp"
++        android:height="24dp"
++        android:autoMirrored="true"
++        android:viewportWidth="24.0"
++        android:viewportHeight="24.0">
+     <path
+-        android:fillColor="@android:color/white"
+-        android:fillAlpha="0.35"
+-        android:pathData="M208,72V184a8,8,0,0,1-8,8H176V104L136,64H80V40a8,8,0,0,1,8-8h80Z" />
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M213.66,66.34l-40-40A8,8,0,0,0,168,24H88A16,16,0,0,0,72,40V56H56A16,16,0,0,0,40,72V216a16,16,0,0,0,16,16H168a16,16,0,0,0,16-16V200h16a16,16,0,0,0,16-16V72A8,8,0,0,0,213.66,66.34ZM168,216H56V72h76.69L168,107.31v84.53c0,.06,0,.11,0,.16s0,.1,0,.16V216Zm32-32H184V104a8,8,0,0,0-2.34-5.66l-40-40A8,8,0,0,0,136,56H88V40h76.69L200,75.31Zm-56-32a8,8,0,0,1-8,8H88a8,8,0,0,1,0-16h48A8,8,0,0,1,144,152Zm0,32a8,8,0,0,1-8,8H88a8,8,0,0,1,0-16h48A8,8,0,0,1,144,184Z" />
++        android:fillColor="#FF000000"
++        android:pathData="M14,2L6,2c-1.1,0 -1.99,0.9 -1.99,2L4,20c0,1.1 0.89,2 1.99,2L18,22c1.1,0 2,-0.9 2,-2L20,8l-6,-6zM16,18L8,18v-2h8v2zM16,14L8,14v-2h8v2zM13,9L13,3.5L18.5,9L13,9z"/>
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_action_description_outlined.xml b/app/src/main/res/drawable/ic_action_description_outlined.xml
+--- a/app/src/main/res/drawable/ic_action_description_outlined.xml
++++ b/app/src/main/res/drawable/ic_action_description_outlined.xml
+@@ -1,14 +1,10 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+     android:width="24dp"
+     android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
+-    android:tint="?attr/colorControlNormal">
++    android:autoMirrored="true"
++    android:viewportWidth="24.0"
++    android:viewportHeight="24.0">
+     <path
+-        android:fillColor="@android:color/white"
+-        android:fillAlpha="0.35"
+-        android:pathData="M208,72V184a8,8,0,0,1-8,8H176V104L136,64H80V40a8,8,0,0,1,8-8h80Z" />
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M213.66,66.34l-40-40A8,8,0,0,0,168,24H88A16,16,0,0,0,72,40V56H56A16,16,0,0,0,40,72V216a16,16,0,0,0,16,16H168a16,16,0,0,0,16-16V200h16a16,16,0,0,0,16-16V72A8,8,0,0,0,213.66,66.34ZM168,216H56V72h76.69L168,107.31v84.53c0,.06,0,.11,0,.16s0,.1,0,.16V216Zm32-32H184V104a8,8,0,0,0-2.34-5.66l-40-40A8,8,0,0,0,136,56H88V40h76.69L200,75.31Zm-56-32a8,8,0,0,1-8,8H88a8,8,0,0,1,0-16h48A8,8,0,0,1,144,152Zm0,32a8,8,0,0,1-8,8H88a8,8,0,0,1,0-16h48A8,8,0,0,1,144,184Z" />
++        android:fillColor="#FF000000"
++        android:pathData="M14,2H6c-1.1,0 -2,0.9 -2,2v16c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V8l-6,-6zM6,20V4h7v5h5v11H6zM8,12h8v2H8v-2zM8,16h8v2H8v-2z"/>
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_action_note_add.xml b/app/src/main/res/drawable/ic_action_note_add.xml
+--- a/app/src/main/res/drawable/ic_action_note_add.xml
++++ b/app/src/main/res/drawable/ic_action_note_add.xml
+@@ -1,10 +1,11 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+-    android:width="24dp"
+-    android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
+-    android:tint="?attr/colorControlNormal">
++        android:width="24dp"
++        android:height="24dp"
++        android:autoMirrored="true"
++        android:viewportWidth="24.0"
++        android:viewportHeight="24.0"
++        android:tint="?attr/colorControlNormal">
+     <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm48-88a8,8,0,0,1-8,8H136v32a8,8,0,0,1-16,0V136H88a8,8,0,0,1,0-16h32V88a8,8,0,0,1,16,0v32h32A8,8,0,0,1,176,128Z" />
++        android:fillColor="#FF000000"
++        android:pathData="M14,2L6,2c-1.1,0 -1.99,0.9 -1.99,2L4,20c0,1.1 0.89,2 1.99,2L18,22c1.1,0 2,-0.9 2,-2L20,8l-6,-6zM16,16h-3v3h-2v-3L8,16v-2h3v-3h2v3h3v2zM13,9L13,3.5L18.5,9L13,9z"/>
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_action_settings.xml b/app/src/main/res/drawable/ic_action_settings.xml
+--- a/app/src/main/res/drawable/ic_action_settings.xml
++++ b/app/src/main/res/drawable/ic_action_settings.xml
+@@ -1,14 +1,10 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+-    android:width="24dp"
+-    android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
+-    android:tint="?attr/colorControlNormal">
++        android:width="24dp"
++        android:height="24dp"
++        android:viewportWidth="24.0"
++        android:viewportHeight="24.0"
++        android:tint="?attr/colorControlNormal">
+     <path
+-        android:fillColor="@android:color/white"
+-        android:fillAlpha="0.35"
+-        android:pathData="M230.1,108.76,198.25,90.62c-.64-1.16-1.31-2.29-2-3.41l-.12-36A104.61,104.61,0,0,0,162,32L130,49.89c-1.34,0-2.69,0-4,0L94,32A104.58,104.58,0,0,0,59.89,51.25l-.16,36c-.7,1.12-1.37,2.26-2,3.41l-31.84,18.1a99.15,99.15,0,0,0,0,38.46l31.85,18.14c.64,1.16,1.31,2.29,2,3.41l.12,36A104.61,104.61,0,0,0,94,224l32-17.87c1.34,0,2.69,0,4,0L162,224a104.58,104.58,0,0,0,34.08-19.25l.16-36c.7-1.12,1.37-2.26,2-3.41l31.84-18.1A99.15,99.15,0,0,0,230.1,108.76ZM128,168a40,40,0,1,1,40-40A40,40,0,0,1,128,168Z" />
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm109.94-52.79a8,8,0,0,0-3.89-5.4l-29.83-17-.12-33.62a8,8,0,0,0-2.83-6.08,111.91,111.91,0,0,0-36.72-20.67,8,8,0,0,0-6.46.59L128,41.85,97.88,25a8,8,0,0,0-6.47-.6A111.92,111.92,0,0,0,54.73,45.15a8,8,0,0,0-2.83,6.07l-.15,33.65-29.83,17a8,8,0,0,0-3.89,5.4,106.47,106.47,0,0,0,0,41.56,8,8,0,0,0,3.89,5.4l29.83,17,.12,33.63a8,8,0,0,0,2.83,6.08,111.91,111.91,0,0,0,36.72,20.67,8,8,0,0,0,6.46-.59L128,214.15,158.12,231a7.91,7.91,0,0,0,3.9,1,8.09,8.09,0,0,0,2.57-.42,112.1,112.1,0,0,0,36.68-20.73,8,8,0,0,0,2.83-6.07l.15-33.65,29.83-17a8,8,0,0,0,3.89-5.4A106.47,106.47,0,0,0,237.94,107.21Zm-15,34.91-28.57,16.25a8,8,0,0,0-3,3c-.58,1-1.19,2.06-1.81,3.06a7.94,7.94,0,0,0-1.22,4.21l-.15,32.25a95.89,95.89,0,0,1-25.37,14.3L134,199.13a8,8,0,0,0-3.91-1h-.19c-1.21,0-2.43,0-3.64,0a8.1,8.1,0,0,0-4.1,1l-28.84,16.1A96,96,0,0,1,67.88,201l-.11-32.2a8,8,0,0,0-1.22-4.22c-.62-1-1.23-2-1.8-3.06a8.09,8.09,0,0,0-3-3.06l-28.6-16.29a90.49,90.49,0,0,1,0-28.26L61.67,97.63a8,8,0,0,0,3-3c.58-1,1.19-2.06,1.81-3.06a7.94,7.94,0,0,0,1.22-4.21l.15-32.25a95.89,95.89,0,0,1,25.37-14.3L122,56.87a8,8,0,0,0,4.1,1c1.21,0,2.43,0,3.64,0a8,8,0,0,0,4.1-1l28.84-16.1A96,96,0,0,1,188.12,55l.11,32.2a8,8,0,0,0,1.22,4.22c.62,1,1.23,2,1.8,3.06a8.09,8.09,0,0,0,3,3.06l28.6,16.29A90.49,90.49,0,0,1,222.9,142.12Z" />
++        android:fillColor="#FF000000"
++        android:pathData="M19.43,12.98c0.04,-0.32 0.07,-0.64 0.07,-0.98s-0.03,-0.66 -0.07,-0.98l2.11,-1.65c0.19,-0.15 0.24,-0.42 0.12,-0.64l-2,-3.46c-0.12,-0.22 -0.39,-0.3 -0.61,-0.22l-2.49,1c-0.52,-0.4 -1.08,-0.73 -1.69,-0.98l-0.38,-2.65C14.46,2.18 14.25,2 14,2h-4c-0.25,0 -0.46,0.18 -0.49,0.42l-0.38,2.65c-0.61,0.25 -1.17,0.59 -1.69,0.98l-2.49,-1c-0.23,-0.09 -0.49,0 -0.61,0.22l-2,3.46c-0.13,0.22 -0.07,0.49 0.12,0.64l2.11,1.65c-0.04,0.32 -0.07,0.65 -0.07,0.98s0.03,0.66 0.07,0.98l-2.11,1.65c-0.19,0.15 -0.24,0.42 -0.12,0.64l2,3.46c0.12,0.22 0.39,0.3 0.61,0.22l2.49,-1c0.52,0.4 1.08,0.73 1.69,0.98l0.38,2.65c0.03,0.24 0.24,0.42 0.49,0.42h4c0.25,0 0.46,-0.18 0.49,-0.42l0.38,-2.65c0.61,-0.25 1.17,-0.59 1.69,-0.98l2.49,1c0.23,0.09 0.49,0 0.61,-0.22l2,-3.46c0.12,-0.22 0.07,-0.49 -0.12,-0.64l-2.11,-1.65zM12,15.5c-1.93,0 -3.5,-1.57 -3.5,-3.5s1.57,-3.5 3.5,-3.5 3.5,1.57 3.5,3.5 -1.57,3.5 -3.5,3.5z"/>
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_baseline_bug_report_24.xml b/app/src/main/res/drawable/ic_baseline_bug_report_24.xml
+--- a/app/src/main/res/drawable/ic_baseline_bug_report_24.xml
++++ b/app/src/main/res/drawable/ic_baseline_bug_report_24.xml
+@@ -1,14 +1,10 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+     android:width="24dp"
+     android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
++    android:viewportWidth="24"
++    android:viewportHeight="24"
+     android:tint="?attr/colorControlNormal">
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:fillAlpha="0.35"
+-        android:pathData="M224,56V200a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V56a8,8,0,0,1,8-8H216A8,8,0,0,1,224,56Z" />
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M128,128a8,8,0,0,1-3,6.25l-40,32a8,8,0,1,1-10-12.5L107.19,128,75,102.25a8,8,0,1,1,10-12.5l40,32A8,8,0,0,1,128,128Zm48,24H136a8,8,0,0,0,0,16h40a8,8,0,0,0,0-16Zm56-96V200a16,16,0,0,1-16,16H40a16,16,0,0,1-16-16V56A16,16,0,0,1,40,40H216A16,16,0,0,1,232,56ZM216,200V56H40V200H216Z" />
++  <path
++      android:fillColor="@android:color/white"
++      android:pathData="M20,8h-2.81c-0.45,-0.78 -1.07,-1.45 -1.82,-1.96L17,4.41 15.59,3l-2.17,2.17C12.96,5.06 12.49,5 12,5c-0.49,0 -0.96,0.06 -1.41,0.17L8.41,3 7,4.41l1.62,1.63C7.88,6.55 7.26,7.22 6.81,8L4,8v2h2.09c-0.05,0.33 -0.09,0.66 -0.09,1v1L4,12v2h2v1c0,0.34 0.04,0.67 0.09,1L4,16v2h2.81c1.04,1.79 2.97,3 5.19,3s4.15,-1.21 5.19,-3L20,18v-2h-2.09c0.05,-0.33 0.09,-0.66 0.09,-1v-1h2v-2h-2v-1c0,-0.34 -0.04,-0.67 -0.09,-1L20,10L20,8zM14,16h-4v-2h4v2zM14,12h-4v-2h4v2z"/>
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_baseline_health_and_safety_24.xml b/app/src/main/res/drawable/ic_baseline_health_and_safety_24.xml
+--- a/app/src/main/res/drawable/ic_baseline_health_and_safety_24.xml
++++ b/app/src/main/res/drawable/ic_baseline_health_and_safety_24.xml
+@@ -1,14 +1,10 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+     android:width="24dp"
+     android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
++    android:viewportWidth="24"
++    android:viewportHeight="24"
+     android:tint="?attr/colorControlNormal">
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:fillAlpha="0.35"
+-        android:pathData="M96,40l33.52,88H56Zm104,88H129.52L160,208Z" />
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M240,128a8,8,0,0,1-8,8H204.94l-37.78,75.58A8,8,0,0,1,160,216h-.4a8,8,0,0,1-7.08-5.14L95.35,60.76,63.28,131.31A8,8,0,0,1,56,136H24a8,8,0,0,1,0-16H50.85L88.72,36.69a8,8,0,0,1,14.76.46l57.51,151,31.85-63.71A8,8,0,0,1,200,120h32A8,8,0,0,1,240,128Z" />
++  <path
++      android:fillColor="@android:color/white"
++      android:pathData="M10.5,13H8v-3h2.5V7.5h3V10H16v3h-2.5v2.5h-3V13zM12,2L4,5v6.09c0,5.05 3.41,9.76 8,10.91c4.59,-1.15 8,-5.86 8,-10.91V5L12,2zM18,11.09c0,4 -2.55,7.7 -6,8.83c-3.45,-1.13 -6,-4.82 -6,-8.83v-4.7l6,-2.25l6,2.25V11.09z"/>
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_baseline_import_contacts_24.xml b/app/src/main/res/drawable/ic_baseline_import_contacts_24.xml
+--- a/app/src/main/res/drawable/ic_baseline_import_contacts_24.xml
++++ b/app/src/main/res/drawable/ic_baseline_import_contacts_24.xml
+@@ -1,14 +1,10 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+     android:width="24dp"
+     android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
++    android:viewportWidth="24"
++    android:viewportHeight="24"
+     android:tint="?attr/colorControlNormal">
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:fillAlpha="0.35"
+-        android:pathData="M216,113.07v53.22a8,8,0,0,1-2,5.31c-11.3,12.59-38.9,36.4-86,36.4s-74.68-23.81-86-36.4a8,8,0,0,1-2-5.31V113.07L128,160Z" />
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M251.76,88.94l-120-64a8,8,0,0,0-7.52,0l-120,64a8,8,0,0,0,0,14.12L32,117.87v48.42a15.91,15.91,0,0,0,4.06,10.65C49.16,191.53,78.51,216,128,216a130,130,0,0,0,48-8.76V240a8,8,0,0,0,16,0V199.51a115.63,115.63,0,0,0,27.94-22.57A15.91,15.91,0,0,0,224,166.29V117.87l27.76-14.81a8,8,0,0,0,0-14.12ZM128,200c-43.27,0-68.72-21.14-80-33.71V126.4l76.24,40.66a8,8,0,0,0,7.52,0L176,143.47v46.34C163.4,195.69,147.52,200,128,200Zm80-33.75a97.83,97.83,0,0,1-16,14.25V134.93l16-8.53ZM188,118.94l-.22-.13-56-29.87a8,8,0,0,0-7.52,14.12L171,128l-43,22.93L25,96,128,41.07,231,96Z" />
++  <path
++      android:fillColor="@android:color/white"
++      android:pathData="M17.5,4.5c-1.95,0 -4.05,0.4 -5.5,1.5c-1.45,-1.1 -3.55,-1.5 -5.5,-1.5S2.45,4.9 1,6v14.65c0,0.65 0.73,0.45 0.75,0.45C3.1,20.45 5.05,20 6.5,20c1.95,0 4.05,0.4 5.5,1.5c1.35,-0.85 3.8,-1.5 5.5,-1.5c1.65,0 3.35,0.3 4.75,1.05C22.66,21.26 23,20.86 23,20.6V6C21.51,4.88 19.37,4.5 17.5,4.5zM21,18.5c-1.1,-0.35 -2.3,-0.5 -3.5,-0.5c-1.7,0 -4.15,0.65 -5.5,1.5V8c1.35,-0.85 3.8,-1.5 5.5,-1.5c1.2,0 2.4,0.15 3.5,0.5V18.5z"/>
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_baseline_info_24.xml b/app/src/main/res/drawable/ic_baseline_info_24.xml
+--- a/app/src/main/res/drawable/ic_baseline_info_24.xml
++++ b/app/src/main/res/drawable/ic_baseline_info_24.xml
+@@ -1,14 +1,10 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+     android:width="24dp"
+     android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
++    android:viewportWidth="24"
++    android:viewportHeight="24"
+     android:tint="?attr/colorControlNormal">
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:fillAlpha="0.35"
+-        android:pathData="M224,128a96,96,0,1,1-96-96A96,96,0,0,1,224,128Z" />
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M144,176a8,8,0,0,1-8,8,16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40A8,8,0,0,1,144,176Zm88-48A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128ZM124,96a12,12,0,1,0-12-12A12,12,0,0,0,124,96Z" />
++  <path
++      android:fillColor="@android:color/white"
++      android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM13,17h-2v-6h2v6zM13,9h-2L11,7h2v2z"/>
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_baseline_more_vert_24.xml b/app/src/main/res/drawable/ic_baseline_more_vert_24.xml
+--- a/app/src/main/res/drawable/ic_baseline_more_vert_24.xml
++++ b/app/src/main/res/drawable/ic_baseline_more_vert_24.xml
+@@ -1,10 +1,10 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+     android:width="24dp"
+     android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
++    android:viewportWidth="24"
++    android:viewportHeight="24"
+     android:tint="?attr/colorControlNormal">
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm12-88a12,12,0,1,1-12-12A12,12,0,0,1,140,128Zm0-44a12,12,0,1,1-12-12A12,12,0,0,1,140,84Zm0,88a12,12,0,1,1-12-12A12,12,0,0,1,140,172Z" />
++  <path
++      android:fillColor="@android:color/white"
++      android:pathData="M12,8c1.1,0 2,-0.9 2,-2s-0.9,-2 -2,-2 -2,0.9 -2,2 0.9,2 2,2zM12,10c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM12,16c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2z"/>
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_baseline_view_list_24.xml b/app/src/main/res/drawable/ic_baseline_view_list_24.xml
+--- a/app/src/main/res/drawable/ic_baseline_view_list_24.xml
++++ b/app/src/main/res/drawable/ic_baseline_view_list_24.xml
+@@ -1,14 +1,11 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+     android:width="24dp"
+     android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
+-    android:tint="?attr/colorControlNormal">
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:fillAlpha="0.35"
+-        android:pathData="M224,80l-96,56L32,80l96-56Z" />
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M230.91,172A8,8,0,0,1,228,182.91l-96,56a8,8,0,0,1-8.06,0l-96-56A8,8,0,0,1,36,169.09l92,53.65,92-53.65A8,8,0,0,1,230.91,172ZM220,121.09l-92,53.65L36,121.09A8,8,0,0,0,28,134.91l96,56a8,8,0,0,0,8.06,0l96-56A8,8,0,1,0,220,121.09ZM24,80a8,8,0,0,1,4-6.91l96-56a8,8,0,0,1,8.06,0l96,56a8,8,0,0,1,0,13.82l-96,56a8,8,0,0,1-8.06,0l-96-56A8,8,0,0,1,24,80Zm23.88,0L128,126.74,208.12,80,128,33.26Z" />
++    android:viewportWidth="24"
++    android:viewportHeight="24"
++    android:tint="?attr/colorControlNormal"
++    android:autoMirrored="true">
++  <path
++      android:fillColor="@android:color/white"
++      android:pathData="M4,14h4v-4L4,10v4zM4,19h4v-4L4,15v4zM4,9h4L8,5L4,5v4zM9,14h12v-4L9,10v4zM9,19h12v-4L9,15v4zM9,5v4h12L21,5L9,5z"/>
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_connection_close.xml b/app/src/main/res/drawable/ic_connection_close.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_connection_close.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFFFF"
++        android:pathData="M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_dashboard.xml b/app/src/main/res/drawable/ic_dashboard.xml
+--- a/app/src/main/res/drawable/ic_dashboard.xml
++++ b/app/src/main/res/drawable/ic_dashboard.xml
+@@ -1,14 +1,9 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+     android:width="24dp"
+     android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
+-    android:tint="?attr/colorControlNormal">
++    android:viewportWidth="24"
++    android:viewportHeight="24">
+     <path
+-        android:fillColor="@android:color/white"
+-        android:fillAlpha="0.35"
+-        android:pathData="M232,152v24a8,8,0,0,1-8,8H32a8,8,0,0,1-8-8V153.13C24,95.65,70.15,48.2,127.63,48A104,104,0,0,1,232,152Z" />
+-    <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M207.06,72.67A111.24,111.24,0,0,0,128,40h-.4C66.07,40.21,16,91,16,153.13V176a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V152A111.25,111.25,0,0,0,207.06,72.67ZM224,176H119.71l54.76-75.3a8,8,0,0,0-12.94-9.42L99.92,176H32V153.13c0-3.08.15-6.12.43-9.13H56a8,8,0,0,0,0-16H35.27c10.32-38.86,44-68.24,84.73-71.66V80a8,8,0,0,0,16,0V56.33A96.14,96.14,0,0,1,221,128H200a8,8,0,0,0,0,16h23.67c.21,2.65.33,5.31.33,8Z" />
++        android:fillColor="@color/navigation_icon"
++        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,20c-4.41,0 -8,-3.59 -8,-8 0,-1.82 0.62,-3.49 1.64,-4.83l1.45,1.45C6.41,9.59 6,10.74 6,12c0,3.31 2.69,6 6,6s6,-2.69 6,-6c0,-1.26 -0.41,-2.41 -1.09,-3.38l1.45,-1.45C19.38,8.51 20,10.18 20,12c0,4.41 -3.59,8 -8,8zM12.5,8h-1v5.25l4.5,2.67 0.75,-1.23 -3.75,-2.22V8z" />
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_electric_bolt_24.xml b/app/src/main/res/drawable/ic_electric_bolt_24.xml
+--- a/app/src/main/res/drawable/ic_electric_bolt_24.xml
++++ b/app/src/main/res/drawable/ic_electric_bolt_24.xml
+@@ -1,10 +1,10 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+     android:width="24dp"
+     android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
++    android:viewportWidth="24"
++    android:viewportHeight="24"
+     android:tint="?attr/colorControlNormal">
+     <path
+         android:fillColor="@android:color/white"
+-        android:pathData="M215.79,118.17a8,8,0,0,0-5-5.66L153.18,90.9l14.66-73.33a8,8,0,0,0-13.69-7l-112,120a8,8,0,0,0,3,13l57.63,21.61L88.16,238.43a8,8,0,0,0,13.69,7l112-120A8,8,0,0,0,215.79,118.17ZM109.37,214l10.47-52.38a8,8,0,0,0-5-9.06L62,132.71l84.62-90.66L136.16,94.43a8,8,0,0,0,5,9.06l52.8,19.8Z" />
++        android:pathData="M14.69,2.21L4.33,11.49c-0.64,0.58 -0.28,1.65 0.58,1.73L13,14l-4.85,6.76c-0.22,0.31 -0.19,0.74 0.08,1.01h0c0.3,0.3 0.77,0.31 1.08,0.02l10.36,-9.28c0.64,-0.58 0.28,-1.65 -0.58,-1.73L11,10l4.85,-6.76c0.22,-0.31 0.19,-0.74 -0.08,-1.01l0,0C15.47,1.93 15,1.92 14.69,2.21z" />
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_navigation_menu.xml b/app/src/main/res/drawable/ic_navigation_menu.xml
+--- a/app/src/main/res/drawable/ic_navigation_menu.xml
++++ b/app/src/main/res/drawable/ic_navigation_menu.xml
+@@ -1,10 +1,10 @@
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+-    android:width="24dp"
+-    android:height="24dp"
+-    android:viewportWidth="256"
+-    android:viewportHeight="256"
+-    android:tint="?attr/colorControlNormal">
++        android:width="24dp"
++        android:height="24dp"
++        android:viewportWidth="24.0"
++        android:viewportHeight="24.0"
++        android:tint="?attr/colorControlNormal">
+     <path
+-        android:fillColor="@android:color/white"
+-        android:pathData="M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40ZM40,56H80V200H40ZM216,200H96V56H216V200Z" />
++        android:fillColor="#FF000000"
++        android:pathData="M3,18h18v-2L3,16v2zM3,13h18v-2L3,11v2zM3,6v2h18L21,6L3,6z"/>
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_platform_chatgpt.xml b/app/src/main/res/drawable/ic_platform_chatgpt.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_platform_chatgpt.xml
+@@ -0,0 +1,9 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#10A37F"
++        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,5c1.66,0 3,1.34 3,3 0,1.09,-0.59,2.05,-1.47,2.57L17,14h-2.5l-2.5,-3.5L9.5,14H7l3.47,-3.43C9.59,10.05 9,9.09 9,8c0,-1.66 1.34,-3 3,-3z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_platform_claude.xml b/app/src/main/res/drawable/ic_platform_claude.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_platform_claude.xml
+@@ -0,0 +1,9 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#D97706"
++        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,6c3.31,0 6,2.69 6,6 0,1.88,-0.87,3.56,-2.23,4.66L14.5,14.5c0.93,-0.63 1.5,-1.67 1.5,-2.5 0,-1.93,-1.57,-3.5,-3.5,-3.5S9,10.07 9,12c0,0.83 0.57,1.87 1.5,2.5L9.23,16.66C7.87,15.56 7,13.88 7,12c0,-3.31 2.69,-6 6,-6z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_platform_disney.xml b/app/src/main/res/drawable/ic_platform_disney.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_platform_disney.xml
+@@ -0,0 +1,9 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#113CCF"
++        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM17,13h-4v4h-2v-4H7v-2h4V7h2v4h4V13z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_platform_gemini.xml b/app/src/main/res/drawable/ic_platform_gemini.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_platform_gemini.xml
+@@ -0,0 +1,9 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#4285F4"
++        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,5l1.5,4.5L18,11l-4.5,1.5L12,17l-1.5,-4.5L6,11l4.5,-1.5L12,5z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_platform_netflix.xml b/app/src/main/res/drawable/ic_platform_netflix.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_platform_netflix.xml
+@@ -0,0 +1,9 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#E50914"
++        android:pathData="M5.398,0v24c1.884,-0.384 3.766,-0.716 5.688,-0.998V0H5.398zM12.914,0l5.688,24c1.884,-0.12 3.766,-0.2 5.688,-0.24V0h-5.688v17.436L14.776,0H12.914z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_platform_prime.xml b/app/src/main/res/drawable/ic_platform_prime.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_platform_prime.xml
+@@ -0,0 +1,9 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#00A8E1"
++        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM7,9h3.5c1.4,0 2.5,1.1 2.5,2.5S11.9,14 10.5,14H9v3H7V9zM9,12.2h1.5c0.4,0 0.8,-0.3 0.8,-0.7s-0.3,-0.7,-0.8,-0.7H9V12.2zM6,17.5c2.5,1.5 6.5,1.8 11,-0.2 0.3,-0.1 0.6,0.2 0.4,0.5 -2.7,2.2 -7.5,2.2 -11.6,0.1 -0.3,-0.2 -0.1,-0.5 0.2,-0.4z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_platform_spotify.xml b/app/src/main/res/drawable/ic_platform_spotify.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_platform_spotify.xml
+@@ -0,0 +1,9 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#1ED760"
++        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM16.5,16.5c-0.2,0.3,-0.6,0.4,-0.9,0.2 -2.5,-1.5,-5.6,-1.8,-9.2,-1 -0.4,0.1,-0.7,-0.2,-0.8,-0.5s0.2,-0.7 0.5,-0.8c4,-0.9 7.4,-0.5 10.2,1.2 0.3,0.2 0.4,0.6 0.2,0.9zM17.5,13.8c-0.3,0.4,-0.8,0.5,-1.2,0.3 -2.8,-1.7,-7.1,-2.2,-10.4,-1.2 -0.5,0.1,-0.9,-0.1,-1.1,-0.6s0.1,-0.9 0.6,-1.1c3.8,-1.1 8.5,-0.6 11.8,1.4 0.4,0.2 0.5,0.8 0.3,1.2zM17.7,11.1c-3.4,-2,-9,-2.2,-12.2,-1.2 -0.5,0.2,-1.1,-0.1,-1.3,-0.6s0.1,-1.1 0.6,-1.3c3.7,-1.1 9.9,-0.9 13.8,1.4 0.5,0.3 0.6,0.9 0.3,1.4 -0.2,0.5,-0.8,0.6,-1.2,0.3z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_platform_tiktok.xml b/app/src/main/res/drawable/ic_platform_tiktok.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_platform_tiktok.xml
+@@ -0,0 +1,9 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FE2C55"
++        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM16.6,8.2c-0.8,-0.5,-1.4,-1.3,-1.6,-2.2h-2.1v9.5c0,1.4,-1.1,2.5,-2.5,2.5s-2.5,-1.1,-2.5,-2.5 1.1,-2.5 2.5,-2.5c0.3,0 0.5,0.1 0.8,0.2V11c-0.3,-0.1,-0.5,-0.1,-0.8,-0.1 -2.5,0 -4.5,2 -4.5,4.5s2,4.5 4.5,4.5 4.5,-2 4.5,-4.5v-4.8c1,0.7 2.2,1.1 3.5,1.1V9.5c-0.6,0,-1.3,-0.5,-1.9,-1.3z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_platform_wikipedia.xml b/app/src/main/res/drawable/ic_platform_wikipedia.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_platform_wikipedia.xml
+@@ -0,0 +1,10 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <!-- Wikipedia Globe & W icon -->
++    <path
++        android:fillColor="#1E293B"
++        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM18.5,17h-2.1l-2.4,-7.2 -2.1,7.2h-1.8L7.5,7h2.2l1.6,6.2L13.2,7h1.6l1.9,6.2L18.5,7h2l-2,10z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_platform_youtube.xml b/app/src/main/res/drawable/ic_platform_youtube.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_platform_youtube.xml
+@@ -0,0 +1,9 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FF0000"
++        android:pathData="M23.498,6.186a3.016,3.016 0,0 0,-2.122 -2.136C19.505,3.545 12,3.545 12,3.545s-7.505,0 -9.377,0.505A3.017,3.017 0,0 0,0.502 6.186C0,8.07 0,12 0,12s0,3.93 0.502,5.814a3.016,3.016 0,0 0,2.122 2.136c1.871,0.505 9.376,0.505 9.376,0.505s7.505,0 9.377,-0.505a3.015,3.015 0,0 0,2.122 -2.136C24,15.93 24,12 24,12s0,-3.93 -0.502,-5.814zM9.545,15.568V8.432L15.818,12l-6.273,3.568z" />
++</vector>
+diff --git a/app/src/main/res/layout/layout_main.xml b/app/src/main/res/layout/layout_main.xml
+--- a/app/src/main/res/layout/layout_main.xml
++++ b/app/src/main/res/layout/layout_main.xml
+@@ -216,7 +216,7 @@
+         android:layout_width="wrap_content"
+         android:layout_height="match_parent"
+         android:layout_gravity="start"
+-        android:background="@drawable/bg_drawer_panel"
++        android:background="?attr/colorSurface"
+         android:orientation="vertical">
+ 
+         <TextView
+@@ -226,7 +226,7 @@
+             android:gravity="center_vertical"
+             android:paddingStart="22dp"
+             android:paddingEnd="22dp"
+-            android:text="OwnBox"
++            android:text="MyBox"
+             android:textColor="?android:attr/textColorPrimary"
+             android:textSize="21sp"
+             android:textStyle="bold" />
+@@ -295,7 +295,7 @@
+                 style="@style/Widget.SagerNet.DrawerSettingsButton"
+                 android:layout_width="wrap_content"
+                 android:layout_height="48dp"
+-                android:minWidth="116dp"
++                android:minWidth="132dp"
+                 android:contentDescription="@string/settings"
+                 android:text="@string/settings"
+                 app:icon="@drawable/ic_action_settings"
+@@ -313,11 +313,11 @@
+                 android:layout_height="48dp"
+                 android:background="@drawable/bg_drawer_about_button"
+                 android:contentDescription="@string/menu_about"
+-                android:padding="12dp"
+-                android:scaleType="fitCenter"
+-                android:src="@drawable/ic_baseline_info_24"
++                android:padding="0dp"
++                android:scaleType="centerCrop"
++                android:src="@drawable/ic_launcher_foreground"
+                 android:tooltipText="@string/menu_about"
+-                app:tint="?android:attr/textColorPrimary" />
++                app:tint="@null" />
+         </LinearLayout>
+     </LinearLayout>
+ 
+@@ -326,7 +326,7 @@
+         android:layout_width="wrap_content"
+         android:layout_height="match_parent"
+         android:layout_gravity="start"
+-        android:background="@drawable/bg_drawer_panel"
++        android:background="?attr/colorSurface"
+         android:orientation="vertical">
+ 
+         <TextView
+@@ -336,7 +336,7 @@
+             android:gravity="center_vertical"
+             android:paddingStart="22dp"
+             android:paddingEnd="22dp"
+-            android:text="OwnBox"
++            android:text="MyBox"
+             android:textColor="?android:attr/textColorPrimary"
+             android:textSize="21sp"
+             android:textStyle="bold" />
+@@ -405,7 +405,7 @@
+                 style="@style/Widget.SagerNet.DrawerSettingsButton"
+                 android:layout_width="wrap_content"
+                 android:layout_height="48dp"
+-                android:minWidth="116dp"
++                android:minWidth="132dp"
+                 android:contentDescription="@string/settings"
+                 android:text="@string/settings"
+                 app:icon="@drawable/ic_action_settings"
+@@ -423,11 +423,11 @@
+                 android:layout_height="48dp"
+                 android:background="@drawable/bg_drawer_about_button"
+                 android:contentDescription="@string/menu_about"
+-                android:padding="12dp"
+-                android:scaleType="fitCenter"
+-                android:src="@drawable/ic_baseline_info_24"
++                android:padding="0dp"
++                android:scaleType="centerCrop"
++                android:src="@drawable/ic_launcher_foreground"
+                 android:tooltipText="@string/menu_about"
+-                app:tint="?android:attr/textColorPrimary" />
++                app:tint="@null" />
+         </LinearLayout>
+     </LinearLayout>
+ 
+diff --git a/app/src/main/res/menu/add_profile_menu.xml b/app/src/main/res/menu/add_profile_menu.xml
+--- a/app/src/main/res/menu/add_profile_menu.xml
++++ b/app/src/main/res/menu/add_profile_menu.xml
+@@ -99,9 +99,9 @@
+         app:showAsAction="always" />
+ 
+     <item
+-        android:id="@+id/action_locate_active_profile"
+-        android:icon="@drawable/ic_action_my_location"
+-        android:title="@string/locate_active_profile"
++        android:id="@+id/action_speed_test_group"
++        android:icon="@drawable/ic_baseline_speed_24"
++        android:title="@string/speed_test_group"
+         app:showAsAction="always" />
+ 
+     <item
+@@ -179,9 +179,6 @@
+                 <item
+                     android:id="@+id/action_connection_tcp_ping"
+                     android:title="@string/connection_test_tcp_ping" />
+-                <item
+-                    android:id="@+id/action_speed_test_group"
+-                    android:title="@string/speed_test_group" />
+                 <item
+                     android:id="@+id/action_connection_test_clear_results"
+                     android:title="@string/connection_test_clear_results" />
+diff --git a/app/src/main/res/menu/main_drawer_menu.xml b/app/src/main/res/menu/main_drawer_menu.xml
+--- a/app/src/main/res/menu/main_drawer_menu.xml
++++ b/app/src/main/res/menu/main_drawer_menu.xml
+@@ -30,8 +26,7 @@
+         <item
+             android:id="@+id/nav_connections"
+-            android:icon="@drawable/solar_wi_fi_router_linear"
+-            android:title="@string/menu_connections"
+-            android:visible="false" />
++            android:icon="@drawable/ic_baseline_link_24"
++            android:title="@string/menu_connections" />
+         <item
+             android:id="@+id/nav_apps"
+             android:icon="@drawable/ic_navigation_apps"
+diff --git a/app/src/main/res/values/themes.xml b/app/src/main/res/values/themes.xml
+--- a/app/src/main/res/values/themes.xml
++++ b/app/src/main/res/values/themes.xml
+@@ -16,10 +16,10 @@
+ 
+         <item name="android:colorBackground">@color/md3_background</item>
+         <item name="colorSurface">@color/md3_surface</item>
+-        <item name="android:textColorPrimary">@color/text_color_primary</item>
+-        <item name="android:textColorSecondary">@color/text_color_secondary</item>
+-        <item name="colorOnSurface">@color/md3_text_primary</item>
+-        <item name="colorOnSurfaceVariant">@color/md3_text_secondary</item>
++        <item name="android:textColorPrimary">@color/md3_text_primary</item>
++        <item name="android:textColorSecondary">@color/md3_text_secondary</item>
++        <item name="colorOnSurface">?android:attr/textColorPrimary</item>
++        <item name="colorOnSurfaceVariant">?android:attr/textColorSecondary</item>
+         <item name="colorSurfaceVariant">@color/md3_background</item>
+         <item name="colorOutline">@color/card_stroke</item>
+ 
+@@ -52,7 +52,7 @@
+ 
+         <!-- 沉浸式 Top App Bar 主题与样式 -->
+         <item name="actionBarTheme">@style/ThemeOverlay.SagerNet.Toolbar</item>
+-        <item name="actionBarPopupTheme">@style/ThemeOverlay.SagerNet.Toolbar.Popup</item>
++        <item name="actionBarPopupTheme">@style/ThemeOverlay.AppCompat.DayNight</item>
+         <item name="appBarLayoutStyle">@style/Widget.SagerNet.AppBarLayout</item>
+         <item name="toolbarStyle">@style/Widget.SagerNet.Toolbar</item>
+         <item name="actionButtonStyle">@style/Widget.SagerNet.ActionButton</item>
+@@ -97,13 +97,6 @@
+         <item name="materialButtonStyle">@style/Widget.SagerNet.Button</item>
+ 
+         <!-- Telegram Switch & Preference Styles -->
+-        <item name="switchStyle">@style/Widget.Telegram.Switch</item>
+-        <item name="preferenceStyle">@style/Widget.Telegram.Preference</item>
+-        <item name="dialogPreferenceStyle">@style/Widget.Telegram.Preference.Dialog</item>
+-        <item name="editTextPreferenceStyle">@style/Widget.Telegram.Preference.EditText</item>
+-        <item name="dropdownPreferenceStyle">@style/Widget.Telegram.Preference.Dropdown</item>
+-        <item name="switchPreferenceCompatStyle">@style/Widget.Telegram.Preference.Switch</item>
+-        <item name="preferenceCategoryStyle">@style/Widget.Telegram.PreferenceCategory</item>
+ 
+     </style>
+ 
+@@ -121,10 +114,10 @@
+ 
+         <item name="android:colorBackground">@color/md3_background</item>
+         <item name="colorSurface">@color/md3_surface</item>
+-        <item name="android:textColorPrimary">@color/text_color_primary</item>
+-        <item name="android:textColorSecondary">@color/text_color_secondary</item>
+-        <item name="colorOnSurface">@color/md3_text_primary</item>
+-        <item name="colorOnSurfaceVariant">@color/md3_text_secondary</item>
++        <item name="android:textColorPrimary">@color/md3_text_primary</item>
++        <item name="android:textColorSecondary">@color/md3_text_secondary</item>
++        <item name="colorOnSurface">?android:attr/textColorPrimary</item>
++        <item name="colorOnSurfaceVariant">?android:attr/textColorSecondary</item>
+         <item name="colorSurfaceVariant">@color/md3_background</item>
+         <item name="colorControlActivated">?colorPrimary</item>
+         <item name="textAppearanceHeadlineLarge">?attr/textAppearanceHeadline4</item>
+@@ -187,13 +180,6 @@
+         <item name="materialButtonStyle">@style/Widget.SagerNet.Button</item>
+ 
+         <!-- Telegram Switch & Preference Styles -->
+-        <item name="switchStyle">@style/Widget.Telegram.Switch</item>
+-        <item name="preferenceStyle">@style/Widget.Telegram.Preference</item>
+-        <item name="dialogPreferenceStyle">@style/Widget.Telegram.Preference.Dialog</item>
+-        <item name="editTextPreferenceStyle">@style/Widget.Telegram.Preference.EditText</item>
+-        <item name="dropdownPreferenceStyle">@style/Widget.Telegram.Preference.Dropdown</item>
+-        <item name="switchPreferenceCompatStyle">@style/Widget.Telegram.Preference.Switch</item>
+-        <item name="preferenceCategoryStyle">@style/Widget.Telegram.PreferenceCategory</item>
+ 
+         <item name="android:dialogCornerRadius">@dimen/dialog_corner_radius</item>
+ 
+@@ -279,7 +265,7 @@
+         <item name="actionMenuTextColor">?android:attr/textColorPrimary</item>
+         <item name="colorSurface">@color/md3_surface</item>
+         <item name="android:colorBackground">@color/md3_surface</item>
+-        <item name="actionBarPopupTheme">@style/ThemeOverlay.SagerNet.Toolbar.Popup</item>
++        <item name="actionBarPopupTheme">@style/ThemeOverlay.AppCompat.DayNight</item>
+         <item name="actionButtonStyle">@style/Widget.SagerNet.ActionButton</item>
+         <item name="actionOverflowButtonStyle">@style/Widget.SagerNet.ActionOverflowButton</item>
+         <item name="toolbarNavigationButtonStyle">@style/Widget.SagerNet.ToolbarNavigationButton</item>
+@@ -301,7 +287,7 @@
+         <item name="actionMenuTextColor">?android:attr/textColorPrimary</item>
+         <item name="colorSurface">@color/md3_surface</item>
+         <item name="android:colorBackground">@color/md3_surface</item>
+-        <item name="actionBarPopupTheme">@style/ThemeOverlay.SagerNet.Toolbar.Popup</item>
++        <item name="actionBarPopupTheme">@style/ThemeOverlay.AppCompat.DayNight</item>
+         <item name="actionButtonStyle">@style/Widget.SagerNet.ActionButton.Compact</item>
+         <item name="actionOverflowButtonStyle">@style/Widget.SagerNet.ActionOverflowButton.Compact</item>
+         <item name="toolbarNavigationButtonStyle">@style/Widget.SagerNet.ToolbarNavigationButton</item>
+@@ -383,7 +369,6 @@
+         <item name="android:letterSpacing">0</item>
+         <item name="android:includeFontPadding">false</item>
+     </style>
+-
+     <style name="Widget.SagerNet.TabLayout.TextAppearance.Capsule.Selected" parent="Widget.SagerNet.TabLayout.TextAppearance.Capsule">
+         <item name="android:textStyle">bold</item>
+     </style>
+@@ -400,42 +385,12 @@
+     </style>
+ 
+     <!-- Telegram UI Components -->
+-    <style name="Widget.Telegram.Switch" parent="Widget.AppCompat.CompoundButton.Switch">
+-        <item name="track">@drawable/telegram_switch_track</item>
+-        <item name="android:thumb">@drawable/telegram_switch_thumb</item>
+-        <item name="thumbTint">@null</item>
+-        <item name="trackTint">@null</item>
+-        <item name="showText">false</item>
+-        <item name="android:splitTrack">false</item>
+-        <item name="splitTrack">false</item>
+-        <item name="switchMinWidth">48dp</item>
+-        <item name="switchPadding">6dp</item>
+-    </style>
+ 
+-    <style name="Widget.Telegram.Preference" parent="@style/Preference.Material">
+-        <item name="singleLineTitle">false</item>
+-    </style>
+ 
+-    <style name="Widget.Telegram.Preference.Dialog" parent="@style/Preference.DialogPreference.Material">
+-        <item name="singleLineTitle">false</item>
+-    </style>
+ 
+-    <style name="Widget.Telegram.Preference.EditText" parent="@style/Preference.DialogPreference.EditTextPreference.Material">
+-        <item name="singleLineTitle">false</item>
+-    </style>
+ 
+-    <style name="Widget.Telegram.Preference.Dropdown" parent="@style/Preference.DropDown.Material">
+-        <item name="singleLineTitle">false</item>
+-    </style>
+ 
+-    <style name="Widget.Telegram.Preference.Switch" parent="@style/Preference.SwitchPreferenceCompat.Material">
+-        <item name="widgetLayout">@layout/layout_telegram_preference_switch</item>
+-        <item name="singleLineTitle">false</item>
+-    </style>
+ 
+-    <style name="Widget.Telegram.PreferenceCategory" parent="@style/Preference.Category">
+-        <item name="android:layout">@layout/layout_telegram_preference_category</item>
+-    </style>
+ 
+     <style name="ShapeAppearanceOverlay.SagerNet.Dialog" parent="">
+         <item name="cornerFamily">rounded</item>
+@@ -507,9 +462,9 @@
+     </style>
+     <style name="Widget.SagerNet.DrawerSettingsButton" parent="Widget.MaterialComponents.Button">
+         <item name="shapeAppearanceOverlay">@style/ShapeAppearanceOverlay.SagerNet.DrawerButton</item>
+-        <item name="android:textColor">?colorOnPrimary</item>
+-        <item name="iconTint">?colorOnPrimary</item>
+-        <item name="backgroundTint">?colorPrimary</item>
++        <item name="android:textColor">@color/ownbox_drawer_action_text</item>
++        <item name="iconTint">@color/ownbox_drawer_action_text</item>
++        <item name="backgroundTint">@color/ownbox_drawer_action_fill</item>
+         <item name="strokeWidth">0dp</item>
+         <item name="android:insetTop">0dp</item>
+         <item name="android:insetBottom">0dp</item>
+@@ -876,8 +831,8 @@
+         <item name="android:windowBackground">@color/black</item>
+         <item name="colorSurface">@color/black</item>
+         <item name="cardElevatedSurfaceColor">@color/color_black_theme_card_elevated</item>
+-        <item name="android:textColorPrimary">@color/text_color_primary_black</item>
+-        <item name="android:textColorSecondary">@color/text_color_secondary_black</item>
++        <item name="android:textColorPrimary">@color/white</item>
++        <item name="android:textColorSecondary">@color/color_black_theme_text_secondary</item>
+         <item name="android:textColorTertiary">@color/color_black_theme_text_tertiary</item>
+         <item name="colorOnSurface">@color/white</item>
+         <item name="colorOnSurfaceVariant">@color/color_black_theme_text_secondary</item>
+@@ -925,8 +880,8 @@
+         <item name="colorOnPrimary">@color/white</item>
+         <item name="colorOnSurface">@color/color_white_theme_text_primary</item>
+         <item name="colorOnSurfaceVariant">@color/color_white_theme_text_secondary</item>
+-        <item name="android:textColorPrimary">@color/text_color_primary_white</item>
+-        <item name="android:textColorSecondary">@color/text_color_secondary_white</item>
++        <item name="android:textColorPrimary">@color/color_white_theme_text_primary</item>
++        <item name="android:textColorSecondary">@color/color_white_theme_text_secondary</item>
+         <item name="android:colorBackground">@color/color_white_theme_bg</item>
+         <item name="android:windowBackground">@color/color_white_theme_bg</item>
+         <item name="actionBarTheme">@style/ThemeOverlay.SagerNet.Toolbar</item>
+@@ -957,8 +912,8 @@
+         <item name="colorOnPrimary">@color/white</item>
+         <item name="colorOnSurface">@color/color_light_gray_text_primary</item>
+         <item name="colorOnSurfaceVariant">@color/color_light_gray_text_secondary</item>
+-        <item name="android:textColorPrimary">@color/text_color_primary_light_gray</item>
+-        <item name="android:textColorSecondary">@color/text_color_secondary_light_gray</item>
++        <item name="android:textColorPrimary">@color/color_light_gray_text_primary</item>
++        <item name="android:textColorSecondary">@color/color_light_gray_text_secondary</item>
+         <item name="android:colorBackground">@color/color_light_gray_bg</item>
+         <item name="android:windowBackground">@color/color_light_gray_bg</item>
+         <item name="actionBarTheme">@style/ThemeOverlay.SagerNet.Toolbar</item>
+@@ -987,15 +942,13 @@
+         <item name="selectedColorPrimary">@color/white</item>
+         <item name="fabColorBackground">@color/black</item>
+         <item name="itemShapeFillColor">@color/color_black_theme_item_shape</item>
+-        <item name="accentOrTextSecondary">@color/color_black_theme_text_secondary</item>
+-        <item name="accentOrTextPrimary">@color/white</item>
+-        <item name="primaryOrTextSecondary">@color/color_black_theme_text_secondary</item>
+-        <item name="primaryOrTextPrimary">@color/white</item>
++        <item name="accentOrTextSecondary">?android:textColorSecondary</item>
++        <item name="accentOrTextPrimary">?android:textColorPrimary</item>
++        <item name="primaryOrTextSecondary">?android:textColorSecondary</item>
++        <item name="primaryOrTextPrimary">?android:textColorPrimary</item>
+         <item name="colorOnPrimary">@color/black</item>
+-        <item name="colorOnSurface">@color/white</item>
+-        <item name="colorOnSurfaceVariant">@color/color_black_theme_text_secondary</item>
+-        <item name="android:textColorPrimary">@color/text_color_primary_black</item>
+-        <item name="android:textColorSecondary">@color/text_color_secondary_black</item>
++        <item name="colorOnSurface">?android:textColorPrimary</item>
++        <item name="colorOnSurfaceVariant">?android:textColorSecondary</item>
+     </style>
+ 
+     <style name="Theme.SagerNet.Dialog.VerdantMint" parent="Theme.SagerNet.Dialog">
+@@ -1018,8 +971,8 @@
+         <item name="cardElevatedSurfaceColor">@color/color_white_theme_surface</item>
+         <item name="colorSurface">@color/color_white_theme_surface</item>
+         <item name="colorOnSurface">@color/color_white_theme_text_primary</item>
+-        <item name="android:textColorPrimary">@color/text_color_primary_white</item>
+-        <item name="android:textColorSecondary">@color/text_color_secondary_white</item>
++        <item name="android:textColorPrimary">@color/color_white_theme_text_primary</item>
++        <item name="android:textColorSecondary">@color/color_white_theme_text_secondary</item>
+         <item name="fabColorBackground">@color/color_white_theme_accent</item>
+         <item name="selectedColorPrimary">@color/color_white_theme_accent</item>
+     </style>
+@@ -1035,8 +988,8 @@
+         <item name="cardElevatedSurfaceColor">@color/color_light_gray_surface</item>
+         <item name="colorSurface">@color/color_light_gray_surface</item>
+         <item name="colorOnSurface">@color/color_light_gray_text_primary</item>
+-        <item name="android:textColorPrimary">@color/text_color_primary_light_gray</item>
+-        <item name="android:textColorSecondary">@color/text_color_secondary_light_gray</item>
++        <item name="android:textColorPrimary">@color/color_light_gray_text_primary</item>
++        <item name="android:textColorSecondary">@color/color_light_gray_text_secondary</item>
+         <item name="fabColorBackground">@color/color_light_gray_primary</item>
+         <item name="selectedColorPrimary">@color/color_light_gray_primary</item>
+     </style>
+@@ -1060,8 +1013,8 @@
+         <item name="android:windowBackground">@color/black</item>
+         <item name="colorSurface">@color/black</item>
+         <item name="cardElevatedSurfaceColor">@color/color_amoled_card_elevated</item>
+-        <item name="android:textColorPrimary">@color/text_color_primary_black</item>
+-        <item name="android:textColorSecondary">@color/text_color_secondary_amoled</item>
++        <item name="android:textColorPrimary">@color/white</item>
++        <item name="android:textColorSecondary">@color/color_amoled_text_secondary</item>
+         <item name="android:textColorTertiary">@color/color_amoled_text_tertiary</item>
+         <item name="colorOnSurface">@color/white</item>
+         <item name="colorOnSurfaceVariant">@color/color_amoled_text_secondary</item>

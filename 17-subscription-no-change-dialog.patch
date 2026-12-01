@@ -1,0 +1,77 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/group/GroupInterfaceAdapter.kt b/app/src/main/java/io/nekohasekai/sagernet/group/GroupInterfaceAdapter.kt
+index 4c7790b9..4de9b9bd 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/group/GroupInterfaceAdapter.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/group/GroupInterfaceAdapter.kt
+@@ -77,22 +77,18 @@ class GroupInterfaceAdapter(val context: ThemedActivity) : GroupManager.Interfac
+             ).show()
+         }
+ 
+-        val dialogMessage = if (status.isNotBlank()) {
+-            status.trim()
+-        } else {
+-            context.getString(R.string.group_no_difference, group.displayName())
+-        }
+-
+-        onMainDispatcher {
+-            if (context.isFinishing || context.isDestroyed) return@onMainDispatcher
+-            delay(500L)
+-            if (context.isFinishing || context.isDestroyed) return@onMainDispatcher
++        if (hasDiff) {
++            onMainDispatcher {
++                if (context.isFinishing || context.isDestroyed) return@onMainDispatcher
++                delay(500L)
++                if (context.isFinishing || context.isDestroyed) return@onMainDispatcher
+ 
+-            MaterialAlertDialogBuilder(context).setTitle(
+-                    context.getString(
+-                            R.string.group_diff, group.displayName()
+-                    )
+-            ).setMessage(dialogMessage).setPositiveButton(android.R.string.ok, null).show()
++                MaterialAlertDialogBuilder(context).setTitle(
++                        context.getString(
++                                R.string.group_diff, group.displayName()
++                        )
++                ).setMessage(status.trim()).setPositiveButton(android.R.string.ok, null).show()
++            }
+         }
+ 
+     }
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateDialogContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateDialogContractTest.kt
+index 51801749..883dbabb 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateDialogContractTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateDialogContractTest.kt
+@@ -33,8 +33,11 @@ class SubscriptionUpdateDialogContractTest {
+             // 1. If not byUser (background auto update / app open check), suppress all dialogs completely
+             if (!byUser) return
+ 
+-            // 2. If byUser (manual update / update all), always show dialog for each subscription
+-            dialogShownList.add(group.displayName())
++            // 2. If byUser (manual update / update all) with changes, show dialog for each subscription
++            // 3. If byUser without changes, show snackbar only (group_no_difference), no dialog
++            if (changed > 0 || duplicate.isNotEmpty() || retained.isNotEmpty()) {
++                dialogShownList.add(group.displayName())
++            }
+         }
+ 
+         override suspend fun onUpdateFailure(group: ProxyGroup, message: String) {
+@@ -64,7 +67,7 @@ class SubscriptionUpdateDialogContractTest {
+     }
+ 
+     @Test
+-    fun testUserManualUpdateTriggersDialogEvenWithoutChanges() = runBlocking {
++    fun testUserManualUpdateWithoutChangesShowsNoDialog() = runBlocking {
+         val ui = MockUserInterface()
+         val group = ProxyGroup(id = 2L, name = "AirportVIP")
+ 
+@@ -80,9 +83,8 @@ class SubscriptionUpdateDialogContractTest {
+         )
+ 
+         assertEquals(1, ui.successCalls)
+-        // Manual update MUST display dialog to confirm result to user
+-        assertEquals(1, ui.dialogShownList.size)
+-        assertEquals("AirportVIP", ui.dialogShownList[0])
++        // Manual update without changes shows snackbar only, no dialog
++        assertTrue(ui.dialogShownList.isEmpty())
+     }
+ 
+     @Test

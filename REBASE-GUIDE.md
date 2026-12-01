@@ -1,0 +1,216 @@
+# 换底包操作手册（OwnBox 补丁集 rebase 指南）
+
+本手册讲：上游 OwnBox 出新版时，如何把 MyBox 的 15 项移植改动 + 12 项正式版修复
+贴到新底包上，不用从头重做。
+
+- 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.11.24**，commit `86b6c31a`
+- .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
+  commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
+- 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
+- 正式版修复后状态：26.11.24.5，formal-26.11.24 分支 HEAD `bd6103c4`
+  （远程 `191caa18`；15、16、17、18、19 五块补丁，见第 0 节）
+- 补丁目录：`~/workspace/ownbox/patches/`（本文件同目录）
+- 要求原文：`~/workspace/ownbox/REQUIREMENTS-26.11.24.md`
+
+## 0. 补丁一览与顺序
+
+按顺序贴（文件名即顺序）。00a 必须最先；00 是测试版身份，正式版见第 5 节；
+15、16、17、18、19 是正式版修复，必须在 14 之后、按 15 → 16 → 17 → 18 → 19 的顺序贴。
+
+| 顺序 | 补丁 | 对应要求 | 说明 |
+|---|---|---|---|
+| 1 | 00a-strings-crlf-to-lf.patch | 前置 | strings.xml CRLF→LF；新底包若已是 LF 则跳过 |
+| 2 | 00-test-identity.patch | 测试版身份 | 包名 test1 / 应用名 MyBoxTest；正式版不贴，见第 5 节 |
+| 3 | 01-theme.patch | 1 主题 | 42 文件 |
+| 4 | 02-telegram-sidebar.patch | 2 删侧边栏 Telegram | 2 文件 |
+| 5 | 03-strategy-group.patch | 3 策略组 5 项 | 25 文件，最大一块 |
+| 6 | 04-strategy-retained.patch | 4 保留策略组功能 | 3 文件 |
+| 7 | 05-balance-switch.patch | 5 分配流量开关 | 1 文件 |
+| 8 | 06-dead-features.patch | 6 死功能修复 | 6 文件 |
+| 9 | 07-settings-title.patch | 7 标题改名 | 1 文件 |
+| 10 | 08-sticky-switches.patch | 8 粘性开关位置 | 3 文件 |
+| 11 | 09-connection-chain.patch | 9 代理链显示 | 11 文件 |
+| 12 | 10-connection-icons-layout.patch | 10 图标/布局 | 4 文件 |
+| 13 | 11-connection-traffic.patch | 11 流量显示 | 1 文件（仅核心函数，其余行随 10/09，见 README） |
+| 14 | 13-ipv6.patch | 13 IPv6 | 5 文件 |
+| 15 | 14-smart-routing.patch | 14 分应用智能分流 | 11 文件 |
+| 16 | 15-play-routing-fixes.patch | 正式版修复 26.11.24.1 | 6 文件：去内置 Play 路由规则、去 getRules() 整段、删“多选”图标 |
+| 17 | 16-blist-routing-fixes.patch | 正式版修复 26.11.24.2 | 15 文件：QUIC 全套删、DNS 隔离去 AdGuard + 补规则 7、reject 提前桶删、Telegram 补全删、下载分裂删、Play DNS 改 append |
+| 18 | 17-subscription-no-change-dialog.patch | 正式版修复 26.11.24.3 | 2 文件：订阅更新无变化时只弹 snackbar、不弹居中对话框（按 .85） |
+| 19 | 18-backup-window-insets.patch | 正式版修复 26.11.24.4 | 1 文件：工具页 BackupFragment 恢复 .85 的 ListListener 3 行，底部按钮不再被导航栏遮挡 |
+| 20 | 19-custom-icon-window-insets.patch | 正式版修复 26.11.24.5 | 1 文件：工具页 CustomIconFragment 照搬备份页做法加 ListListener 3 行，底部按钮不再被导航栏遮挡 |
+
+无 12 号补丁：要求 12（连接时间）底包→test6 净 diff 为 0（.24 自带，test6 恢复），
+换底包时无需操作。无 15 号补丁：要求 15（从连接中学习）已搁置，见 README。
+15、16、17、18、19 不是要求编号，是正式版修复补丁（26.11.24.1 / 26.11.24.2 / 26.11.24.3 / 26.11.24.4 / 26.11.24.5），
+正式版身份（包名/应用名/版本号）不含在内，见第 5 节。
+
+## 1. 拉新版上游
+
+```bash
+# 在本地 test1 仓库（~/workspace/ownbox/test1）操作；不要动 base / formal 分支
+cd ~/workspace/ownbox/test1
+git fetch origin
+git checkout -b rebase-<新版本> origin/main        # 或新版对应的 tag，如 v26.12.xx
+git log --oneline -3                               # 记下新底包 commit，填到本手册顶部
+```
+
+- 新分支名建议带版本号（如 `rebase-26.12.01`），与旧的 test1 / formal 分支分开。
+- 先确认新底包能干净检出、文件结构无大改（尤其注意 `app/src/main/res/values/strings.xml`
+  的行尾是 LF 还是 CRLF，决定 00a 是否跳过）。
+
+## 2. 逐个打补丁
+
+```bash
+PATCHES=~/workspace/ownbox/patches
+for p in 00a-strings-crlf-to-lf 00-test-identity 01-theme 02-telegram-sidebar \
+         03-strategy-group 04-strategy-retained 05-balance-switch 06-dead-features \
+         07-settings-title 08-sticky-switches 09-connection-chain \
+         10-connection-icons-layout 11-connection-traffic 13-ipv6 14-smart-routing \
+         15-play-routing-fixes 16-blist-routing-fixes 17-subscription-no-change-dialog \
+         18-backup-window-insets 19-custom-icon-window-insets; do
+  echo "== $p =="
+  git apply --check "$PATCHES/$p.patch" || { echo "$p 贴不上，先停下处理冲突"; break; }
+  git apply "$PATCHES/$p.patch"
+done
+git status --short | head -30
+```
+
+- 每块先 `--check` 再贴；某块失败就停下，按第 3 节处理，不要跳过继续贴后面的
+  （后面的块可能依赖前面的内容）。
+- 00a 若 `--check` 失败且新底包 strings.xml 已是 LF：跳过 00a，继续下一块。
+- 00 若做正式版：跳过 00，改按第 5 节做正式版身份。
+
+## 3. 有冲突只解决冲突处
+
+- 冲突时 `git apply` 会报 `patch does not apply` 并指出文件和行号。用
+  `git apply --reject` 生成 `.rej` 文件，或手动打开冲突文件，只改冲突的那几行：
+  保留上游的新内容，把补丁的改动挪到对应的新位置上。
+- 不要把整个文件重写、不要按旧版从头移植——补丁集的意义就是只动冲突处。
+- 常见冲突点（按本次经验）：
+  - `strings.xml`：上游新增/改名了字符串键。只处理冲突的键；其余键照贴。
+    16 删 `block_quic` / `block_quic_summary` 两键——若上游改了这两个键的
+    文案，先看改了什么再决定删不删。
+  - `BalancerSettingsActivity.kt`：策略组页是改动最密的文件（03/04/05/06/07/08
+    六块都碰它），上游若改了同一区域，按行对齐后逐块贴。
+  - `ConfigBuilder.kt`：03/06/13 三块都碰它；先贴 03，再贴 06、13。
+    15、16 也碰它（15 删 Play 路由块，16 删 QUIC 块/AdGuard 行/reject 桶/
+    Telegram 补全、改 Play DNS 插入点、补规则 7）：15 必须在 16 之前贴，
+    两块的 hunk 各有各的位置，冲突时按注释里的编号（“8. Google Play…”、
+    “7. 未拦截远程 DNS 兜底保护”）定位。
+  - `ConnectionsFragment.kt`：09/10/11 三块；09 的调用点、10 的重写、11 的流量
+    函数各有各的位置，冲突时按函数名定位。
+  - `themes.xml` / drawable：上游换图标/主题色时，01 的图标删除与新增可能冲突，
+    按文件逐个确认（删 PNG 的补丁带完整 index 行，文件内容变了会直接报错，
+    不要硬贴——先看上游把图标换成什么了）。
+- 解决完一块后，重新 `git apply --check` 该块，通过再继续下一块。
+- 冲突解决后，把改动 `git add` 并提交（一个补丁一个提交，提交信息写补丁名，
+  如 `rebase: apply 03-strategy-group`，方便以后回查）。
+
+## 4. 跑验包检查
+
+贴完、提交后，在 rebase 分支上做：
+
+1. **树对比**：把新树与旧 test6 树按要求逐项核对——重点看 15 项要求涉及的文件
+   是否都有对应改动（对照表见同目录 `README.md`），没有文件被漏贴、没有多余改动。
+   可用 `git diff --stat <新底包> HEAD` 看改动规模是否与旧的底包→test6 规模
+   （102 文件、+9089 / -3883）大致相当；明显偏小说明有块没贴上，明显偏大说明
+   混入了无关改动。贴了 15、16、17、18、19 五块后，规模应与底包→正式版 26.11.24.5
+   （116 文件、+9197 / -4206）大致相当；与正式版树对比时，仅 9 个正式版身份文件
+   可以不同（见 README“校验结果”），其余文件必须一致。
+2. **DEX 检查**：构建出 APK 后跑 `~/workspace/adfinger/verify_dex.py`
+  （用法见 `~/workspace/custom-skills/apk_build_verification/SKILL.md`），
+   检查 invoke 参数个数、宽寄存器、寄存器越界——这是每次改 smali/DEX 相关
+   内容后的固定检查；本次补丁不改 smali，但构建产物仍建议跑一遍。
+3. **单元测试**：补丁集自带测试（ConfigBuilder、BalancerBean、ConnectionChainFormatter、
+   ConnectionPackageResolver、DirectIpv6DnsPolicy、PerAppRoutePolicy 等），
+   有条件时跑 `./gradlew testDebugUnitTest`，看新增的测试是否通过。
+4. **版本号**：按惯例给新测试版 bump 版本（versionName 如 `26.12.01-test1`、
+   versionCode 递增、文件名带 test 编号），与旧版区分开，不要复用旧版号。
+
+## 5. Actions 构建测试版
+
+与 test1–test6 同样的做法（工作流 `.github/workflows/test1-artifact-only.yml`，
+在 00 补丁里，仓库已有 secret 签名）：
+
+```bash
+git push origin rebase-<新版本>     # 推送 rebase 分支
+```
+
+- 去 GitHub Actions 找到 "Test1 Artifact Only"，手动 dispatch（workflow_dispatch），
+  ref 选 `rebase-<新版本>`，等跑完下载 arm64-v8a APK。
+- **正式版**：不要贴 00-test-identity。正式版身份改动（包名改回
+  `com.ownbox.fork`、应用名 MyBox、版本 26.11.24/2667 风格的正式版号）按
+  formal-26.11.24 的做法单独做：改 `nb4a.properties`（PACKAGE_NAME /
+  VERSION_NAME / VERSION_CODE）、两处 strings 的 MyBoxTest→MyBox、
+  broadcast / widget / shortcuts 的 targetPackage → com.ownbox.fork。
+  最新正式版是 26.11.24.5 / 2676（12 项修复全含）。正式版构建前提醒用户先在
+  应用内备份订阅与设置（回退到旧版是降级，需卸载重装）。
+
+## 6. 真机验收
+
+按 `REQUIREMENTS-26.11.24.md` 的 15 项逐项在真机上验收（每项一个检查点，
+不要只看“能打开”）：
+
+1. 主题/颜色/图标/开关/文字亮度与 .85 一致；
+2. 侧边栏无 Telegram 开关，关于页 Telegram 链接还在；
+3. 策略组页只有 .85 的 5 项策略下拉，5 项确实可区分（leastPing 测速、其余分流）；
+4. 指定节点、国家筛选、测速项、切换中断、从连接中学习（隐藏）、匹配预览都在；
+5. “在最佳配置之间分配流量”有策略时隐藏、无策略时保留；
+6. N1–N5 + F1/F2 的死功能已修；
+7. 标题是“策略组设置”；
+8. 两个粘性开关在“配置”下、“高级”上，文案是“代理”不是“节点”；
+9. 分连接行显示完整代理链（“代理链：Balancer 01 → 加拿大01”样式）；
+10. 应用图标准确、行距拉开、应用名/包名/链完整、无截断；
+11. 流量行有速率 + 累计，▲ 上传蓝、▼ 下载绿；
+12. 连接时间在 TCP/UDP 徽标后同一行；
+13. IPv6 节点可测速、可用；
+14. 分应用智能分流与 .85 一致；
+15. 已搁置——确认开关仍隐藏、无功能，不要当成 bug 报。
+
+验收通过后再合到 test1 分支（或发正式版）；不通过时按项修，不要整批重做。
+
+正式版修复 12 项的验收（15、16、17、18、19 五块贴上后，真机逐项确认）：
+
+1. Play 商店路由选策略组能走策略组（直连规则排在 Play 规则之上时也不被内置
+   规则截获）；
+2. 路由页删掉 Play 规则的域名后保存、反复进出路由页，不再自动恢复；
+3. 新装机没有任何默认规则；“重置路由”后规则表为空；
+4. 配置页菜单里“多选”无图标，文字与下方对齐；
+5. 核心设置里没有“拦截 QUIC”开关；UDP 443 不再被顶层拦截（想拦 QUIC 需自己
+   在路由列表写 UDP + 443 → 拦截）；
+6. 远程 DNS 列表里没有 AdGuard（dns.adguard-dns.com、94.140.14.14/15），
+   其余 DNS 隔离规则还在；未拦截的 DNS 流量走主代理；
+7. 用户自己写的拦截规则按原顺序留在用户规则区，不被提前；
+8. 只给一个 Telegram 变体配节点时，另外两个变体不被绑过去；
+9. 分应用白名单勾 Play 商店时，下载管理器/GMS/GSF 不再自动进 VPN，
+   需手动勾选；智能分流的排除表与 .85 一致（downloads 可分类）；
+10. Play DNS 专线规则贴在用户 DNS 规则之后（只决定解析路径，不影响出站）。
+11. 手动更新订阅无变化时只出现底部白条（“xxx：没有变化”），不弹居中对话框；
+    有变化时先出白条、再弹居中对话框，内容为变化明细。
+12. 工具页备份 tab 滚到底，最后一个按钮（从 WebDAV 恢复）完整露出在导航栏上方。
+13. 工具页自定义图标 tab 滚到底，最后一个按钮（应用此图标包）完整露出在导航栏上方；
+    网络 tab 不动（有写死的 80dp paddingBottom）。
+
+## 7. 常见问题
+
+- **00a 贴不上**：新底包 strings.xml 已是 LF，跳过 00a（见第 2 节）。
+- **某块大面积失败**：先看是不是上游重命名/移动了文件（如 `app/` 路径调整）。
+  是则只改该块里受影响的 `diff --git` 路径；不是则按第 3 节逐 hunk 处理。
+- **贴完树对比多出一行 `app:isPreferenceVisible="false"`**：那是第 15 项的
+  残留行，本次有意不贴。出现它说明有人手动加了开关隐藏——确认是否需要；
+  不需要就删掉。
+- **版本号/包名不对**：检查 00 是否贴了（测试版）或正式版身份是否按第 5 节
+  单独改了；补丁本身不含正式版身份。
+- **15、16、17、18、19 贴不上**：先确认 14 之前都贴上了（15 依赖 14 之后的状态；16 依赖
+  15 之后的状态，DataStore / ConfigBuilder / ConfigBuilderRouteIssuesTest
+  三处是顺序衔接的）。17 只碰 GroupInterfaceAdapter.kt 与
+  SubscriptionUpdateDialogContractTest.kt（15、16 未碰），贴在 16 之后即可；
+  18 只碰 BackupFragment.kt（15、16、17 未碰），贴在 17 之后即可；
+  19 只碰 CustomIconFragment.kt（15、16、17、18 未碰），贴在 18 之后即可；
+  若上游改了 GroupInterfaceAdapter 同一区域，按第 3 节逐 hunk 处理。
+- **贴完树对比多出 9 个身份文件差异**：正常。20 块贴完与正式版树对比，
+  仅 9 个正式版身份文件 + balancer_preferences.xml 1 行残留可以不同
+  （见 README“校验结果”）；其余文件有差异说明有块没贴上或贴错了。
+- **想补做第 15 项（从连接中学习）**：先实现功能（把被动学习包抽出来，接进
+  loadbalance + urltest），再决定开关显隐；不要只把隐藏行贴回去当作“做了”。

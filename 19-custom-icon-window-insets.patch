@@ -1,0 +1,28 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/CustomIconFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/CustomIconFragment.kt
+index aacc9fe4..3f8b0fed 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/CustomIconFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/CustomIconFragment.kt
+@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.core.content.pm.ShortcutInfoCompat
+ import androidx.core.graphics.drawable.IconCompat
+ import androidx.core.content.pm.ShortcutManagerCompat
++import androidx.core.view.ViewCompat
+ import com.google.android.material.dialog.MaterialAlertDialogBuilder
+ import io.nekohasekai.sagernet.R
+ import io.nekohasekai.sagernet.bg.TileService
+@@ -22,6 +23,7 @@ import io.nekohasekai.sagernet.ktx.onMainDispatcher
+ import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
+ import io.nekohasekai.sagernet.ktx.snackbar
+ import io.nekohasekai.sagernet.utils.CustomIconManager
++import io.nekohasekai.sagernet.widget.ListListener
+ import android.service.quicksettings.TileService as BaseTileService
+ 
+ class CustomIconFragment : NamedFragment(R.layout.layout_custom_icon) {
+@@ -79,6 +81,7 @@ class CustomIconFragment : NamedFragment(R.layout.layout_custom_icon) {
+     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+         super.onViewCreated(view, savedInstanceState)
+         binding = LayoutCustomIconBinding.bind(view)
++        ViewCompat.setOnApplyWindowInsetsListener(binding.root, ListListener)
+ 
+         binding.btnImportPack.setOnClickListener {
+             // 采用通用选择器，并在代码中严格校验 ZIP

@@ -1,0 +1,4089 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+@@ -500,6 +500,11 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+     var balancerTargetGroup by profileCacheStore.stringToLong("balancerTargetGroup") { 0L }
+     var balancerTargetGroups by profileCacheStore.string("balancerTargetGroups") { "" }
+     var balancerStrategy by profileCacheStore.string("balancerStrategy") { "latency" }
++    var balancerLegacyStrategy by profileCacheStore.string("balancerLegacyStrategy") { "" }
++    var balancerStickyByApp by profileCacheStore.boolean("balancerStickyByApp") { false }
++    var balancerPersistStickyByApp by profileCacheStore.boolean("balancerPersistStickyByApp") { false }
++    var balancerUseFrontProxy by profileCacheStore.boolean("balancerUseFrontProxy") { false }
++    var balancerUseLandingProxy by profileCacheStore.boolean("balancerUseLandingProxy") { false }
+     var balancerSelectionMode by profileCacheStore.string("balancerSelectionMode") { "latency" }
+     var balancerTiers by profileCacheStore.string("balancerTiers") { "" }
+     var balancerBalanceEnabled by profileCacheStore.boolean("balancerBalanceEnabled") { false }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+@@ -244,7 +244,13 @@ internal fun buildLoadBalanceOutbound(
+     toleranceMs: Int? = null,
+     idleTimeoutStr: String? = null,
+     interruptExist: Boolean? = null,
+-    customTag: String? = null
++    customTag: String? = null,
++    stickyByApp: Boolean = false,
++    stickyDiagnostic: Boolean = false,
++    healthyTags: List<String> = emptyList(),
++    unavailableTags: List<String> = emptyList(),
++    stickyStorePath: String? = null,
++    persistStickyByApp: Boolean = false,
+ ) =
+     Outbound_SelectorOptions().apply {
+         type = "loadbalance"
+@@ -260,14 +266,123 @@ internal fun buildLoadBalanceOutbound(
+         tolerance = toleranceMs?.takeIf { it >= 0 } ?: 50
+         idle_timeout = idleTimeoutStr?.takeIf { it.isNotBlank() } ?: "${iv}s"
+         interrupt_exist_connections = interruptExist ?: false
++        if (stickyByApp) _hack_config_map["sticky_by_app"] = true
++        stickyStorePath?.takeIf { it.isNotBlank() }?.let { path ->
++            _hack_config_map["sticky_store_path"] = path
++            if (stickyByApp && persistStickyByApp) _hack_config_map["persist_sticky_by_app"] = true
++        }
++        if (stickyDiagnostic) _hack_config_map["sticky_diagnostic"] = true
++        if (healthyTags.isNotEmpty()) _hack_config_map["healthy_outbounds"] = healthyTags
++        if (unavailableTags.isNotEmpty()) _hack_config_map["unavailable_outbounds"] = unavailableTags
+     }
+ 
++// test3 (mybox-85, verbatim): urltest outbound with a forced minimum 30m
++// idle_timeout. base/test1 had no buildUrlTestOutbound; this is the non-sticky
++// leastPing path used by buildLeastPingBalancerOutbound.
++internal fun buildUrlTestOutbound(
++    memberTags: List<String>,
++    testUrl: String? = null,
++    intervalSec: Long? = null,
++    toleranceMs: Int? = null,
++    idleTimeoutStr: String? = null,
++    interruptExist: Boolean? = null,
++    customTag: String? = null,
++    healthyTags: List<String> = emptyList(),
++    unavailableTags: List<String> = emptyList()
++) =
++    Outbound_URLTestOptions().apply {
++        type = "urltest"
++        tag = customTag?.takeIf { it.isNotBlank() } ?: TAG_PROXY
++        outbounds = memberTags
++        url = testUrl?.takeIf { it.isNotBlank() }
++            ?: runCatching { DataStore.connectionTestURL }.getOrNull()?.takeIf { it.isNotBlank() }
++            ?: "https://cp.cloudflare.com/generate_204"
++        val iv = (intervalSec?.takeIf { it > 0 } ?: 60L).coerceAtLeast(10L)
++        interval = "${iv}s"
++        tolerance = toleranceMs?.takeIf { it >= 0 } ?: 50
++        // Enforce minimum 10-minute idle_timeout regardless of memory mode.
++        // This guarantees Telegram file uploads (which can take many minutes) are never
++        // interrupted by the kernel reclaiming an "idle" leastPing connection pool.
++        // DO NOT lower this threshold for any memory optimization — violates stability contract.
++        val rawIdleTimeout = idleTimeoutStr?.takeIf { it.isNotBlank() }
++        if (rawIdleTimeout != null) {
++            val parsed = if (rawIdleTimeout.all { c -> c.isDigit() }) "${rawIdleTimeout}s" else rawIdleTimeout
++            // Parse minutes from string like "3m", "5m", "10m", "30m"; enforce minimum 30m
++            val minSecs = 30 * 60
++            val parsedSecs = when {
++                parsed.endsWith("m") -> (parsed.dropLast(1).toLongOrNull() ?: 0L) * 60
++                parsed.endsWith("s") -> parsed.dropLast(1).toLongOrNull() ?: 0L
++                else -> 0L
++            }
++            idle_timeout = if (parsedSecs < minSecs) "30m" else parsed
++        } else {
++            idle_timeout = "30m"
++        }
++        // CRITICAL: Never interrupt active connections on node switch.
++        // interrupt_exist_connections=true would instantly kill Telegram upload streams on any
++        // 5ms latency fluctuation. This must always be false — it is NOT overridden by memory mode.
++        interrupt_exist_connections = false
++        if (healthyTags.isNotEmpty()) _hack_config_map["healthy_outbounds"] = healthyTags
++        if (unavailableTags.isNotEmpty()) _hack_config_map["unavailable_outbounds"] = unavailableTags
++    }
++
++// test3 (mybox-85, verbatim): leastPing balancer — sticky goes to loadbalance
++// (strategy leastPing, idle 30m), non-sticky goes to urltest.
++internal fun buildLeastPingBalancerOutbound(
++    memberTags: List<String>,
++    testUrl: String?,
++    intervalSec: Long,
++    toleranceMs: Int,
++    customTag: String,
++    stickyByApp: Boolean,
++    stickyDiagnostic: Boolean = false,
++    healthyTags: List<String> = emptyList(),
++    unavailableTags: List<String> = emptyList()
++): SingBoxOption {
++    val interval = intervalSec.coerceAtLeast(10L)
++    return if (stickyByApp) {
++        buildLoadBalanceOutbound(
++            memberTags = memberTags,
++            strategy = "leastPing",
++            testUrl = testUrl,
++            intervalSec = interval,
++            toleranceMs = toleranceMs,
++            idleTimeoutStr = "30m",
++            interruptExist = false,
++            customTag = customTag,
++            stickyByApp = true,
++            stickyDiagnostic = stickyDiagnostic,
++            healthyTags = healthyTags,
++            unavailableTags = unavailableTags
++        )
++    } else {
++        buildUrlTestOutbound(
++            memberTags = memberTags,
++            testUrl = testUrl,
++            intervalSec = interval,
++            toleranceMs = toleranceMs,
++            idleTimeoutStr = "${interval}s",
++            interruptExist = false,
++            customTag = customTag,
++            healthyTags = healthyTags,
++            unavailableTags = unavailableTags
++        )
++    }
++}
++
++// test3: sticky diagnostics are only built for the dedicated diag app id, which
++// test1 never uses — always false here, but the flag is threaded through so the
++// libcore keys stay aligned with mybox-85 / 2bbd9787.
++private fun isStickyDiagnosticBuild(): Boolean =
++    SagerNet.isInitialized() && SagerNet.application.packageName == "com.ownbox.fork.diag"
++
+ internal fun buildAutoSelectOutbound(
+     balancer: BalancerBean,
+     memberEntities: List<ProxyEntity>,
+     memberTags: List<String>,
+     customTag: String? = null,
+     defaultTestUrl: String? = null,
++    stickyStorePath: String? = null,
+ ): Outbound_AutoSelectOptions = Outbound_AutoSelectOptions().apply {
+     type = "autoselect"
+     tag = customTag?.takeIf { it.isNotBlank() } ?: TAG_PROXY
+@@ -318,6 +433,19 @@ internal fun buildAutoSelectOutbound(
+         probe_timeout_ms = if (rawTimeoutMs >= 500L) rawTimeoutMs.coerceAtMost(30000L).toInt() else 3000
+     }
+ 
++    // test3 (2bbd9787): app-sticky hack — sticky_by_app is emitted whenever the
++    // bean enables it (even when the sticky loadbalance branch is not taken, so
++    // autoselect can pin the member per app); the store path + persist flag only
++    // ride along when a path was computed for this balancer.
++    val stickyEnabled = BalancerMemberResolver.shouldEnableStickyByApp(balancer)
++    if (stickyEnabled) _hack_config_map["sticky_by_app"] = true
++    stickyStorePath?.takeIf { it.isNotBlank() }?.let { path ->
++        _hack_config_map["sticky_store_path"] = path
++        if (stickyEnabled && balancer.persistStickyByApp) {
++            _hack_config_map["persist_sticky_by_app"] = true
++        }
++    }
++
+     if (balancer.isPriorityMode() && !balancer.tiers.isNullOrEmpty() && memberEntities.size == memberTags.size) {
+         val (tierMap, _) = BalancerMemberResolver.assignTierIndices(memberEntities, balancer.tiers)
+         val tierCount = balancer.tiers.size
+@@ -352,6 +480,7 @@ internal fun assembleChainGraphForTest(
+ ): ChainGraphTestResult {
+     val ctx = ChainGraphContext(
+         forTest = false,
++        forExport = true,
+         ipv6Mode = IPv6Mode.ENABLE,
+         defaultServerDomainStrategy = "",
+         outbounds = mutableListOf(),
+@@ -398,6 +527,7 @@ internal fun assembleChainGraphForTest(
+ 
+ internal class ChainGraphContext(
+     private val forTest: Boolean,
++    private val forExport: Boolean = false,
+     private val ipv6Mode: Int,
+     private val defaultServerDomainStrategy: String,
+     val outbounds: MutableList<SingBoxOption>,
+@@ -567,12 +720,96 @@ internal class ChainGraphContext(
+             }.ifEmpty { listOf(TAG_DIRECT) }
+ 
+             val balancerTag = readableTag(entity.displayName())
+-            val balancerOutbound = buildAutoSelectOutbound(
+-                balancer = balancerBean,
+-                memberEntities = memberEntities,
+-                memberTags = memberTags,
+-                customTag = balancerTag,
+-            )
++            // test3 routing (A路 (A) direct passthrough — the legacy dropdown value
++            // goes straight to loadbalance; NEVER derive it back from the .24
++            // fields, which would fold leastLoad/random/roundRobin into round_robin
++            // and make the five strategies indistinguishable again):
++            //  (1) stickyByApp && latency mode → loadbalance, strategy = dropdown
++            //      passthrough, idle 30m, interrupt off, sticky hack + health tags;
++            //  (2) legacy leastPing && latency mode → buildLeastPingBalancerOutbound
++            //      (urltest, non-sticky; idle forced ≥30m inside);
++            //  (3) legacy leastLoad/random/roundRobin/consistentHash && latency mode
++            //      → loadbalance with the dropdown strategy;
++            //  (4) everything else (blank legacy = test2-era beans, priority,
++            //      fallback) → buildAutoSelectOutbound, which keeps the .24
++            //      selection/balance semantics and the sticky hack line.
++            // NOTE: a blank legacyStrategy must never be forced to leastPing here:
++            // test2 wrote "" for every bean, and forcing leastPing would silently
++            // flip those balancers from autoselect to urltest routing in test3.
++            val memberHealth = BalancerMemberResolver.healthTags(memberEntities)
++            val stickyByApp = BalancerMemberResolver.shouldEnableStickyByApp(balancerBean)
++            // Keep persisted affinity private to this stable balancer ID; never emit
++            // it in test/export configs, and skip one-member/direct groups where
++            // affinity is moot. (2bbd9787)
++            val stickyStorePath = if (
++                !forTest && !forExport && SagerNet.isInitialized() && entity.id > 0L &&
++                memberTags.distinct().size > 1
++            ) {
++                java.io.File(
++                    SagerNet.application.noBackupFilesDir,
++                    "strategy-sticky-${entity.id}.json",
++                ).absolutePath
++            } else null
++            val legacyRaw = balancerBean.legacyStrategy?.trim().orEmpty()
++            val legacyNorm = when (legacyRaw) {
++                BalancerBean.STRATEGY_ROUND_ROBIN_LEGACY -> BalancerBean.STRATEGY_ROUND_ROBIN
++                BalancerBean.STRATEGY_CONSISTENT_HASH -> BalancerBean.STRATEGY_CONSISTENT_HASH_CAMEL
++                else -> legacyRaw
++            }
++            val isLatencyMode = !balancerBean.isPriorityMode() && !balancerBean.isFallbackMode()
++            val toleranceMs = balancerBean.calculateToleranceMs().coerceIn(0L, 65535L).toInt()
++            val balancerOutbound: SingBoxOption = when {
++                stickyByApp && isLatencyMode -> buildLoadBalanceOutbound(
++                    memberTags = memberTags,
++                    strategy = BalancerBean.legacyLoadBalanceStrategy(legacyNorm),
++                    testUrl = balancerBean.testUrl,
++                    intervalSec = balancerBean.interval.toLong(),
++                    toleranceMs = toleranceMs,
++                    idleTimeoutStr = "30m",
++                    interruptExist = false,
++                    customTag = balancerTag,
++                    stickyByApp = true,
++                    stickyDiagnostic = isStickyDiagnosticBuild(),
++                    healthyTags = memberHealth.first,
++                    unavailableTags = memberHealth.second,
++                    stickyStorePath = stickyStorePath,
++                    persistStickyByApp = balancerBean.persistStickyByApp,
++                )
++                isLatencyMode && legacyNorm == BalancerBean.STRATEGY_LEAST_PING -> buildLeastPingBalancerOutbound(
++                    memberTags = memberTags,
++                    testUrl = balancerBean.testUrl,
++                    intervalSec = balancerBean.interval.toLong(),
++                    toleranceMs = toleranceMs,
++                    customTag = balancerTag,
++                    stickyByApp = false,
++                    stickyDiagnostic = isStickyDiagnosticBuild(),
++                    healthyTags = memberHealth.first,
++                    unavailableTags = memberHealth.second,
++                )
++                isLatencyMode && legacyNorm in setOf(
++                    BalancerBean.STRATEGY_LEAST_LOAD,
++                    BalancerBean.STRATEGY_RANDOM,
++                    BalancerBean.STRATEGY_ROUND_ROBIN,
++                    BalancerBean.STRATEGY_CONSISTENT_HASH_CAMEL,
++                ) -> buildLoadBalanceOutbound(
++                    memberTags = memberTags,
++                    strategy = BalancerBean.legacyLoadBalanceStrategy(legacyNorm),
++                    testUrl = balancerBean.testUrl,
++                    intervalSec = balancerBean.interval.toLong(),
++                    toleranceMs = toleranceMs,
++                    interruptExist = balancerBean.interruptOnSwitch,
++                    customTag = balancerTag,
++                    healthyTags = memberHealth.first,
++                    unavailableTags = memberHealth.second,
++                )
++                else -> buildAutoSelectOutbound(
++                    balancer = balancerBean,
++                    memberEntities = memberEntities,
++                    memberTags = memberTags,
++                    customTag = balancerTag,
++                    stickyStorePath = stickyStorePath,
++                )
++            }
+             outbounds.add(balancerOutbound)
+             trafficMap[balancerTag] = listOf(entity)
+             balancerMemberMap[entity.id] = memberEntities.map { it.id }
+@@ -1579,6 +1832,7 @@ fun buildConfig(
+         }
+         val chainCtx = ChainGraphContext(
+             forTest = forTest,
++            forExport = forExport,
+             ipv6Mode = ipv6Mode,
+             defaultServerDomainStrategy = defaultServerDomainStrategy,
+             outbounds = outbounds,
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java
+--- a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java
++++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java
+@@ -54,6 +54,20 @@ public class BalancerBean extends InternalBean {
+     // v5 fields
+     public long frontProxy = -1L;
+     public long landingProxy = -1L;
++    // v4 front/landing switches (test3: persisted in the v11 tail; v10 and older
++    // beans default to false, matching the previous always-off behaviour).
++    public boolean useFrontProxy = false;
++    public boolean useLandingProxy = false;
++    // MyBox legacy strategy dropdown choice (leastPing/leastLoad/random/roundRobin/
++    // consistentHash); persisted as v10 field. The .24 fields (selectionMode,
++    // balanceEnabled, balanceMode) remain the source of truth at build time and are
++    // (re)derived from this value in latency mode — see applyLegacyStrategy().
++    public String legacyStrategy = STRATEGY_LEAST_PING;
++    // v11 sticky fields (test3): per-app affinity switch + cross-restart persistence.
++    // v10 and older beans default to false, so already-installed test1/test2 users
++    // never get stickiness silently switched on.
++    public boolean stickyByApp = false;
++    public boolean persistStickyByApp = false;
+     // v6 unified auto-select fields
+     public String selectionMode = SELECTION_LATENCY;
+     public boolean balanceEnabled = false;
+@@ -161,7 +175,12 @@ public class BalancerBean extends InternalBean {
+     @Override
+     public String displayAddress() {
+         StringBuilder stratBuilder = new StringBuilder();
+-        if (isFallbackMode()) {
++        // test3: a stored legacy choice is shown by its old .85 name in latency
++        // mode; priority/fallback and blank legacy fall back to the .24 wording.
++        if (legacyStrategy != null && !legacyStrategy.trim().isEmpty()
++                && !isFallbackMode() && !isPriorityMode()) {
++            stratBuilder.append(legacyDisplayName(legacyStrategy));
++        } else if (isFallbackMode()) {
+             stratBuilder.append("故障转移");
+         } else if (isPriorityMode()) {
+             stratBuilder.append("按优先级");
+@@ -238,9 +257,126 @@ public class BalancerBean extends InternalBean {
+         fallbackMaxFails = 2;
+     }
+ 
++    /** Chinese display name for a legacy strategy value. */
++    public static String legacyDisplayName(String rawStrategy) {
++        String norm = rawStrategy != null ? rawStrategy.trim() : "";
++        if (STRATEGY_ROUND_ROBIN_LEGACY.equals(norm)) norm = STRATEGY_ROUND_ROBIN;
++        if (STRATEGY_CONSISTENT_HASH.equals(norm)) norm = STRATEGY_CONSISTENT_HASH_CAMEL;
++        if (STRATEGY_LEAST_PING.equals(norm)) return "最低延迟";
++        if (STRATEGY_LEAST_LOAD.equals(norm)) return "最低负载";
++        if (STRATEGY_RANDOM.equals(norm)) return "随机";
++        if (STRATEGY_ROUND_ROBIN.equals(norm)) return "轮询";
++        if (STRATEGY_CONSISTENT_HASH_CAMEL.equals(norm)) return "一致性哈希";
++        return "最快最稳";
++    }
++
++    /**
++     * sing-box loadbalance strategy string for a legacy dropdown value.
++     * Unknown/blank falls back to leastPing (4a70a4b5's default for unknown
++     * values); the .24 fields are never consulted here — this is the (A)
++     * direct passthrough route.
++     */
++    public static String legacyLoadBalanceStrategy(String rawStrategy) {
++        String norm = rawStrategy != null ? rawStrategy.trim() : "";
++        if (STRATEGY_ROUND_ROBIN_LEGACY.equals(norm)) norm = STRATEGY_ROUND_ROBIN;
++        if (STRATEGY_CONSISTENT_HASH.equals(norm)) norm = STRATEGY_CONSISTENT_HASH_CAMEL;
++        if (STRATEGY_LEAST_PING.equals(norm)) return "leastPing";
++        if (STRATEGY_LEAST_LOAD.equals(norm)) return "leastLoad";
++        if (STRATEGY_RANDOM.equals(norm)) return "random";
++        if (STRATEGY_ROUND_ROBIN.equals(norm)) return "round_robin";
++        if (STRATEGY_CONSISTENT_HASH_CAMEL.equals(norm)) return "consistent_hash";
++        return "leastPing";
++    }
++
++    /** Apply a MyBox legacy strategy: remember the choice and map it onto the .24 model. */
++    public void applyLegacyStrategy(String rawStrategy) {
++        String norm = rawStrategy != null ? rawStrategy.trim() : "";
++        if (STRATEGY_ROUND_ROBIN_LEGACY.equals(norm)) {
++            legacyStrategy = STRATEGY_ROUND_ROBIN;
++        } else if (STRATEGY_CONSISTENT_HASH.equals(norm)) {
++            legacyStrategy = STRATEGY_CONSISTENT_HASH_CAMEL;
++        } else if (STRATEGY_LEAST_PING.equals(norm) || STRATEGY_LEAST_LOAD.equals(norm)
++                || STRATEGY_RANDOM.equals(norm) || STRATEGY_ROUND_ROBIN.equals(norm)
++                || STRATEGY_CONSISTENT_HASH_CAMEL.equals(norm)) {
++            legacyStrategy = norm;
++        } else {
++            legacyStrategy = STRATEGY_LEAST_PING;
++        }
++        migrateLegacyStrategy(legacyStrategy);
++    }
++
++    /**
++     * Narrow legacy mapping: only selectionMode/balance fields; country filter, tiers,
++     * interrupt/fallback settings etc. are left untouched (unlike migrateLegacyStrategy,
++     * which resets all .24 defaults and is only for old-bean migration).
++     */
++    public void applyLegacyMappingOnly() {
++        String norm = legacyStrategy != null ? legacyStrategy.trim() : "";
++        if (STRATEGY_ROUND_ROBIN_LEGACY.equals(norm)) norm = STRATEGY_ROUND_ROBIN;
++        if (STRATEGY_CONSISTENT_HASH.equals(norm)) norm = STRATEGY_CONSISTENT_HASH_CAMEL;
++        if (STRATEGY_LEAST_PING.equals(norm)) {
++            selectionMode = SELECTION_LATENCY;
++            balanceEnabled = false;
++            balanceMode = BALANCE_TIMED_ROTATION;
++        } else if (STRATEGY_LEAST_LOAD.equals(norm) || STRATEGY_RANDOM.equals(norm)
++                || STRATEGY_ROUND_ROBIN.equals(norm)) {
++            selectionMode = SELECTION_LATENCY;
++            balanceEnabled = true;
++            balanceMode = BALANCE_PER_CONNECTION;
++        } else if (STRATEGY_CONSISTENT_HASH_CAMEL.equals(norm)) {
++            selectionMode = SELECTION_LATENCY;
++            balanceEnabled = true;
++            balanceMode = BALANCE_TIMED_ROTATION;
++            learnFromConnections = true;
++        } else {
++            // Unknown/blank: no legacy choice; leave the .24 fields untouched.
++            return;
++        }
++        strategy = selectionMode;
++    }
++
++    /**
++     * test4: saving with a legacy dropdown choice always means latency mode.
++     * The .24 "selection mode" row is hidden from the settings page, so a
++     * stored priority/fallback value must never block the dropdown: picking
++     * any of the five strategies forces latency, then the mapping applies.
++     * A blank legacy choice leaves the .24 fields untouched, so test2-era
++     * beans and stored priority/fallback beans keep their routing until the
++     * user picks a legacy strategy. Called from BalancerSettingsActivity
++     * serialize(); the dropdown listener forces the same in DataStore.
++     */
++    public void applyLegacyChoiceForSave() {
++        String norm = legacyStrategy != null ? legacyStrategy.trim() : "";
++        if (norm.isEmpty()) return;
++        selectionMode = SELECTION_LATENCY;
++        applyLegacyMappingOnly();
++    }
++
++    /**
++     * Inverse of the mapping for canonical combos; null when ambiguous
++     * (leastLoad/random/roundRobin all map to latency + per-connection balance)
++     * or when the mode is priority/fallback (no legacy equivalent).
++     */
++    public String deriveLegacyStrategy() {
++        if (isPriorityMode() || isFallbackMode()) return null;
++        if (!balanceEnabled) return STRATEGY_LEAST_PING;
++        if (BALANCE_TIMED_ROTATION.equals(balanceMode)) return STRATEGY_CONSISTENT_HASH_CAMEL;
++        return null;
++    }
++
+     private void migrateLegacyStrategy(String rawStrategy) {
+         resetActiveStrategyDefaults();
+         String norm = rawStrategy != null ? rawStrategy.trim() : "";
++        if (STRATEGY_LEAST_PING.equals(norm) || STRATEGY_LEAST_LOAD.equals(norm)
++                || STRATEGY_RANDOM.equals(norm) || STRATEGY_ROUND_ROBIN.equals(norm)
++                || STRATEGY_ROUND_ROBIN_LEGACY.equals(norm)
++                || STRATEGY_CONSISTENT_HASH.equals(norm)
++                || STRATEGY_CONSISTENT_HASH_CAMEL.equals(norm)) {
++            legacyStrategy = STRATEGY_ROUND_ROBIN_LEGACY.equals(norm) ? STRATEGY_ROUND_ROBIN
++                    : (STRATEGY_CONSISTENT_HASH.equals(norm) ? STRATEGY_CONSISTENT_HASH_CAMEL : norm);
++        } else {
++            legacyStrategy = STRATEGY_LEAST_PING;
++        }
+         if (STRATEGY_FAILOVER.equals(norm) || SELECTION_PRIORITY.equals(norm)) {
+             selectionMode = SELECTION_PRIORITY;
+             balanceEnabled = false;
+@@ -285,6 +421,14 @@ public class BalancerBean extends InternalBean {
+             selectionMode = SELECTION_LATENCY;
+         }
+         strategy = selectionMode;
++        // test3: do NOT derive legacyStrategy here (unlike 4a70a4b5). This runs on
++        // every KryoConverters.deserialize, i.e. every database load; deriving
++        // would rewrite test2 beans' stored "" to leastPing and silently flip
++        // their latency balancers from autoselect to urltest routing. The stored
++        // value stays authoritative; the settings UI derives for display only.
++        if (legacyStrategy == null) {
++            legacyStrategy = "";
++        }
+         if (balanceMode == null || (!BALANCE_TIMED_ROTATION.equals(balanceMode) && !BALANCE_PER_CONNECTION.equals(balanceMode))) {
+             balanceMode = BALANCE_TIMED_ROTATION;
+         }
+@@ -308,7 +452,7 @@ public class BalancerBean extends InternalBean {
+                 : (SELECTION_PRIORITY.equals(selectionMode) ? SELECTION_PRIORITY : SELECTION_LATENCY);
+         strategy = effectiveSelection;
+ 
+-        output.writeInt(9); // version
++        output.writeInt(11); // version
+         output.writeInt(balancerType);
+         output.writeLong(targetGroupId);
+         output.writeString(strategy);
+@@ -354,6 +498,17 @@ public class BalancerBean extends InternalBean {
+         }
+         output.writeBoolean(fallbackAutoRevert);
+         output.writeInt(fallbackMaxFails > 0 ? fallbackMaxFails : 2);
++        // v11 test3 tail: v10 legacy-strategy string, then stickyByApp,
++        // persistStickyByApp, useFrontProxy, useLandingProxy booleans.
++        // NOTE: test1/test2 v10 layout is the trailing string only; v10 beans
++        // read the string and default all four booleans to false (never silently
++        // enable stickiness for existing users). This differs from merge
++        // a280d1fb v10 (stickyByApp boolean); the trees never share a database.
++        output.writeString(legacyStrategy != null ? legacyStrategy : STRATEGY_LEAST_PING);
++        output.writeBoolean(stickyByApp);
++        output.writeBoolean(persistStickyByApp);
++        output.writeBoolean(useFrontProxy);
++        output.writeBoolean(useLandingProxy);
+     }
+ 
+     @Override
+@@ -423,6 +578,32 @@ public class BalancerBean extends InternalBean {
+                     fallbackAutoRevert = true;
+                     fallbackMaxFails = 2;
+                 }
++                if (version >= 10) {
++                    legacyStrategy = input.readString();
++                    if (legacyStrategy == null) {
++                        legacyStrategy = "";
++                    }
++                    // test1/test2 v10 beans carry only the trailing string; the
++                    // four v11 booleans default to false. A stored "" stays ""
++                    // (never forced back to leastPing): test2 wrote "" for every
++                    // bean, and forcing leastPing would silently flip those
++                    // balancers from autoselect to urltest routing in test3.
++                    stickyByApp = false;
++                    persistStickyByApp = false;
++                    useFrontProxy = false;
++                    useLandingProxy = false;
++                    if (version >= 11) {
++                        stickyByApp = input.readBoolean();
++                        persistStickyByApp = input.readBoolean();
++                        useFrontProxy = input.readBoolean();
++                        useLandingProxy = input.readBoolean();
++                    }
++                } else {
++                    // v8/v9 beans predate the legacy field: no stored choice, so
++                    // keep "" (autoselect routing) rather than deriving leastPing
++                    // — same reason as the v10 branch above.
++                    legacyStrategy = "";
++                }
+                 return;
+             }
+ 
+@@ -444,6 +625,20 @@ public class BalancerBean extends InternalBean {
+                 landingProxy = -1L;
+             }
+ 
++            if (version == 6 && input.position() < input.limit()) {
++                // MyBox v6 beans (e.g. imported .85 database) end after the front/landing
++                // IDs with a stickyByApp boolean; upstream v6 continues with a selection-mode
++                // string whose Kryo-encoded first byte is its length (>1 for "latency" etc.).
++                int nextByte = input.getBuffer()[input.position()] & 0xff;
++                if (nextByte <= 1) {
++                    input.readBoolean(); // legacy MyBox stickyByApp (v6 layout)
++                    migrateLegacyStrategy(strategy);
++                    fallbackAutoRevert = true;
++                    fallbackMaxFails = 2;
++                    tiers = new ArrayList<>();
++                    return;
++                }
++            }
+             if (version >= 6) {
+                 selectionMode = input.readString();
+                 balanceEnabled = input.readBoolean();
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt
+@@ -46,6 +46,30 @@ object BalancerMemberResolver {
+         val regex: Regex?,
+     )
+ 
++    /**
++     * test3 (mybox-85): health tags for the _hack_config_map health hint.
++     * Available = probed OK (status 1) with a positive ping; unavailable = failed
++     * or errored (status 2..3). Unknown (never probed) is neither.
++     */
++    fun healthTags(members: List<ProxyEntity>): Pair<List<String>, List<String>> {
++        val healthy = members.filter { it.status == 1 && it.ping > 0 }.map { it.displayName() }
++        val unavailable = members.filter { it.status in 2..3 }.map { it.displayName() }
++        return healthy to unavailable
++    }
++
++    /**
++     * test3 (mybox-85 shouldEnableStickyByApp, extended to TYPE_MIXED): sticky
++     * applies to list/group sources. mybox has no mixed type; excluding MIXED
++     * here would silently disable sticky for mixed groups, contradicting the
++     * mixed-retention requirement, so MIXED is included.
++     */
++    fun shouldEnableStickyByApp(bean: BalancerBean): Boolean {
++        return bean.stickyByApp &&
++            (bean.balancerType == BalancerBean.TYPE_LIST ||
++                bean.balancerType == BalancerBean.TYPE_GROUP ||
++                bean.balancerType == BalancerBean.TYPE_MIXED)
++    }
++
+     fun assignTierIndices(
+         entities: List<ProxyEntity>,
+         tiers: List<BalancerBean.PriorityTier>,
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
+@@ -126,6 +132,20 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+         DataStore.balancerSelectionMode = normalizedSelectionMode
+         DataStore.balancerStrategy = normalizedSelectionMode
+ 
++        // test3 legacy dropdown seed: stored choice, else derive from the .24
++        // fields, else "" (no legacy choice; the .24 fields govern).
++        // test5 (N1): this seed is DISPLAY ONLY. It is written to
++        // DataStore (profileCacheStore) so the dropdown shows the effective
++        // strategy, but serialize() must not read it back as a user pick —
++        // only a real dropdown pick (legacyDropdownTouched) counts. A stored
++        // blank legacy stays blank at save time.
++        DataStore.balancerLegacyStrategy = legacyStrategy?.takeIf { it.isNotBlank() }
++            ?: deriveLegacyStrategy() ?: ""
++        DataStore.balancerStickyByApp = stickyByApp
++        DataStore.balancerPersistStickyByApp = stickyByApp && persistStickyByApp
++        DataStore.balancerUseFrontProxy = useFrontProxy
++        DataStore.balancerUseLandingProxy = useLandingProxy
++
+         DataStore.balancerBalanceEnabled = balanceEnabled
+         DataStore.balancerBalanceMode = if (balanceMode == BalancerBean.BALANCE_PER_CONNECTION) {
+             BalancerBean.BALANCE_PER_CONNECTION
+@@ -269,6 +338,8 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+         val groupPref = findPreference<Preference>("balancerTargetGroup")
+         val explicitNodesPref = findPreference<Preference>("balancerExplicitNodes")
+         val localNodeListPref = findPreference<Preference>("balancerNodeList")
++        val useFrontProxyPref = findPreference<SwitchPreferenceCompat>("balancerUseFrontProxy")
++        val useLandingProxyPref = findPreference<SwitchPreferenceCompat>("balancerUseLandingProxy")
+         val allGroups = runCatching { SagerDatabase.groupDao.allGroups() }.getOrDefault(emptyList())
+         groupNameMap.clear()
+         allGroups.filter { !it.ungrouped }.forEach { groupNameMap[it.id] = it.displayName() }
+@@ -650,6 +721,10 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+             nameIncludePref?.isVisible = hasGroup
+             nameExcludePref?.isVisible = hasGroup
+             explicitNodesPref?.isVisible = hasList
++            // test3: front/landing switches only make sense for group-sourced
++            // members; the .24 node list / explicit nodes UI is untouched.
++            useFrontProxyPref?.isVisible = type == BalancerBean.TYPE_GROUP
++            useLandingProxyPref?.isVisible = type == BalancerBean.TYPE_GROUP
+             syncNodeListUi(type, DataStore.balancerSelectionMode)
+             refreshMatchSummary()
+         }
+@@ -693,8 +768,9 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+         val catChain = findPreference<PreferenceCategory>("balancerCatChain")
+         val advancedTogglePref = findPreference<Preference>("balancerAdvancedToggle")
+ 
+-        bindIntPref("balancerInterval", 300, 5, R.string.balancer_unit_seconds)
++        val intervalPref = bindIntPref("balancerInterval", 300, 5, R.string.balancer_unit_seconds)
+         val tolerancePref = bindIntPref("balancerTolerance", 30, 0, R.string.balancer_unit_ms)
++        val testUrlPref = findPreference<EditTextPreference>("balancerTestUrl")
+         val toleranceSummaryProvider = Preference.SummaryProvider<EditTextPreference> { current ->
+             val parsed = current.text?.trim()?.toIntOrNull()
+             val effective = if (parsed != null && parsed >= 0) parsed else 30
+@@ -735,6 +822,27 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+             true
+         }
+ 
++        // test3: .85 strategy visibility — only leastPing uses the probe settings
++        // (tolerance / test URL / interval). Blank legacy ("no legacy choice",
++        // e.g. test2-era beans) keeps them visible: the .24 path still probes.
++        fun probeSettingsVisible(legacy: String = DataStore.balancerLegacyStrategy): Boolean =
++            legacy.isBlank() || legacy == BalancerBean.STRATEGY_LEAST_PING
++
++        fun updateStrategyVisibility(legacy: String = DataStore.balancerLegacyStrategy) {
++            val visible = probeSettingsVisible(legacy)
++            val notFallback = DataStore.balancerSelectionMode != BalancerBean.SELECTION_FALLBACK
++            tolerancePref?.isVisible = visible && notFallback
++            testUrlPref?.isVisible = visible
++            intervalPref?.isVisible = visible
++            // test5 (N5): "interrupt connections on switch" is forced false
++            // under leastPing (buildUrlTestOutbound / the loadbalance branches
++            // hard-code interrupt_exist_connections=false), so the switch
++            // would be a dead toggle there — hide it for leastPing. Blank
++            // legacy keeps it: the autoselect path reads the bean value, and
++            // the value itself is never rewritten, so behaviour is unchanged.
++            interruptPref?.isVisible = legacy != BalancerBean.STRATEGY_LEAST_PING
++        }
++
+         fun updateSelectionAndBalanceUi(
+             selectionOverride: String? = null,
+             balanceEnabledOverride: Boolean? = null,
+@@ -780,32 +888,107 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+             }
+ 
+             applyCategoryVisibility(balanceOn && !isFallback)
+-            balanceModePref?.isEnabled = balanceOn && !isFallback
+-            balanceIntervalPref?.isVisible = balanceOn && !isFallback && balMode != BalancerBean.BALANCE_PER_CONNECTION
++            balanceModePref?.isEnabled = balanceOn && !isFallback && noLegacyChoice()
++            balanceIntervalPref?.isVisible = balanceOn && !isFallback && balMode != BalancerBean.BALANCE_PER_CONNECTION && noLegacyChoice()
++        }
++
++        // test3: legacy dropdown listener (restored from 4a70a4b5) — a new legacy
++        // choice maps onto the .24 fields and refreshes the UI.
++        val legacyPref = findPreference<SimpleMenuPreference>("balancerLegacyStrategy")
++
++        // test4: map a legacy dropdown choice onto the .24 fields. Picking a
++        // legacy strategy always means latency mode now: the .24 selection-mode
++        // row is hidden, so a stored priority/fallback value must not swallow
++        // the pick (the old early return did exactly that). applyLegacyStrategy
++        // normalizes every choice to latency; the explicit assignment below
++        // keeps DataStore.balancerStrategy in step.
++        fun applyLegacyMappingToDataStore(rawStrategy: String) {
++            DataStore.balancerLegacyStrategy = rawStrategy
++            val legacyBean = BalancerBean()
++            legacyBean.applyLegacyStrategy(rawStrategy)
++            DataStore.balancerSelectionMode = legacyBean.selectionMode
++            DataStore.balancerStrategy = legacyBean.selectionMode
++            DataStore.balancerBalanceEnabled = legacyBean.balanceEnabled
++            DataStore.balancerBalanceMode = legacyBean.balanceMode
+         }
+ 
+-        selectionModePref?.setOnPreferenceChangeListener { _, newValue ->
+-            val mode = (newValue as? String) ?: BalancerBean.SELECTION_LATENCY
+-            DataStore.balancerSelectionMode = mode
+-            DataStore.balancerStrategy = mode
+-            updateSelectionAndBalanceUi(selectionOverride = mode)
+-            refreshMatchSummary(PreviewOverrides(selectionMode = mode))
++        // test3 (from 4a70a4b5): when the .24 fields change, re-derive the dropdown
++        // value so it never shows a stale choice. Ambiguous combos (leastLoad /
++        // random / roundRobin all map to latency + per-connection) derive to "".
++        // test5 (N2): two guards. (1) Blank legacy stays blank: these listeners
++        // are only reachable while no legacy choice exists, and deriving a
++        // choice from the .24 fields here would invent one — a blank-legacy
++        // latency bean with the traffic switch OFF->ON used to derive leastPing
++        // from the still-unpersisted OFF value, hide the switch and swallow
++        // the toggle. (2) When derivation does run, use the pending newValue
++        // passed by the caller: preference change listeners fire BEFORE the
++        // new value is persisted to DataStore.
++        fun syncLegacyFromDataStore(
++            balanceEnabledOverride: Boolean? = null,
++            balanceModeOverride: String? = null,
++        ) {
++            if (DataStore.balancerLegacyStrategy.isBlank()) return
++            if (DataStore.balancerSelectionMode != BalancerBean.SELECTION_LATENCY) {
++                DataStore.balancerLegacyStrategy = ""
++                legacyPref?.value = ""
++                return
++            }
++            val bean = BalancerBean()
++            bean.selectionMode = DataStore.balancerSelectionMode
++            bean.balanceEnabled = balanceEnabledOverride ?: DataStore.balancerBalanceEnabled
++            bean.balanceMode = balanceModeOverride ?: DataStore.balancerBalanceMode
++            val derived = bean.deriveLegacyStrategy()
++            DataStore.balancerLegacyStrategy = derived ?: ""
++            legacyPref?.value = derived ?: ""
++        }
++
++        legacyPref?.setOnPreferenceChangeListener { _, newValue ->
++            val raw = newValue?.toString() ?: ""
++            // test5 (N1): mark the real user pick — serialize() only trusts
++            // the DataStore legacy value when this fired (the init() seed
++            // must not count as a pick).
++            legacyDropdownTouched = true
++            applyLegacyMappingToDataStore(raw)
++            updateStrategyVisibility(DataStore.balancerLegacyStrategy)
++            updateSelectionAndBalanceUi()
++            refreshMatchSummary()
+             true
+         }
+ 
++        // test4: the .24 selection-mode row is hidden (balancer_preferences.xml)
++        // and has no change listener any more — the row can never fire. The
++        // stored selectionMode is only changed by picking a legacy strategy
++        // (applyLegacyMappingToDataStore, always latency) or by loading a bean.
++
+         balanceSwitchPref?.setOnPreferenceChangeListener { _, newValue ->
+             val enabled = newValue as? Boolean ?: false
++            syncLegacyFromDataStore(balanceEnabledOverride = enabled)
+             updateSelectionAndBalanceUi(balanceEnabledOverride = enabled)
+             true
+         }
+ 
+         balanceModePref?.setOnPreferenceChangeListener { _, newValue ->
+             val mode = (newValue as? String) ?: BalancerBean.BALANCE_TIMED_ROTATION
++            syncLegacyFromDataStore(balanceModeOverride = mode)
+             updateSelectionAndBalanceUi(balanceModeOverride = mode)
+             true
+         }
+ 
+-        val testUrlPref = findPreference<EditTextPreference>("balancerTestUrl")
++        // test3: sticky + persist linkage (2bbd9787): turning sticky off disables
++        // persist; persist only takes effect while sticky is on.
++        val stickyPref = findPreference<SwitchPreferenceCompat>("balancerStickyByApp")
++        val persistStickyPref = findPreference<SwitchPreferenceCompat>("balancerPersistStickyByApp")
++        stickyPref?.setOnPreferenceChangeListener { _, newValue ->
++            val enabled = newValue as? Boolean ?: false
++            if (!enabled) {
++                persistStickyPref?.isChecked = false
++                DataStore.balancerPersistStickyByApp = false
++            }
++            persistStickyPref?.isEnabled = enabled
++            true
++        }
++        persistStickyPref?.isEnabled = DataStore.balancerStickyByApp
++
+         testUrlPref?.summaryProvider = Preference.SummaryProvider<EditTextPreference> { pref ->
+             val custom = pref.text?.trim().orEmpty()
+             if (custom.isBlank()) {
+@@ -816,6 +999,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+         }
+ 
+         updateSelectionAndBalanceUi()
++        updateStrategyVisibility()
+         updateTypeVisibility(DataStore.balancerType)
+     }
+ 
+diff --git a/app/src/main/res/values/arrays.xml b/app/src/main/res/values/arrays.xml
+--- a/app/src/main/res/values/arrays.xml
++++ b/app/src/main/res/values/arrays.xml
+@@ -770,6 +770,22 @@
+         <item>fallback</item>
+     </string-array>
+ 
++    <!-- test3: MyBox .85 5-item legacy strategy dropdown (restored from mybox-85). -->
++    <string-array name="balancer_strategy_entries">
++        <item>@string/balancer_strategy_least_ping</item>
++        <item>@string/balancer_strategy_least_load</item>
++        <item>@string/balancer_strategy_random</item>
++        <item>@string/balancer_strategy_round_robin</item>
++        <item>@string/balancer_strategy_consistent_hash</item>
++    </string-array>
++    <string-array name="balancer_strategy_values" translatable="false">
++        <item>leastPing</item>
++        <item>leastLoad</item>
++        <item>random</item>
++        <item>roundRobin</item>
++        <item>consistentHash</item>
++    </string-array>
++
+     <string-array name="balancer_balance_mode_entries">
+         <item>@string/balancer_balance_mode_timed</item>
+         <item>@string/balancer_balance_mode_per_conn</item>
+diff --git a/app/src/main/res/xml/balancer_preferences.xml b/app/src/main/res/xml/balancer_preferences.xml
+--- a/app/src/main/res/xml/balancer_preferences.xml
++++ b/app/src/main/res/xml/balancer_preferences.xml
+@@ -39,12 +59,32 @@
+         app:key="balancerNameInclude"
+         app:title="@string/balancer_name_include" />
+ 
++    <!-- test3: MyBox .85 5-item strategy dropdown. Independent key
++         balancerLegacyStrategy: never reuse "balancerStrategy", which DataStore
++         uses for the normalized .24 selectionMode. -->
++    <moe.matsuri.nb4a.ui.SimpleMenuPreference
++        android:order="4500"
++        app:defaultValue=""
++        app:entries="@array/balancer_strategy_entries"
++        app:entryValues="@array/balancer_strategy_values"
++        app:icon="@drawable/ic_baseline_compare_arrows_24"
++        app:key="balancerLegacyStrategy"
++        app:title="@string/balancer_strategy"
++        app:useSimpleSummaryProvider="true" />
++
++    <!-- test4: hide the .24 "selection mode" row. The settings page shows only
++         the .85 strategy dropdown (balancerLegacyStrategy, order 4500); the
++         .24 selectionMode is no longer user-changeable. Stored priority /
++         fallback beans keep their routing until the user picks a legacy
++         strategy, which forces latency (see BalancerSettingsActivity and
++         BalancerBean.applyLegacyChoiceForSave). -->
+     <moe.matsuri.nb4a.ui.SimpleMenuPreference
+         android:order="5000"
+         app:defaultValue="latency"
+         app:entries="@array/balancer_selection_mode_entries"
+         app:entryValues="@array/balancer_selection_mode_values"
+         app:icon="@drawable/ic_baseline_low_priority_24"
++        app:isPreferenceVisible="false"
+         app:key="balancerSelectionMode"
+         app:title="@string/balancer_selection_mode" />
+ 
+@@ -204,6 +245,20 @@
+             app:title="@string/landing_proxy"
+             app:useSimpleSummaryProvider="true" />
+ 
++        <SwitchPreferenceCompat
++            app:defaultValue="false"
++            app:iconSpaceReserved="false"
++            app:key="balancerUseFrontProxy"
++            app:summary="@string/balancer_use_front_proxy_sum"
++            app:title="@string/balancer_use_front_proxy" />
++
++        <SwitchPreferenceCompat
++            app:defaultValue="false"
++            app:iconSpaceReserved="false"
++            app:key="balancerUseLandingProxy"
++            app:summary="@string/balancer_use_landing_proxy_sum"
++            app:title="@string/balancer_use_landing_proxy" />
++
+     </PreferenceCategory>
+ 
+ </PreferenceScreen>
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt
+@@ -251,6 +251,310 @@ class BalancerBeanMigrationTest {
+         assertEquals("HK|SG", parsed[1].nameFilter)
+     }
+ 
++    // test3: v10/v11 blob builder. Layout = v1 fields + v2 groups + v3 tolerance
++    // + v8+ fields (name filters, front/landing ids, .24 selection/balance fields,
++    // tiers, v9 fallback fields, v10 legacy string, v11 four bools) + AbstractBean
++    // extras. The v6 legacy fields (runTopN etc.) are NOT read on the v8+ path.
++    private fun buildV10Blob(
++        version: Int,
++        legacyStrategy: String = "",
++        stickyByApp: Boolean = false,
++        persistStickyByApp: Boolean = false,
++        useFrontProxy: Boolean = false,
++        useLandingProxy: Boolean = false,
++        selectionMode: String = BalancerBean.SELECTION_LATENCY,
++        balanceEnabled: Boolean = false,
++        balanceMode: String = BalancerBean.BALANCE_TIMED_ROTATION,
++        name: String = "Test Balancer",
++        balancerType: Int = BalancerBean.TYPE_MIXED,
++        proxies: List<Long> = emptyList(),
++    ): ByteArray {
++        val baos = ByteArrayOutputStream()
++        val out = baos.byteBuffer()
++        out.writeInt(version)
++        out.writeInt(balancerType)
++        out.writeLong(12L)
++        out.writeString(selectionMode)
++        out.writeString("https://example.com/204")
++        out.writeInt(180)
++        out.writeInt(proxies.size) // proxies
++        proxies.forEach { out.writeLong(it) }
++        out.writeInt(1) // targetGroupIds
++        out.writeLong(12L)
++        out.writeInt(50) // tolerance
++        out.writeString("ms") // toleranceUnit
++        // v8+
++        out.writeString("") // nameExclude
++        out.writeString("") // nameInclude
++        out.writeLong(-1L) // frontProxy
++        out.writeLong(-1L) // landingProxy
++        out.writeString(selectionMode)
++        out.writeBoolean(balanceEnabled)
++        out.writeString(balanceMode)
++        out.writeInt(30) // balanceIntervalSec
++        out.writeString("") // countryFilter
++        out.writeBoolean(false) // interruptOnSwitch
++        out.writeBoolean(true) // learnFromConnections
++        out.writeInt(0) // tiers
++        // v9
++        out.writeBoolean(true) // fallbackAutoRevert
++        out.writeInt(2) // fallbackMaxFails
++        // v10
++        out.writeString(legacyStrategy)
++        if (version >= 11) {
++            out.writeBoolean(stickyByApp)
++            out.writeBoolean(persistStickyByApp)
++            out.writeBoolean(useFrontProxy)
++            out.writeBoolean(useLandingProxy)
++        }
++        // AbstractBean extras
++        out.writeInt(1)
++        out.writeString(name)
++        out.writeString("")
++        out.writeString("")
++        out.flush()
++        out.close()
++        return baos.toByteArray()
++    }
++
++    @Test
++    fun `v10 test2-era TYPE_LIST blob keeps explicit node list`() {
++        val bean = KryoConverters.deserialize(
++            BalancerBean(),
++            buildV10Blob(
++                version = 10,
++                balancerType = BalancerBean.TYPE_LIST,
++                proxies = listOf(201L, 202L, 203L),
++            ),
++        )
++        assertEquals(BalancerBean.TYPE_LIST, bean.balancerType)
++        assertEquals(listOf(201L, 202L, 203L), bean.proxies)
++        assertEquals("", bean.legacyStrategy)
++    }
++
++    @Test
++    fun `v10 test2-era blob with empty legacy string keeps empty legacy and sticky off`() {
++        val bean = KryoConverters.deserialize(BalancerBean(), buildV10Blob(version = 10))
++        assertEquals("", bean.legacyStrategy)
++        assertFalse(bean.stickyByApp)
++        assertFalse(bean.persistStickyByApp)
++        assertFalse(bean.useFrontProxy)
++        assertFalse(bean.useLandingProxy)
++        assertEquals(BalancerBean.SELECTION_LATENCY, bean.selectionMode)
++        assertFalse(bean.balanceEnabled)
++        // Blank legacy keeps the .24 wording (never forced back to leastPing).
++        assertTrue(bean.displayAddress().contains("最快最稳"))
++    }
++
++    @Test
++    fun `v10 blob with stored legacy random reads it back with sticky off`() {
++        val bean = KryoConverters.deserialize(
++            BalancerBean(),
++            buildV10Blob(version = 10, legacyStrategy = BalancerBean.STRATEGY_RANDOM),
++        )
++        assertEquals(BalancerBean.STRATEGY_RANDOM, bean.legacyStrategy)
++        assertFalse(bean.stickyByApp)
++        assertFalse(bean.persistStickyByApp)
++        assertTrue(bean.displayAddress().contains("随机"))
++    }
++
++    @Test
++    fun `v11 blob reads all four tail booleans`() {
++        val bean = KryoConverters.deserialize(
++            BalancerBean(),
++            buildV10Blob(
++                version = 11,
++                legacyStrategy = BalancerBean.STRATEGY_CONSISTENT_HASH_CAMEL,
++                stickyByApp = true,
++                persistStickyByApp = true,
++                useFrontProxy = true,
++                useLandingProxy = false,
++            ),
++        )
++        assertEquals(BalancerBean.STRATEGY_CONSISTENT_HASH_CAMEL, bean.legacyStrategy)
++        assertTrue(bean.stickyByApp)
++        assertTrue(bean.persistStickyByApp)
++        assertTrue(bean.useFrontProxy)
++        assertFalse(bean.useLandingProxy)
++        assertTrue(bean.displayAddress().contains("一致性哈希"))
++    }
++
++    @Test
++    fun `v11 round trip preserves legacy strategy sticky persist and front landing`() {
++        val original = BalancerBean().apply {
++            initializeDefaultValues()
++            legacyStrategy = BalancerBean.STRATEGY_LEAST_LOAD
++            stickyByApp = true
++            persistStickyByApp = true
++            useFrontProxy = true
++            useLandingProxy = true
++        }
++        val cloned = original.clone()
++        assertEquals(BalancerBean.STRATEGY_LEAST_LOAD, cloned.legacyStrategy)
++        assertTrue(cloned.stickyByApp)
++        assertTrue(cloned.persistStickyByApp)
++        assertTrue(cloned.useFrontProxy)
++        assertTrue(cloned.useLandingProxy)
++        assertTrue(cloned.displayAddress().contains("最低负载"))
++    }
++
++    @Test
++    fun `legacy strategy mapping helpers cover all five strategies and unknown values`() {
++        assertEquals("leastPing", BalancerBean.legacyLoadBalanceStrategy(BalancerBean.STRATEGY_LEAST_PING))
++        assertEquals("leastLoad", BalancerBean.legacyLoadBalanceStrategy(BalancerBean.STRATEGY_LEAST_LOAD))
++        assertEquals("random", BalancerBean.legacyLoadBalanceStrategy(BalancerBean.STRATEGY_RANDOM))
++        assertEquals("round_robin", BalancerBean.legacyLoadBalanceStrategy(BalancerBean.STRATEGY_ROUND_ROBIN))
++        assertEquals("round_robin", BalancerBean.legacyLoadBalanceStrategy(BalancerBean.STRATEGY_ROUND_ROBIN_LEGACY))
++        assertEquals("consistent_hash", BalancerBean.legacyLoadBalanceStrategy(BalancerBean.STRATEGY_CONSISTENT_HASH_CAMEL))
++        assertEquals("consistent_hash", BalancerBean.legacyLoadBalanceStrategy(BalancerBean.STRATEGY_CONSISTENT_HASH))
++        assertEquals("leastPing", BalancerBean.legacyLoadBalanceStrategy(""))
++        assertEquals("leastPing", BalancerBean.legacyLoadBalanceStrategy("bogus"))
++
++        assertEquals("最低延迟", BalancerBean.legacyDisplayName(BalancerBean.STRATEGY_LEAST_PING))
++        assertEquals("最低负载", BalancerBean.legacyDisplayName(BalancerBean.STRATEGY_LEAST_LOAD))
++        assertEquals("随机", BalancerBean.legacyDisplayName(BalancerBean.STRATEGY_RANDOM))
++        assertEquals("轮询", BalancerBean.legacyDisplayName(BalancerBean.STRATEGY_ROUND_ROBIN))
++        assertEquals("一致性哈希", BalancerBean.legacyDisplayName(BalancerBean.STRATEGY_CONSISTENT_HASH_CAMEL))
++        assertEquals("最快最稳", BalancerBean.legacyDisplayName(""))
++    }
++
++    @Test
++    fun `applyLegacyStrategy defaults unknown to leastPing and mapping only is a safe no-op for blank`() {
++        val bean = BalancerBean().apply {
++            initializeDefaultValues()
++            selectionMode = BalancerBean.SELECTION_PRIORITY
++            balanceEnabled = true
++            balanceMode = BalancerBean.BALANCE_PER_CONNECTION
++        }
++        bean.applyLegacyStrategy("bogus")
++        assertEquals(BalancerBean.STRATEGY_LEAST_PING, bean.legacyStrategy)
++        assertEquals(BalancerBean.SELECTION_LATENCY, bean.selectionMode)
++        assertFalse(bean.balanceEnabled)
++
++        // Blank/unknown legacy must not touch the .24 fields.
++        val untouched = BalancerBean().apply {
++            initializeDefaultValues()
++            selectionMode = BalancerBean.SELECTION_PRIORITY
++            balanceEnabled = true
++            balanceMode = BalancerBean.BALANCE_PER_CONNECTION
++            legacyStrategy = ""
++        }
++        untouched.applyLegacyMappingOnly()
++        assertEquals(BalancerBean.SELECTION_PRIORITY, untouched.selectionMode)
++        assertTrue(untouched.balanceEnabled)
++        assertEquals(BalancerBean.BALANCE_PER_CONNECTION, untouched.balanceMode)
++
++        // derive: priority/fallback -> null; latency without balance -> leastPing;
++        // latency + timed balance -> consistentHash; latency + per-connection -> null.
++        assertEquals(null, untouched.deriveLegacyStrategy())
++        val latencyPlain = BalancerBean().apply {
++            selectionMode = BalancerBean.SELECTION_LATENCY
++            balanceEnabled = false
++        }
++        assertEquals(BalancerBean.STRATEGY_LEAST_PING, latencyPlain.deriveLegacyStrategy())
++        val latencyTimed = BalancerBean().apply {
++            selectionMode = BalancerBean.SELECTION_LATENCY
++            balanceEnabled = true
++            balanceMode = BalancerBean.BALANCE_TIMED_ROTATION
++        }
++        assertEquals(BalancerBean.STRATEGY_CONSISTENT_HASH_CAMEL, latencyTimed.deriveLegacyStrategy())
++        val latencyPerConn = BalancerBean().apply {
++            selectionMode = BalancerBean.SELECTION_LATENCY
++            balanceEnabled = true
++            balanceMode = BalancerBean.BALANCE_PER_CONNECTION
++        }
++        assertEquals(null, latencyPerConn.deriveLegacyStrategy())
++    }
++
++    @Test
++    fun `applyLegacyChoiceForSave forces latency for a stored priority bean`() {
++        // test4: the .24 selection-mode row is hidden, so picking a legacy
++        // strategy must rescue a stored priority/fallback bean instead of
++        // being swallowed by it (the old early return did exactly that).
++        // All five strategies force latency; the .24 fields they map to
++        // stay distinct (leastPing: no balance; leastLoad/random/roundRobin:
++        // per-connection balance; consistentHash: timed balance).
++        val cases = listOf(
++            Triple(BalancerBean.STRATEGY_LEAST_PING, false, BalancerBean.BALANCE_TIMED_ROTATION),
++            Triple(BalancerBean.STRATEGY_LEAST_LOAD, true, BalancerBean.BALANCE_PER_CONNECTION),
++            Triple(BalancerBean.STRATEGY_RANDOM, true, BalancerBean.BALANCE_PER_CONNECTION),
++            Triple(BalancerBean.STRATEGY_ROUND_ROBIN, true, BalancerBean.BALANCE_PER_CONNECTION),
++            Triple(BalancerBean.STRATEGY_CONSISTENT_HASH_CAMEL, true, BalancerBean.BALANCE_TIMED_ROTATION),
++        )
++        for ((strategy, balanceEnabled, balanceMode) in cases) {
++            val bean = BalancerBean().apply {
++                initializeDefaultValues()
++                selectionMode = BalancerBean.SELECTION_PRIORITY
++                this.balanceEnabled = false
++                this.balanceMode = BalancerBean.BALANCE_TIMED_ROTATION
++                legacyStrategy = strategy
++            }
++            bean.applyLegacyChoiceForSave()
++            assertEquals(BalancerBean.SELECTION_LATENCY, bean.selectionMode)
++            assertEquals(strategy, bean.legacyStrategy)
++            assertEquals(balanceEnabled, bean.balanceEnabled)
++            assertEquals(balanceMode, bean.balanceMode)
++        }
++
++        val fallbackBean = BalancerBean().apply {
++            initializeDefaultValues()
++            selectionMode = BalancerBean.SELECTION_FALLBACK
++            balanceEnabled = false
++            balanceMode = BalancerBean.BALANCE_TIMED_ROTATION
++            legacyStrategy = BalancerBean.STRATEGY_LEAST_PING
++        }
++        fallbackBean.applyLegacyChoiceForSave()
++        assertEquals(BalancerBean.SELECTION_LATENCY, fallbackBean.selectionMode)
++        assertFalse(fallbackBean.balanceEnabled)
++    }
++
++    @Test
++    fun `applyLegacyChoiceForSave leaves blank legacy beans untouched`() {
++        // test4: no legacy choice means the stored .24 fields govern — a
++        // test2-era bean (blank legacy, latency) and a stored priority bean
++        // must both keep their routing until the user picks a strategy.
++        val latencyBean = BalancerBean().apply {
++            initializeDefaultValues()
++            selectionMode = BalancerBean.SELECTION_LATENCY
++            balanceEnabled = true
++            balanceMode = BalancerBean.BALANCE_PER_CONNECTION
++            legacyStrategy = ""
++        }
++        latencyBean.applyLegacyChoiceForSave()
++        assertEquals(BalancerBean.SELECTION_LATENCY, latencyBean.selectionMode)
++        assertTrue(latencyBean.balanceEnabled)
++        assertEquals(BalancerBean.BALANCE_PER_CONNECTION, latencyBean.balanceMode)
++
++        val priorityBean = BalancerBean().apply {
++            initializeDefaultValues()
++            selectionMode = BalancerBean.SELECTION_PRIORITY
++            balanceEnabled = false
++            balanceMode = BalancerBean.BALANCE_TIMED_ROTATION
++            legacyStrategy = ""
++        }
++        priorityBean.applyLegacyChoiceForSave()
++        assertEquals(BalancerBean.SELECTION_PRIORITY, priorityBean.selectionMode)
++        assertFalse(priorityBean.balanceEnabled)
++    }
++
++    @Test
++    fun `v6 mybox-85-format TYPE_GROUP blob keeps group and proxies`() {
++        val bean = KryoConverters.deserialize(
++            BalancerBean(),
++            buildLegacyBlob(
++                version = 6,
++                balancerType = BalancerBean.TYPE_GROUP,
++                targetGroupId = 99L,
++                targetGroupIds = listOf(99L),
++                proxies = listOf(11L, 22L),
++                strategy = BalancerBean.STRATEGY_LEAST_PING,
++            ),
++        )
++        assertEquals(BalancerBean.TYPE_GROUP, bean.balancerType)
++        assertEquals(listOf(99L), bean.targetGroupIds)
++        assertEquals(listOf(11L, 22L), bean.proxies)
++    }
++
+     @Test
+     fun `legacy v6 and v7 binary blobs deserialize safely and upgrade cleanly to v8`() {
+         val v6Blob = buildLegacyBlob(
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolverTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolverTest.kt
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolverTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolverTest.kt
+@@ -103,7 +103,9 @@ class BalancerMemberResolverTest {
+         assertEquals(30, bean.tolerance)
+         assertEquals(30L, bean.calculateToleranceMs())
+         assertEquals("混合 1+3", bean.displayNodeOnly())
+-        assertEquals("混合 1+3 · 最快最稳", bean.displayAddress())
++        // test3: fresh beans default legacyStrategy to leastPing, so the display
++        // shows the legacy strategy name instead of the generic .24 wording.
++        assertEquals("混合 1+3 · 最低延迟", bean.displayAddress())
+         assertEquals("混合 1+3 · Tokyo 01", bean.displayWithNodeName("Tokyo 01"))
+     }
+ 
+@@ -342,4 +344,81 @@ class BalancerMemberResolverTest {
+         assertEquals(8, uncapped.members.size)
+         assertEquals(listOf(4, 4, 0), uncapped.tierCounts)
+     }
++
++    @Test
++    fun healthTagsSplitsAvailableAndUnavailableMembers() {
++        val healthy = socksEntity(1L, 10L, "SG 01").apply { status = 1; ping = 40 }
++        val healthyNoPing = socksEntity(2L, 10L, "SG 02").apply { status = 1; ping = 0 }
++        val failed = socksEntity(3L, 10L, "SG 03").apply { status = 3; ping = 0 }
++        val errored = socksEntity(4L, 10L, "SG 04").apply { status = 2; ping = 0 }
++        val untested = socksEntity(5L, 10L, "SG 05").apply { status = 0; ping = 0 }
++
++        val (available, unavailable) = BalancerMemberResolver.healthTags(
++            listOf(healthy, healthyNoPing, failed, errored, untested)
++        )
++        // Available = probed OK with a positive ping; untested (status 0) and
++        // probed-OK-without-ping are neither available nor unavailable.
++        assertEquals(listOf("SG 01"), available)
++        assertEquals(listOf("SG 03", "SG 04"), unavailable)
++    }
++
++    @Test
++    fun shouldEnableStickyByAppRequiresSwitchAndCoversListGroupMixed() {
++        val listBean = BalancerBean().apply {
++            stickyByApp = true
++            balancerType = BalancerBean.TYPE_LIST
++        }
++        assertTrue(BalancerMemberResolver.shouldEnableStickyByApp(listBean))
++        val groupBean = BalancerBean().apply {
++            stickyByApp = true
++            balancerType = BalancerBean.TYPE_GROUP
++        }
++        assertTrue(BalancerMemberResolver.shouldEnableStickyByApp(groupBean))
++        // test3: MIXED is included (mybox-85 has no mixed type; excluding it
++        // would silently disable sticky for mixed groups).
++        val mixedBean = BalancerBean().apply {
++            stickyByApp = true
++            balancerType = BalancerBean.TYPE_MIXED
++        }
++        assertTrue(BalancerMemberResolver.shouldEnableStickyByApp(mixedBean))
++        val offBean = BalancerBean().apply {
++            stickyByApp = false
++            balancerType = BalancerBean.TYPE_GROUP
++        }
++        assertFalse(BalancerMemberResolver.shouldEnableStickyByApp(offBean))
++    }
++
++    @Test
++    fun mixedModeSpecifiedNodesIgnoreNameFiltersAndKeepGroupFirstOrder() {
++        val groupNodes = listOf(
++            socksEntity(1L, 10L, "JP Tokyo 01"),
++            socksEntity(2L, 10L, "HK Premium 01"),
++            socksEntity(3L, 10L, "Expired Traffic Notice"),
++        )
++        val extraNodes = listOf(
++            // Matches the exclude regex but is explicitly specified: still included.
++            socksEntity(6L, 20L, "Expired Traffic Notice"),
++            // Matches neither the include regex nor any group: still included.
++            socksEntity(7L, 30L, "Custom Direct SG"),
++        )
++        val allById = (groupNodes + extraNodes).associateBy { it.id }
++        val result = BalancerMemberResolver.resolve(
++            spec = BalancerMemberResolver.FilterSpec(
++                balancerType = BalancerBean.TYPE_MIXED,
++                targetGroupIds = listOf(10L),
++                explicitProxyIds = listOf(6L, 7L),
++                nameExclude = "Expired|Notice",
++                nameInclude = "Tokyo|HK",
++                selfId = 99L,
++                selectionMode = BalancerBean.SELECTION_PRIORITY,
++            ),
++            groupProfilesProvider = { gid -> if (gid == 10L) groupNodes else emptyList() },
++            entitiesByIdsProvider = { ids -> ids.mapNotNull { allById[it] } },
++            isGroupDisabled = { false },
++        )
++        // Group side is filtered (Expired node excluded); specified side is not.
++        assertEquals(2, result.groupMatchedCount)
++        assertEquals(2, result.extraAddedCount)
++        assertEquals(listOf(1L, 2L, 6L, 7L), result.members.map { it.id })
++    }
+ }
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
+@@ -153,6 +153,159 @@ class ConfigBuilderAutoSelectTest {
+         assertFalse(map.containsKey("initial_delays_ms"))
+     }
+ 
++    @Test
++    fun `app sticky persistence path is group specific and persistence defaults off`() {
++        val members = listOf(socksEntity(1L, "SG 01"), socksEntity(2L, "SG 02"))
++        val tags = listOf("tag-sg-1", "tag-sg-2")
++        val groupAPath = "/private/no_backup/strategy-sticky-21.json"
++        val groupBPath = "/private/no_backup/strategy-sticky-22.json"
++
++        val enabled = buildAutoSelectOutbound(
++            balancer = BalancerBean().apply {
++                stickyByApp = true
++                persistStickyByApp = true
++            },
++            memberEntities = members,
++            memberTags = tags,
++            stickyStorePath = groupAPath,
++        ).asMap()
++        assertEquals(groupAPath, enabled["sticky_store_path"])
++        assertEquals(true, enabled["sticky_by_app"])
++        assertEquals(true, enabled["persist_sticky_by_app"])
++
++        val disabled = buildAutoSelectOutbound(
++            balancer = BalancerBean(),
++            memberEntities = members,
++            memberTags = tags,
++            stickyStorePath = groupBPath,
++        ).asMap()
++        assertEquals(groupBPath, disabled["sticky_store_path"])
++        assertFalse(disabled.containsKey("sticky_by_app"))
++        assertFalse(disabled.containsKey("persist_sticky_by_app"))
++        assertTrue(groupAPath != groupBPath)
++    }
++
++    // test3: the five legacy strategies must route to genuinely distinct outbound
++    // configs (not all folded back into autoselect/round_robin).
++    private fun balancerOutboundForLegacy(
++        legacy: String,
++        sticky: Boolean = false,
++        selectionMode: String = BalancerBean.SELECTION_LATENCY,
++    ): Map<String, Any?> {
++        val m1 = socksEntity(10L, "SG 01", status = 1, ping = 42)
++        val m2 = socksEntity(11L, "SG 02", status = 1, ping = 88)
++        val balancer = ProxyEntity(
++            id = 2L,
++            groupId = 10L,
++            type = ProxyEntity.TYPE_BALANCER,
++            balancerBean = BalancerBean().apply {
++                name = "Strategy-Pool"
++                balancerType = BalancerBean.TYPE_LIST
++                proxies = mutableListOf(10L, 11L)
++                this.selectionMode = selectionMode
++                legacyStrategy = legacy
++                stickyByApp = sticky
++                testUrl = "https://cp.cloudflare.com/generate_204"
++            },
++        )
++        val result = assembleChainGraphForTest(
++            root = balancer,
++            entitiesById = mapOf(balancer.id to balancer, m1.id to m1, m2.id to m2),
++        )
++        assertEquals(2L, result.activeStrategyId)
++        return result.outbounds.first { it["tag"] == "Strategy-Pool" }
++    }
++
++    @Test
++    fun fiveLegacyStrategiesRouteToDistinctOutboundTypes() {
++        val leastPing = balancerOutboundForLegacy(BalancerBean.STRATEGY_LEAST_PING)
++        assertEquals("urltest", leastPing["type"])
++        assertEquals("30m", leastPing["idle_timeout"])
++        assertFalse(leastPing.containsKey("sticky_by_app"))
++
++        val leastLoad = balancerOutboundForLegacy(BalancerBean.STRATEGY_LEAST_LOAD)
++        assertEquals("loadbalance", leastLoad["type"])
++        assertEquals("leastLoad", leastLoad["strategy"])
++
++        val random = balancerOutboundForLegacy(BalancerBean.STRATEGY_RANDOM)
++        assertEquals("loadbalance", random["type"])
++        assertEquals("random", random["strategy"])
++
++        val roundRobin = balancerOutboundForLegacy(BalancerBean.STRATEGY_ROUND_ROBIN)
++        assertEquals("loadbalance", roundRobin["type"])
++        assertEquals("round_robin", roundRobin["strategy"])
++
++        val consistentHash = balancerOutboundForLegacy(BalancerBean.STRATEGY_CONSISTENT_HASH_CAMEL)
++        assertEquals("loadbalance", consistentHash["type"])
++        assertEquals("consistent_hash", consistentHash["strategy"])
++
++        // Blank legacy (test2-era beans) keeps the .24 autoselect routing.
++        val blank = balancerOutboundForLegacy("")
++        assertEquals("autoselect", blank["type"])
++
++        // Priority mode keeps autoselect even with a legacy choice.
++        val priority = balancerOutboundForLegacy(
++            BalancerBean.STRATEGY_RANDOM,
++            selectionMode = BalancerBean.SELECTION_PRIORITY,
++        )
++        assertEquals("autoselect", priority["type"])
++        assertEquals("priority", priority["selection_mode"])
++    }
++
++    @Test
++    fun stickyLeastPingRoutesToLoadBalanceWithStickyHackAndNoStorePathInTests() {
++        val out = balancerOutboundForLegacy(BalancerBean.STRATEGY_LEAST_PING, sticky = true)
++        assertEquals("loadbalance", out["type"])
++        assertEquals("leastPing", out["strategy"])
++        assertEquals("30m", out["idle_timeout"])
++        assertEquals(true, out["sticky_by_app"])
++        // assembleChainGraphForTest is a test/export config: no store path is emitted.
++        assertFalse(out.containsKey("sticky_store_path"))
++        assertFalse(out.containsKey("persist_sticky_by_app"))
++    }
++
++    @Test
++    fun mixedModeGeneratedConfigIsSingleOutboundWithGroupFirstOrderAndNoDuplicateTags() {
++        val g1 = socksEntity(10L, "JP Tokyo 01", status = 1, ping = 50).apply { groupId = 100L }
++        val g2 = socksEntity(11L, "HK Premium 01", status = 1, ping = 80).apply { groupId = 100L }
++        val extra = socksEntity(12L, "Custom Direct SG", status = 1, ping = 60).apply { groupId = 200L }
++        val balancer = ProxyEntity(
++            id = 2L,
++            groupId = 999L,
++            type = ProxyEntity.TYPE_BALANCER,
++            balancerBean = BalancerBean().apply {
++                name = "Mixed-Pool"
++                balancerType = BalancerBean.TYPE_MIXED
++                targetGroupIds = mutableListOf(100L)
++                proxies = mutableListOf(12L, 10L) // explicit list incl. a duplicate of a group node
++                selectionMode = BalancerBean.SELECTION_PRIORITY
++                legacyStrategy = ""
++                testUrl = "https://cp.cloudflare.com/generate_204"
++            },
++        )
++        val result = assembleChainGraphForTest(
++            root = balancer,
++            entitiesById = mapOf(
++                balancer.id to balancer,
++                g1.id to g1,
++                g2.id to g2,
++                extra.id to extra,
++            ),
++            groupsById = mapOf(100L to ProxyGroup(id = 100L)),
++            groupProfiles = mapOf(100L to listOf(g1, g2)),
++        )
++        // A single balancer outbound (no duplicate balancer tags).
++        val balancerOuts = result.outbounds.filter { it["tag"] == "Mixed-Pool" }
++        assertEquals(1, balancerOuts.size)
++        @Suppress("UNCHECKED_CAST")
++        val memberTags = balancerOuts[0]["outbounds"] as List<String>
++        assertEquals(3, memberTags.size)
++        assertEquals(memberTags.size, memberTags.distinct().size)
++        // Priority mode preserves resolve order: group members first, then specified.
++        assertEquals(listOf(10L, 11L, 12L), memberTags.map { result.outboundTagProfileMap[it] })
++        assertEquals(listOf(10L, 11L, 12L), result.balancerMemberMap[2L])
++    }
++
+     @Test
+     fun chainWithMiddleBalancerBuildsValidDetourTopologyAndPreservesPriorityOrder() {
+         val front = socksEntity(1L, "Front-Relay")
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBalanceTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBalanceTest.kt
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBalanceTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBalanceTest.kt
+@@ -77,15 +77,115 @@ class ConfigBuilderLoadBalanceTest {
+ 
+         bean.selectionMode = io.nekohasekai.sagernet.fmt.internal.BalancerBean.SELECTION_LATENCY
+         bean.balanceEnabled = false
+-        assertEquals("节点 3 · 最快最稳", bean.displayAddress())
++        // test3: fresh beans default legacyStrategy to leastPing, so the display
++        // shows the legacy strategy name instead of the generic .24 wording.
++        assertEquals("节点 3 · 最低延迟", bean.displayAddress())
+         assertEquals("节点 3 · 日本 02", bean.displayWithNodeName("日本 02"))
+ 
++        // Blank legacy (test2-era beans) keeps the .24 wording.
++        bean.legacyStrategy = ""
++        assertEquals("节点 3 · 最快最稳", bean.displayAddress())
++
+         bean.selectionMode = io.nekohasekai.sagernet.fmt.internal.BalancerBean.SELECTION_PRIORITY
+         assertEquals("节点 3 · 按优先级", bean.displayAddress())
+ 
+         bean.selectionMode = io.nekohasekai.sagernet.fmt.internal.BalancerBean.SELECTION_LATENCY
+         bean.balanceEnabled = true
+-        assertEquals("节点 3 · 最快最稳 · 流量分配", bean.displayAddress())
++        bean.legacyStrategy = io.nekohasekai.sagernet.fmt.internal.BalancerBean.STRATEGY_RANDOM
++        assertEquals("节点 3 · 随机 · 流量分配", bean.displayAddress())
++    }
++
++    @Test
++    fun buildUrlTestOutboundEnforcesThirtyMinuteIdleFloorAndNeverInterrupts() {
++        val members = listOf("n1", "n2")
++        val floored = buildUrlTestOutbound(
++            memberTags = members,
++            intervalSec = 120,
++            toleranceMs = 150,
++            idleTimeoutStr = "120s",
++            interruptExist = true,
++            customTag = "ut-group",
++        )
++        assertEquals("urltest", floored.type)
++        assertEquals("ut-group", floored.tag)
++        assertEquals("30m", floored.idle_timeout)
++        assertEquals(false, floored.interrupt_exist_connections)
++
++        val kept = buildUrlTestOutbound(
++            memberTags = members,
++            idleTimeoutStr = "45m",
++            customTag = "ut-group-2",
++        )
++        assertEquals("45m", kept.idle_timeout)
++        assertEquals(false, kept.interrupt_exist_connections)
++
++        val defaulted = buildUrlTestOutbound(memberTags = members)
++        assertEquals("30m", defaulted.idle_timeout)
++    }
++
++    @Test
++    fun buildLeastPingBalancerOutboundRoutesStickyToLoadBalanceAndPlainToUrlTest() {
++        val members = listOf("n1", "n2")
++        val plain = buildLeastPingBalancerOutbound(
++            memberTags = members,
++            testUrl = null,
++            intervalSec = 300,
++            toleranceMs = 30,
++            customTag = "lp-group",
++            stickyByApp = false,
++        )
++        assertEquals("urltest", plain.asMap()["type"])
++        assertEquals("30m", plain.asMap()["idle_timeout"])
++
++        val sticky = buildLeastPingBalancerOutbound(
++            memberTags = members,
++            testUrl = null,
++            intervalSec = 300,
++            toleranceMs = 30,
++            customTag = "lp-group",
++            stickyByApp = true,
++        )
++        val stickyMap = sticky.asMap()
++        assertEquals("loadbalance", stickyMap["type"])
++        assertEquals("leastPing", stickyMap["strategy"])
++        assertEquals("30m", stickyMap["idle_timeout"])
++        assertEquals(true, stickyMap["sticky_by_app"])
++    }
++
++    @Test
++    fun buildLoadBalanceOutboundStickyHackEmitsStorePathAndPersistFlags() {
++        val members = listOf("n1", "n2")
++        val enabled = buildLoadBalanceOutbound(
++            memberTags = members,
++            strategy = "leastPing",
++            stickyByApp = true,
++            stickyStorePath = "/private/no_backup/strategy-sticky-21.json",
++            persistStickyByApp = true,
++        ).asMap()
++        assertEquals(true, enabled["sticky_by_app"])
++        assertEquals("/private/no_backup/strategy-sticky-21.json", enabled["sticky_store_path"])
++        assertEquals(true, enabled["persist_sticky_by_app"])
++
++        val noPersist = buildLoadBalanceOutbound(
++            memberTags = members,
++            strategy = "leastPing",
++            stickyByApp = true,
++            stickyStorePath = "/private/no_backup/strategy-sticky-21.json",
++            persistStickyByApp = false,
++        ).asMap()
++        assertEquals(true, noPersist["sticky_by_app"])
++        assertFalse(noPersist.containsKey("persist_sticky_by_app"))
++
++        // A store path alone (sticky off) does not enable stickiness or persist.
++        val disabled = buildLoadBalanceOutbound(
++            memberTags = members,
++            strategy = "random",
++            stickyStorePath = "/private/no_backup/strategy-sticky-22.json",
++            persistStickyByApp = true,
++        ).asMap()
++        assertEquals("/private/no_backup/strategy-sticky-22.json", disabled["sticky_store_path"])
++        assertFalse(disabled.containsKey("sticky_by_app"))
++        assertFalse(disabled.containsKey("persist_sticky_by_app"))
+     }
+ 
+     @Test
+diff --git a/buildScript/lib/core/get_source.sh b/buildScript/lib/core/get_source.sh
+--- a/buildScript/lib/core/get_source.sh
++++ b/buildScript/lib/core/get_source.sh
+@@ -3,6 +3,7 @@ set -e
+ 
+ source "buildScript/init/env.sh"
+ ENV_NB4A=1
++PROJECT_ROOT="$PWD"
+ 
+ ####
+ 
+@@ -49,6 +50,38 @@ if [ "$ACTUAL_COMMIT" != "$EXPECTED_COMMIT" ]; then
+   exit 1
+ fi
+ echo ">> Verified official sing-box $SINGBOX_VERSION at $ACTUAL_COMMIT"
++
++# Apply version-scoped MyBox changes only after verifying the clean official tag.
++# Keep the patch in this repository so CI's fresh upstream clone gets the same fix.
++PATCH_DIR="$PROJECT_ROOT/buildScript/lib/core/patches/$SINGBOX_VERSION"
++if [ -d "$PATCH_DIR" ]; then
++  # get_source.sh may run more than once in one job. git checkout resets tracked
++  # patch edits but leaves patch-created untracked files behind; remove only
++  # those exact new-file outputs before applying the versioned patches again.
++  for patch in "$PATCH_DIR"/*.patch; do
++    [ -f "$patch" ] || continue
++    while IFS= read -r stale_file; do
++      [ -n "$stale_file" ] || continue
++      if ! git ls-files --error-unmatch -- "$stale_file" >/dev/null 2>&1 && [ -f "$stale_file" ]; then
++        echo ">> Removing stale untracked patch output: $stale_file"
++        rm -f -- "$stale_file"
++      fi
++    done < <(awk '/^diff --git / { path=$4; sub(/^b\//, "", path) } /^new file mode / { print path }' "$patch")
++  done
++
++  for patch in "$PATCH_DIR"/*.patch; do
++    [ -f "$patch" ] || continue
++    echo ">> Applying MyBox sing-box patch: $(basename "$patch")"
++    git apply --check "$patch"
++    git apply "$patch"
++  done
++
++  while IFS= read -r -d '' test_file; do
++    relative_path=${test_file#"$PATCH_DIR"/}
++    echo ">> Installing MyBox sing-box regression test: $relative_path"
++    install -D -m 0644 "$test_file" "$relative_path"
++  done < <(find "$PATCH_DIR" -type f -name '*_test.go' -print0)
++fi
+ popd
+ 
+ popd
+diff --git a/buildScript/lib/core/test_patches.sh b/buildScript/lib/core/test_patches.sh
+new file mode 100755
+--- /dev/null
++++ b/buildScript/lib/core/test_patches.sh
+@@ -0,0 +1,56 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++PROJECT_ROOT=$(cd "$SCRIPT_DIR/../../.." && pwd)
++VERSION_FILE="$PROJECT_ROOT/nb4a.properties"
++VERSION_LINES=$(grep -c '^SINGBOX_VERSION=' "$VERSION_FILE" || true)
++if [[ "$VERSION_LINES" -ne 1 ]]; then
++  echo "ERROR: expected exactly one SINGBOX_VERSION in $VERSION_FILE, found $VERSION_LINES" >&2
++  exit 1
++fi
++SINGBOX_VERSION=$(grep '^SINGBOX_VERSION=' "$VERSION_FILE" | cut -d'=' -f2 | tr -d '\r[:space:]')
++UPSTREAM_REPO=${SINGBOX_SOURCE_REPO:-"$PROJECT_ROOT/../sing-box"}
++PATCH_DIR="$PROJECT_ROOT/buildScript/lib/core/patches/$SINGBOX_VERSION"
++OFFICIAL_REPO="https://github.com/SagerNet/sing-box.git"
++
++if [[ ! -d "$PATCH_DIR" ]]; then
++  echo "ERROR: no versioned sing-box patch directory: $PATCH_DIR" >&2
++  exit 1
++fi
++if [[ "$(git -C "$UPSTREAM_REPO" remote get-url origin)" != "$OFFICIAL_REPO" ]]; then
++  echo "ERROR: sing-box source does not use official origin: $UPSTREAM_REPO" >&2
++  exit 1
++fi
++UPSTREAM_COMMIT=$(git -C "$UPSTREAM_REPO" rev-parse "$SINGBOX_VERSION^{commit}")
++
++tmp_root=$(mktemp -d)
++trap 'rm -rf "$tmp_root"' EXIT
++source_tree="$tmp_root/sing-box"
++mkdir -p "$source_tree"
++git -C "$UPSTREAM_REPO" archive "$UPSTREAM_COMMIT" | tar -x -C "$source_tree"
++git -C "$source_tree" init --quiet
++
++echo ">> Testing MyBox patches on clean $SINGBOX_VERSION ($UPSTREAM_COMMIT)"
++patch_count=0
++for patch in "$PATCH_DIR"/*.patch; do
++  [[ -f "$patch" ]] || continue
++  echo ">> Applying $(basename "$patch")"
++  git -C "$source_tree" apply --check "$patch"
++  git -C "$source_tree" apply "$patch"
++  patch_count=$((patch_count + 1))
++done
++if [[ "$patch_count" -eq 0 ]]; then
++  echo "ERROR: no patch files found in $PATCH_DIR" >&2
++  exit 1
++fi
++
++test_count=0
++while IFS= read -r -d '' test_file; do
++  relative_path=${test_file#"$PATCH_DIR"/}
++  install -D -m 0644 "$test_file" "$source_tree/$relative_path"
++  test_count=$((test_count + 1))
++done < <(find "$PATCH_DIR" -type f -name '*_test.go' -print0)
++echo ">> Installed $test_count versioned regression tests"
++
++(cd "$source_tree" && go test ./adapter ./experimental/clashapi ./route)
+diff --git a/libcore/protocol/appsticky/store.go b/libcore/protocol/appsticky/store.go
+new file mode 100644
+--- /dev/null
++++ b/libcore/protocol/appsticky/store.go
+@@ -0,0 +1,163 @@
++package appsticky
++
++import (
++	"encoding/json"
++	"errors"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"time"
++)
++
++const (
++	Version       = 1
++	MaxEntries    = 1024
++	maxFileSize   = 1 << 20
++	writeInterval = 30 * time.Second
++)
++
++type Entry struct {
++	Tag           string `json:"tag"`
++	LastSuccessMs int64  `json:"last_success_ms"`
++}
++
++type state struct {
++	Version int              `json:"version"`
++	Entries map[string]Entry `json:"entries"`
++}
++
++// Store holds app-to-member bindings for one policy group. It is safe for concurrent use.
++type Store struct {
++	mu              sync.Mutex
++	path            string
++	enabled         bool
++	entries         map[string]Entry
++	lastPersistedAt time.Time
++}
++
++// Open loads a versioned state. When disabled, it removes any old file and never reads it.
++func Open(path string, enabled bool) (*Store, error) {
++	s := &Store{path: path, enabled: enabled, entries: make(map[string]Entry)}
++	if !enabled {
++		if path != "" {
++			err := os.Remove(path)
++			if err != nil && !errors.Is(err, os.ErrNotExist) {
++				return nil, err
++			}
++		}
++		return s, nil
++	}
++	if path == "" {
++		return s, nil
++	}
++	data, err := os.ReadFile(path)
++	if errors.Is(err, os.ErrNotExist) {
++		return s, nil
++	}
++	if err != nil {
++		return nil, err
++	}
++	if len(data) > maxFileSize {
++		return s, nil
++	}
++	var saved state
++	if json.Unmarshal(data, &saved) != nil || saved.Version != Version || saved.Entries == nil {
++		return s, nil
++	}
++	for key, entry := range saved.Entries {
++		if valid(key, entry) && len(s.entries) < MaxEntries {
++			s.entries[key] = entry
++		}
++	}
++	return s, nil
++}
++
++func valid(key string, entry Entry) bool {
++	return strings.HasPrefix(key, "app:") && len(key) > len("app:") && len(key) <= 4096 &&
++		entry.Tag != "" && len(entry.Tag) <= 256 && entry.LastSuccessMs > 0
++}
++
++// Snapshot returns valid, non-expired records as a detached map. maxAge <= 0 disables age filtering.
++func (s *Store) Snapshot(now time.Time, maxAge time.Duration) map[string]Entry {
++	out := make(map[string]Entry)
++	if s == nil || !s.enabled {
++		return out
++	}
++	nowMs := now.UnixMilli()
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	for key, entry := range s.entries {
++		age := nowMs - entry.LastSuccessMs
++		if age < 0 || (maxAge > 0 && time.Duration(age)*time.Millisecond > maxAge) {
++			continue
++		}
++		out[key] = entry
++	}
++	return out
++}
++
++// Set records a successful binding. Non-app keys are deliberately rejected.
++func (s *Store) Set(key, tag string, when time.Time) error {
++	if s == nil || !s.enabled || !valid(key, Entry{Tag: tag, LastSuccessMs: when.UnixMilli()}) {
++		return nil
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	previous, exists := s.entries[key]
++	if !exists && len(s.entries) >= MaxEntries {
++		var oldestKey string
++		oldest := int64(^uint64(0) >> 1)
++		for k, entry := range s.entries {
++			if entry.LastSuccessMs < oldest {
++				oldest, oldestKey = entry.LastSuccessMs, k
++			}
++		}
++		delete(s.entries, oldestKey)
++	}
++	s.entries[key] = Entry{Tag: tag, LastSuccessMs: when.UnixMilli()}
++	if exists && previous.Tag == tag && !s.lastPersistedAt.IsZero() && when.Sub(s.lastPersistedAt) < writeInterval {
++		return nil
++	}
++	if err := s.saveLocked(); err != nil {
++		return err
++	}
++	s.lastPersistedAt = when
++	return nil
++}
++
++func (s *Store) saveLocked() error {
++	if s.path == "" {
++		return nil
++	}
++	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
++		return err
++	}
++	data, err := json.Marshal(state{Version: Version, Entries: s.entries})
++	if err != nil {
++		return err
++	}
++	if len(data) > maxFileSize {
++		return errors.New("app sticky state exceeds maximum file size")
++	}
++	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".appsticky-*.tmp")
++	if err != nil {
++		return err
++	}
++	tmpName := tmp.Name()
++	defer os.Remove(tmpName)
++	if err = tmp.Chmod(0600); err == nil {
++		_, err = tmp.Write(data)
++	}
++	if err == nil {
++		err = tmp.Sync()
++	}
++	closeErr := tmp.Close()
++	if err == nil {
++		err = closeErr
++	}
++	if err != nil {
++		return err
++	}
++	return os.Rename(tmpName, s.path)
++}
+diff --git a/libcore/protocol/appsticky/store_test.go b/libcore/protocol/appsticky/store_test.go
+new file mode 100644
+--- /dev/null
++++ b/libcore/protocol/appsticky/store_test.go
+@@ -0,0 +1,173 @@
++package appsticky
++
++import (
++	"encoding/json"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++)
++
++func TestStoreRoundTripAgeAndAppKeyOnly(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "group", "sticky.json")
++	now := time.Now().Truncate(time.Millisecond)
++	store, err := Open(path, true)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := store.Set("app:com.example.one", "node-a", now); err != nil {
++		t.Fatal(err)
++	}
++	if err := store.Set("example.com", "node-b", now); err != nil {
++		t.Fatal(err)
++	}
++
++	reopened, err := Open(path, true)
++	if err != nil {
++		t.Fatal(err)
++	}
++	got := reopened.Snapshot(now.Add(time.Minute), 5*time.Minute)
++	if len(got) != 1 || got["app:com.example.one"].Tag != "node-a" {
++		t.Fatalf("unexpected snapshot: %#v", got)
++	}
++	if got := reopened.Snapshot(now.Add(6*time.Minute), 5*time.Minute); len(got) != 0 {
++		t.Fatalf("expired record restored: %#v", got)
++	}
++	data, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var saved state
++	if err := json.Unmarshal(data, &saved); err != nil {
++		t.Fatal(err)
++	}
++	if saved.Version != Version || len(saved.Entries) != 1 {
++		t.Fatalf("unexpected state: %#v", saved)
++	}
++}
++
++func TestStoreIgnoresCorruptOrUnsupportedState(t *testing.T) {
++	for _, content := range []string{"not-json", `{"version":99,"entries":{}}`, `{"version":1,"entries":{"app:bad":{"tag":"","last_success_ms":1}}}`} {
++		t.Run(content, func(t *testing.T) {
++			path := filepath.Join(t.TempDir(), "state.json")
++			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
++				t.Fatal(err)
++			}
++			store, err := Open(path, true)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if got := store.Snapshot(time.Now(), 0); len(got) != 0 {
++				t.Fatalf("invalid state accepted: %#v", got)
++			}
++		})
++	}
++}
++
++func TestDisabledStoreDeletesWithoutLoading(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "state.json")
++	if err := os.WriteFile(path, []byte(`{"version":1,"entries":{"app:old":{"tag":"old","last_success_ms":1}}}`), 0600); err != nil {
++		t.Fatal(err)
++	}
++	store, err := Open(path, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := os.Stat(path); !os.IsNotExist(err) {
++		t.Fatalf("disabled state file remains: %v", err)
++	}
++	if got := store.Snapshot(time.Now(), 0); len(got) != 0 {
++		t.Fatalf("disabled store loaded state: %#v", got)
++	}
++}
++
++func TestStoreConcurrentUpdatesRemainBounded(t *testing.T) {
++	store, err := Open(filepath.Join(t.TempDir(), "state.json"), true)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var wg sync.WaitGroup
++	for i := 0; i < 20; i++ {
++		wg.Add(1)
++		go func(worker int) {
++			defer wg.Done()
++			for j := 0; j < 80; j++ {
++				_ = store.Set("app:pkg", "node", time.Now())
++				_ = store.Snapshot(time.Now(), time.Minute)
++			}
++		}(i)
++	}
++	wg.Wait()
++	if got := store.Snapshot(time.Now(), time.Minute); len(got) != 1 {
++		t.Fatalf("unexpected concurrent snapshot: %#v", got)
++	}
++}
++
++func TestStoreCoalescesSameMemberWritesAndRefreshesTimestamp(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "state.json")
++	store, err := Open(path, true)
++	if err != nil {
++		t.Fatal(err)
++	}
++	key := "app:com.example.active"
++	first := time.Now().Truncate(time.Millisecond)
++	if err := store.Set(key, "node-a", first); err != nil {
++		t.Fatal(err)
++	}
++	readSaved := func() Entry {
++		t.Helper()
++		data, err := os.ReadFile(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		var saved state
++		if err := json.Unmarshal(data, &saved); err != nil {
++			t.Fatal(err)
++		}
++		return saved.Entries[key]
++	}
++	if got := readSaved().LastSuccessMs; got != first.UnixMilli() {
++		t.Fatalf("first success should be persisted immediately, got %d want %d", got, first.UnixMilli())
++	}
++
++	second := first.Add(writeInterval / 2)
++	if err := store.Set(key, "node-a", second); err != nil {
++		t.Fatal(err)
++	}
++	if got := readSaved().LastSuccessMs; got != first.UnixMilli() {
++		t.Fatalf("same-member update inside coalescing interval wrote too early: %d", got)
++	}
++	if got := store.Snapshot(second, 0)[key].LastSuccessMs; got != second.UnixMilli() {
++		t.Fatalf("in-memory success timestamp was not refreshed: %d", got)
++	}
++
++	third := first.Add(writeInterval + time.Millisecond)
++	if err := store.Set(key, "node-a", third); err != nil {
++		t.Fatal(err)
++	}
++	if got := readSaved().LastSuccessMs; got != third.UnixMilli() {
++		t.Fatalf("success after coalescing interval should refresh disk state: %d want %d", got, third.UnixMilli())
++	}
++}
++
++func TestStoreRejectsOversizedSerializedStateWithoutWriting(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "state.json")
++	store, err := Open(path, true)
++	if err != nil {
++		t.Fatal(err)
++	}
++	now := time.Now()
++	for i := 0; i < MaxEntries; i++ {
++		key := fmt.Sprintf("app:%04d:%s", i, strings.Repeat("k", 4080))
++		store.entries[key] = Entry{Tag: strings.Repeat("t", 256), LastSuccessMs: now.Add(-time.Duration(i) * time.Millisecond).UnixMilli()}
++	}
++	if err := store.Set("app:incoming", "node", now); err == nil {
++		t.Fatal("oversized state should not be written")
++	}
++	if _, err := os.Stat(path); !os.IsNotExist(err) {
++		t.Fatalf("oversized state created an invalid file: %v", err)
++	}
++}
+diff --git a/libcore/protocol/autoselect/options.go b/libcore/protocol/autoselect/options.go
+--- a/libcore/protocol/autoselect/options.go
++++ b/libcore/protocol/autoselect/options.go
+@@ -40,6 +40,9 @@ type AutoSelectOptions struct {
+ 	FallbackAutoRevert        *bool              `json:"fallback_auto_revert,omitempty"`
+ 	FallbackMaxFails          int                `json:"fallback_max_fails,omitempty"`
+ 	ProbeTimeoutMs            int                `json:"probe_timeout_ms,omitempty"`
++	StickyByApp               bool               `json:"sticky_by_app,omitempty"`
++	StickyStorePath           string             `json:"sticky_store_path,omitempty"`
++	PersistStickyByApp        bool               `json:"persist_sticky_by_app,omitempty"`
+ }
+ 
+ type normalizedConfig struct {
+@@ -56,6 +59,7 @@ type normalizedConfig struct {
+ 	fallbackAutoRevert   bool
+ 	fallbackMaxFails     int
+ 	probeTimeout         time.Duration
++	stickyByApp          bool
+ }
+ 
+ func (o AutoSelectOptions) normalized() normalizedConfig {
+@@ -146,5 +150,6 @@ func (o AutoSelectOptions) normalized() normalizedConfig {
+ 		fallbackAutoRevert:   fallbackAutoRevert,
+ 		fallbackMaxFails:     fallbackMaxFails,
+ 		probeTimeout:         pTimeout,
++		stickyByApp:          o.StickyByApp,
+ 	}
+ }
+diff --git a/libcore/protocol/autoselect/outbound.go b/libcore/protocol/autoselect/outbound.go
+--- a/libcore/protocol/autoselect/outbound.go
++++ b/libcore/protocol/autoselect/outbound.go
+@@ -4,10 +4,13 @@ import (
+ 	"context"
+ 	"errors"
+ 	"net"
++	"sort"
++	"strings"
+ 	"sync"
+ 	"sync/atomic"
+ 	"time"
+ 
++	"libcore/protocol/appsticky"
+ 	customUrltest "libcore/protocol/urltest"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+@@ -58,6 +61,9 @@ type AutoSelect struct {
+ 	interruptGroup *interrupt.Group
+ 	dialFailMu     sync.Mutex
+ 	dialFails      map[string]int
++	appStickyMu    sync.RWMutex
++	appSticky      map[string]string
++	appStickyStore *appsticky.Store
+ 	nowFn          func() time.Time
+ 	started        atomic.Bool
+ }
+@@ -76,6 +82,10 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
+ 	}
+ 
+ 	cfg := options.normalized()
++	stickyStore, err := appsticky.Open(options.StickyStorePath, options.PersistStickyByApp && cfg.stickyByApp)
++	if err != nil {
++		return nil, E.Cause(err, "open app sticky store")
++	}
+ 	var passive *passiveTracker
+ 	if cfg.learnFromConnections {
+ 		passive = newPassiveTracker(defaultSiteStickyTTL)
+@@ -95,8 +105,17 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
+ 		history:        history,
+ 		interruptGroup: interrupt.NewGroup(),
+ 		dialFails:      make(map[string]int),
++		appSticky:      make(map[string]string),
++		appStickyStore: stickyStore,
+ 		nowFn:          time.Now,
+ 	}
++	if cfg.stickyByApp {
++		for key, entry := range stickyStore.Snapshot(g.now(), 0) {
++			if containsTag(g.tags, entry.Tag) {
++				g.appSticky[key] = entry.Tag
++			}
++		}
++	}
+ 
+ 	g.resolveOutboundsLocked()
+ 	if len(options.InitialDelays) > 0 {
+@@ -276,6 +295,94 @@ func (g *AutoSelect) siteHostFromContext(ctx context.Context, destination M.Sock
+ 	return ""
+ }
+ 
++func autoSelectAppStickyKey(ctx context.Context) string {
++	if ctx == nil {
++		return ""
++	}
++	metadata := adapter.ContextFrom(ctx)
++	if metadata == nil || metadata.ProcessInfo == nil || len(metadata.ProcessInfo.PackageNames) == 0 {
++		return ""
++	}
++	packageNames := make([]string, 0, len(metadata.ProcessInfo.PackageNames))
++	for _, packageName := range metadata.ProcessInfo.PackageNames {
++		packageName = strings.ToLower(strings.TrimSpace(packageName))
++		if packageName != "" {
++			packageNames = append(packageNames, packageName)
++		}
++	}
++	if len(packageNames) == 0 {
++		return ""
++	}
++	sort.Strings(packageNames)
++	unique := packageNames[:0]
++	for _, packageName := range packageNames {
++		if len(unique) == 0 || unique[len(unique)-1] != packageName {
++			unique = append(unique, packageName)
++		}
++	}
++	return "app:" + strings.Join(unique, ",")
++}
++
++func (g *AutoSelect) appStickyCandidates(ctx context.Context, candidates []string) (string, []string) {
++	if !g.cfg.stickyByApp {
++		return "", candidates
++	}
++	key := autoSelectAppStickyKey(ctx)
++	if key == "" {
++		return "", candidates
++	}
++	// A user-issued strict group pin keeps its existing precedence over automatic app affinity.
++	if g.PinnedOutbound() != "" {
++		return key, candidates
++	}
++	g.appStickyMu.RLock()
++	boundTag := g.appSticky[key]
++	g.appStickyMu.RUnlock()
++	if boundTag == "" {
++		return key, candidates
++	}
++	g.scorer.mu.RLock()
++	_, memberExists := g.scorer.members[boundTag]
++	g.scorer.mu.RUnlock()
++	if !memberExists {
++		g.appStickyMu.Lock()
++		if g.appSticky[key] == boundTag {
++			delete(g.appSticky, key)
++		}
++		g.appStickyMu.Unlock()
++		return key, candidates
++	}
++	ordered := make([]string, 0, len(candidates)+1)
++	ordered = append(ordered, boundTag)
++	for _, tag := range candidates {
++		if tag != boundTag {
++			ordered = append(ordered, tag)
++		}
++	}
++	return key, ordered
++}
++
++func (g *AutoSelect) bindAppStickyMember(key, tag string) {
++	if key == "" || tag == "" || !g.cfg.stickyByApp {
++		return
++	}
++	g.appStickyMu.Lock()
++	g.appSticky[key] = tag
++	g.appStickyMu.Unlock()
++	if g.appStickyStore != nil {
++		_ = g.appStickyStore.Set(key, tag, g.now())
++	}
++}
++
++func containsTag(tags []string, tag string) bool {
++	for _, candidate := range tags {
++		if candidate == tag {
++			return true
++		}
++	}
++	return false
++}
++
+ func (g *AutoSelect) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+ 	g.Touch()
+ 	if ctx == nil {
+@@ -284,6 +391,7 @@ func (g *AutoSelect) DialContext(ctx context.Context, network string, destinatio
+ 	now := g.now()
+ 	siteHost := g.siteHostFromContext(ctx, destination)
+ 	candidates := g.scorer.candidateOrder(normalizeSiteKey(siteHost), now, g.passive)
++	appKey, candidates := g.appStickyCandidates(ctx, candidates)
+ 	maxAttempts := 1 + defaultMaxDialRetries
+ 	if g.PinnedOutbound() != "" {
+ 		maxAttempts = 1
+@@ -320,6 +428,7 @@ func (g *AutoSelect) DialContext(ctx context.Context, network string, destinatio
+ 			cancel()
+ 		}
+ 		if err == nil {
++			g.bindAppStickyMember(appKey, tag)
+ 			g.resetDialFail(tag)
+ 			if g.cfg.learnFromConnections && g.passive != nil {
+ 				nodeTag := tag
+@@ -356,6 +465,7 @@ func (g *AutoSelect) ListenPacket(ctx context.Context, destination M.Socksaddr)
+ 	now := g.now()
+ 	siteHost := g.siteHostFromContext(ctx, destination)
+ 	candidates := g.scorer.candidateOrder(normalizeSiteKey(siteHost), now, g.passive)
++	appKey, candidates := g.appStickyCandidates(ctx, candidates)
+ 	maxAttempts := 1 + defaultMaxDialRetries
+ 	if g.PinnedOutbound() != "" {
+ 		maxAttempts = 1
+@@ -381,6 +491,7 @@ func (g *AutoSelect) ListenPacket(ctx context.Context, destination M.Socksaddr)
+ 
+ 		pConn, err := ob.ListenPacket(ctx, destination)
+ 		if err == nil {
++			g.bindAppStickyMember(appKey, tag)
+ 			g.resetDialFail(tag)
+ 			if g.cfg.learnFromConnections && g.passive != nil {
+ 				nodeTag := tag
+diff --git a/libcore/protocol/autoselect/sticky_by_app_test.go b/libcore/protocol/autoselect/sticky_by_app_test.go
+new file mode 100644
+--- /dev/null
++++ b/libcore/protocol/autoselect/sticky_by_app_test.go
+@@ -0,0 +1,134 @@
++package autoselect
++
++import (
++	"context"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing/common/metadata"
++)
++
++func contextForApp(packageNames ...string) context.Context {
++	inbound := &adapter.InboundContext{
++		ProcessInfo: &adapter.ConnectionOwner{PackageNames: packageNames},
++	}
++	return adapter.WithContext(context.Background(), inbound)
++}
++
++func newStickyAutoSelect(t *testing.T, members map[string]adapter.Outbound, tags []string) *AutoSelect {
++	t.Helper()
++	mgr := &mockOutboundManager{items: members}
++	ctx := newAutoSelectTestContext(mgr)
++	ob, err := NewAutoSelect(ctx, nil, log.NewNOPFactory().Logger(), "strategy-sticky", AutoSelectOptions{
++		Outbounds:   tags,
++		StickyByApp: true,
++	})
++	if err != nil {
++		t.Fatalf("NewAutoSelect error: %v", err)
++	}
++	return ob
++}
++
++func TestAutoSelectStickyByAppPinsSuccessfulMember(t *testing.T) {
++	var dials1, dials2 atomic.Int32
++	m1 := newMockMember("sg-1")
++	m1.dialFn = func(ctx context.Context, network string, destination metadata.Socksaddr) (net.Conn, error) {
++		dials1.Add(1)
++		c1, c2 := net.Pipe()
++		_ = c2.Close()
++		return c1, nil
++	}
++	m2 := newMockMember("sg-2")
++	m2.dialFn = func(ctx context.Context, network string, destination metadata.Socksaddr) (net.Conn, error) {
++		dials2.Add(1)
++		c1, c2 := net.Pipe()
++		_ = c2.Close()
++		return c1, nil
++	}
++	ob := newStickyAutoSelect(t, map[string]adapter.Outbound{"sg-1": m1, "sg-2": m2}, []string{"sg-1", "sg-2"})
++
++	now := time.Now()
++	ob.scorer.recordSample("sg-1", 45, nil, now)
++	ob.scorer.recordSample("sg-2", 90, nil, now)
++	ob.scorer.evaluate(now, ob.passive)
++
++	dest := metadata.Socksaddr{Fqdn: "example.com", Port: 443}
++	appCtx := contextForApp("com.example.app")
++
++	conn, err := ob.DialContext(appCtx, "tcp", dest)
++	if err != nil {
++		t.Fatalf("first dial error: %v", err)
++	}
++	_ = conn.Close()
++	if dials1.Load() != 1 || dials2.Load() != 0 {
++		t.Fatalf("first dial must go to sg-1, got sg-1=%d sg-2=%d", dials1.Load(), dials2.Load())
++	}
++
++	// Flip the scorer preference: sg-2 is now clearly faster.
++	now = time.Now()
++	ob.scorer.recordSample("sg-1", 500, nil, now)
++	ob.scorer.recordSample("sg-2", 40, nil, now)
++	ob.scorer.evaluate(now, ob.passive)
++
++	conn, err = ob.DialContext(appCtx, "tcp", dest)
++	if err != nil {
++		t.Fatalf("second dial error: %v", err)
++	}
++	_ = conn.Close()
++	if dials1.Load() != 2 {
++		t.Fatalf("sticky app must keep dialing sg-1 after scorer flip, got sg-1=%d sg-2=%d", dials1.Load(), dials2.Load())
++	}
++
++	// A different app has no binding and follows the scorer.
++	otherCtx := contextForApp("com.other.app")
++	conn, err = ob.DialContext(otherCtx, "tcp", dest)
++	if err != nil {
++		t.Fatalf("other-app dial error: %v", err)
++	}
++	_ = conn.Close()
++	if dials2.Load() != 1 {
++		t.Fatalf("other app must follow scorer to sg-2, got sg-1=%d sg-2=%d", dials1.Load(), dials2.Load())
++	}
++}
++
++func TestAutoSelectStickyByAppDropsMissingMember(t *testing.T) {
++	m1 := newMockMember("sg-1")
++	m2 := newMockMember("sg-2")
++	ob := newStickyAutoSelect(t, map[string]adapter.Outbound{"sg-1": m1, "sg-2": m2}, []string{"sg-1", "sg-2"})
++
++	ctx := contextForApp("com.example.app")
++	key := autoSelectAppStickyKey(ctx)
++	if key == "" {
++		t.Fatal("expected non-empty app sticky key")
++	}
++	ob.bindAppStickyMember(key, "gone-tag")
++	_, ordered := ob.appStickyCandidates(ctx, []string{"sg-1", "sg-2"})
++	if len(ordered) != 2 || ordered[0] != "sg-1" || ordered[1] != "sg-2" {
++		t.Fatalf("binding to a missing member must be dropped, got %v", ordered)
++	}
++	ob.appStickyMu.RLock()
++	_, stillBound := ob.appSticky[key]
++	ob.appStickyMu.RUnlock()
++	if stillBound {
++		t.Fatal("dropped binding must be removed from the map")
++	}
++
++	// Sticky disabled: bind is a no-op and candidates pass through untouched.
++	mgr := &mockOutboundManager{items: map[string]adapter.Outbound{"sg-1": m1, "sg-2": m2}}
++	plainCtx := newAutoSelectTestContext(mgr)
++	plain, err := NewAutoSelect(plainCtx, nil, log.NewNOPFactory().Logger(), "strategy-plain", AutoSelectOptions{
++		Outbounds: []string{"sg-1", "sg-2"},
++	})
++	if err != nil {
++		t.Fatalf("NewAutoSelect error: %v", err)
++	}
++	plain.bindAppStickyMember(key, "sg-2")
++	returnedKey, ordered := plain.appStickyCandidates(ctx, []string{"sg-1", "sg-2"})
++	if returnedKey != "" || len(ordered) != 2 || ordered[0] != "sg-1" {
++		t.Fatalf("sticky disabled must pass candidates through, got key=%q %v", returnedKey, ordered)
++	}
++}
+diff --git a/libcore/protocol/loadbalance/dial_retry_test.go b/libcore/protocol/loadbalance/dial_retry_test.go
+new file mode 100644
+--- /dev/null
++++ b/libcore/protocol/loadbalance/dial_retry_test.go
+@@ -0,0 +1,131 @@
++package loadbalance
++
++import (
++	"context"
++	"errors"
++	"net"
++	"syscall"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/interrupt"
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++type dialRetryTestOutbound struct {
++	tag        string
++	err        error
++	conn       net.Conn
++	packetConn net.PacketConn
++	attempt    int
++}
++
++func (o *dialRetryTestOutbound) Type() string           { return "test" }
++func (o *dialRetryTestOutbound) Tag() string            { return o.tag }
++func (o *dialRetryTestOutbound) Network() []string      { return []string{"tcp", "udp"} }
++func (o *dialRetryTestOutbound) Dependencies() []string { return nil }
++func (o *dialRetryTestOutbound) DialContext(context.Context, string, M.Socksaddr) (net.Conn, error) {
++	o.attempt++
++	if o.err != nil {
++		return nil, o.err
++	}
++	return o.conn, nil
++}
++func (o *dialRetryTestOutbound) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	o.attempt++
++	if o.err != nil {
++		return nil, o.err
++	}
++	if o.packetConn == nil {
++		return nil, errors.New("not used in dial retry test")
++	}
++	return o.packetConn, nil
++}
++
++func TestConsistentHashDialRetriesAfterUnreachablePrimary(t *testing.T) {
++	tags := []string{"us-02", "fallback"}
++	destination := M.Socksaddr{Fqdn: "api.example.com"}
++	lb := &LoadBalance{
++		tags:           tags,
++		strategy:       "consistentHash",
++		ring:           newConsistentHashRing(tags),
++		outbounds:      make([]adapter.Outbound, len(tags)),
++		stats:          []*nodeStats{new(nodeStats), new(nodeStats)},
++		interruptGroup: interrupt.NewGroup(),
++	}
++	candidates := lb.candidateIndices(nil, destination)
++	if len(candidates) != len(tags) || candidates[0] == candidates[1] {
++		t.Fatalf("expected two distinct consistent-hash candidates, got %v", candidates)
++	}
++
++	primary := &dialRetryTestOutbound{tag: tags[candidates[0]], err: syscall.ENETUNREACH}
++	clientConn, serverConn := net.Pipe()
++	defer serverConn.Close()
++	fallback := &dialRetryTestOutbound{tag: tags[candidates[1]], conn: clientConn}
++	lb.outbounds[candidates[0]] = primary
++	lb.outbounds[candidates[1]] = fallback
++	var metadata adapter.InboundContext
++	metadata.EnableActiveOutboundTracking()
++	ctx := adapter.ContextWithActiveOutboundTracker(context.Background(), metadata)
++
++	conn, err := lb.DialContext(ctx, "tcp", destination)
++	if err != nil {
++		t.Fatalf("expected fallback candidate to connect after primary failure, got %v", err)
++	}
++	if conn == nil {
++		t.Fatal("expected a connection from the fallback candidate")
++	}
++	defer conn.Close()
++
++	if primary.attempt != 1 || fallback.attempt != 1 {
++		t.Fatalf("expected primary and fallback to be tried once, got primary=%d fallback=%d", primary.attempt, fallback.attempt)
++	}
++	if got := metadata.ActiveOutbound(); got != fallback.Tag() {
++		t.Fatalf("expected the runtime tracker to report the successful fallback %q, got %q", fallback.Tag(), got)
++	}
++	if got := lb.stats[candidates[0]].consecutiveFails.Load(); got != 1 {
++		t.Fatalf("expected unreachable primary failure to be recorded, got %d", got)
++	}
++	if got := lb.stats[candidates[1]].successDials.Load(); got != 1 {
++		t.Fatalf("expected fallback success to be recorded, got %d", got)
++	}
++}
++
++func TestAllStrategiesRetryNextMemberAfterDialFailure(t *testing.T) {
++	strategies := []string{"leastPing", "leastLoad", "random", "roundRobin", "consistentHash"}
++	for _, strategy := range strategies {
++		t.Run(strategy, func(t *testing.T) {
++			tags := []string{"n0", "n1", "n2"}
++			lb := &LoadBalance{
++				tags:           tags,
++				strategy:       strategy,
++				outbounds:      make([]adapter.Outbound, len(tags)),
++				stats:          []*nodeStats{new(nodeStats), new(nodeStats), new(nodeStats)},
++				interruptGroup: interrupt.NewGroup(),
++			}
++			if strategy == "random" {
++				lb.randomIntn = func(int) int { return 0 }
++			}
++			lb.ring = newConsistentHashRing(tags)
++			destination := M.Socksaddr{Fqdn: "retry.example"}
++			candidates := lb.candidateIndices(nil, destination)
++			lb.counter = 0 // Reuse the same first candidate for sequential strategies.
++			failedIdx, fallbackIdx := candidates[0], candidates[1]
++			failed := &dialRetryTestOutbound{tag: tags[failedIdx], err: syscall.ENETUNREACH}
++			clientConn, serverConn := net.Pipe()
++			defer serverConn.Close()
++			fallback := &dialRetryTestOutbound{tag: tags[fallbackIdx], conn: clientConn}
++			lb.outbounds[failedIdx] = failed
++			lb.outbounds[fallbackIdx] = fallback
++
++			conn, err := lb.DialContext(context.Background(), "tcp", destination)
++			if err != nil {
++				t.Fatalf("expected next candidate to succeed after %s failure: %v", strategy, err)
++			}
++			defer conn.Close()
++			if failed.attempt != 1 || fallback.attempt != 1 {
++				t.Fatalf("expected failed and fallback candidates once each, got %d and %d", failed.attempt, fallback.attempt)
++			}
++		})
++	}
++}
+diff --git a/libcore/protocol/loadbalance/outbound.go b/libcore/protocol/loadbalance/outbound.go
+--- a/libcore/protocol/loadbalance/outbound.go
++++ b/libcore/protocol/loadbalance/outbound.go
+@@ -16,6 +16,7 @@ import (
+ 	"syscall"
+ 	"time"
+ 
++	"libcore/protocol/appsticky"
+ 	urltestPkg "libcore/protocol/urltest"
+ 
+ 	"golang.org/x/net/publicsuffix"
+@@ -40,8 +41,13 @@ const TypeLoadBalance = "loadbalance"
+ 
+ type LoadBalanceOptions struct {
+ 	option.URLTestOutboundOptions
+-	Strategy string `json:"strategy,omitempty"`
+-	Default  string `json:"default,omitempty"`
++	Strategy             string   `json:"strategy,omitempty"`
++	Default              string   `json:"default,omitempty"`
++	StickyByApp          bool     `json:"sticky_by_app,omitempty"`
++	StickyStorePath      string   `json:"sticky_store_path,omitempty"`
++	PersistStickyByApp   bool     `json:"persist_sticky_by_app,omitempty"`
++	HealthyOutbounds     []string `json:"healthy_outbounds,omitempty"`
++	UnavailableOutbounds []string `json:"unavailable_outbounds,omitempty"`
+ }
+ 
+ func RegisterLoadBalance(registry *outbound.Registry) {
+@@ -63,12 +69,31 @@ type nodeStats struct {
+ 	totalDials       atomic.Int64
+ 	successDials     atomic.Int64
+ 	latencyEmaMs     atomic.Int64
++	healthHint       atomic.Int32
++	healthHintUntil  atomic.Int64 // UnixMilli
++}
++
++const (
++	healthHintUnavailable int32 = -1
++	healthHintAvailable   int32 = 1
++	healthHintLifetime          = 2 * time.Minute
++)
++
++func (s *nodeStats) setHealthHint(hint int32) {
++	s.healthHint.Store(hint)
++	s.healthHintUntil.Store(time.Now().Add(healthHintLifetime).UnixMilli())
++}
++
++func (s *nodeStats) clearHealthHint() {
++	s.healthHint.Store(0)
++	s.healthHintUntil.Store(0)
+ }
+ 
+ func (s *nodeStats) recordDialSuccess() {
+ 	s.consecutiveFails.Store(0)
+ 	s.totalDials.Add(1)
+ 	s.successDials.Add(1)
++	s.setHealthHint(healthHintAvailable)
+ }
+ 
+ func (s *nodeStats) recordSuccess(latencyMs int64) {
+@@ -88,6 +113,7 @@ func (s *nodeStats) recordFailure() {
+ 	s.consecutiveFails.Add(1)
+ 	s.totalDials.Add(1)
+ 	s.lastFailTime.Store(time.Now().UnixMilli())
++	s.setHealthHint(healthHintUnavailable)
+ }
+ 
+ const virtualNodesPerPhysicalNode = 160
+@@ -194,6 +220,12 @@ type LoadBalance struct {
+ 	logger                       log.ContextLogger
+ 	tags                         []string
+ 	strategy                     string
++	stickyByApp                  bool
++	persistStickyByApp           bool
++	stickyStore                  *appsticky.Store
++	healthyOutbounds             []string
++	unavailableOutbounds         []string
++	warnedAllUnavailable         atomic.Bool
+ 	link                         string
+ 	interval                     time.Duration
+ 	tolerance                    uint16
+@@ -201,6 +233,7 @@ type LoadBalance struct {
+ 	interruptExternalConnections bool
+ 	outbounds                    []adapter.Outbound
+ 	counter                      uint64
++	randomIntn                   func(int) int
+ 	activeConns                  []*atomic.Int64
+ 	stats                        []*nodeStats
+ 	interruptGroup               *interrupt.Group
+@@ -213,6 +246,7 @@ type LoadBalance struct {
+ 	access                       sync.Mutex
+ 	stickyMu                     sync.RWMutex
+ 	stickySessions               map[string]stickyEntry
++	stickyFlights                map[string]*stickyFlight
+ 	lastSelectedIdx              atomic.Int32
+ 	manualMu                     sync.RWMutex
+ 	manualTag                    string
+@@ -246,6 +280,10 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
+ 		logger:                       logger,
+ 		tags:                         options.Outbounds,
+ 		strategy:                     options.Strategy,
++		stickyByApp:                  options.StickyByApp,
++		persistStickyByApp:           options.PersistStickyByApp,
++		healthyOutbounds:             options.HealthyOutbounds,
++		unavailableOutbounds:         options.UnavailableOutbounds,
+ 		link:                         link,
+ 		interval:                     interval,
+ 		tolerance:                    options.Tolerance,
+@@ -253,8 +291,14 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
+ 		interruptExternalConnections: options.InterruptExistConnections,
+ 		interruptGroup:               interrupt.NewGroup(),
+ 		stickySessions:               make(map[string]stickyEntry),
++		stickyFlights:                make(map[string]*stickyFlight),
+ 		close:                        make(chan struct{}),
+ 	}
++	stickyStore, err := appsticky.Open(options.StickyStorePath, options.PersistStickyByApp && options.StickyByApp)
++	if err != nil {
++		return nil, E.Cause(err, "open app sticky store")
++	}
++	lb.stickyStore = stickyStore
+ 	lb.lastSelectedIdx.Store(-1)
+ 	if len(lb.tags) == 0 {
+ 		return nil, E.New("missing tags")
+@@ -262,6 +306,30 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
+ 	return lb, nil
+ }
+ 
++func (s *LoadBalance) restorePersistedAppSticky() {
++	if !s.stickyByApp || !s.persistStickyByApp || s.stickyStore == nil {
++		return
++	}
++	now := time.Now()
++	for key, entry := range s.stickyStore.Snapshot(now, 5*time.Minute) {
++		for idx, tag := range s.tags {
++			if tag == entry.Tag && idx < len(s.outbounds) && s.outbounds[idx] != nil {
++				s.stickyMu.Lock()
++				s.setStickySessionLocked(key, idx, now.UnixMilli())
++				s.stickyMu.Unlock()
++				break
++			}
++		}
++	}
++}
++
++func (s *LoadBalance) persistAppStickyBinding(key string, nodeIdx int) {
++	if !s.persistStickyByApp || !s.stickyByApp || s.stickyStore == nil || !strings.HasPrefix(key, "app:") || nodeIdx < 0 || nodeIdx >= len(s.tags) {
++		return
++	}
++	_ = s.stickyStore.Set(key, s.tags[nodeIdx], time.Now())
++}
++
+ func (s *LoadBalance) References() []string {
+ 	return s.tags
+ }
+@@ -392,6 +460,8 @@ func (s *LoadBalance) URLTest(ctx context.Context) (map[string]uint16, error) {
+ 			if i < len(s.stats) && s.stats[i] != nil {
+ 				s.stats[i].recordSuccess(int64(delay))
+ 			}
++		} else if i < len(s.stats) && s.stats[i] != nil {
++			s.stats[i].setHealthHint(healthHintUnavailable)
+ 		}
+ 	}
+ 	return result, nil
+@@ -515,8 +585,14 @@ func (s *LoadBalance) Start(stage adapter.StartStage, scope *adapter.Scope) erro
+ 			s.outbounds = append(s.outbounds, detour)
+ 			s.activeConns[i] = new(atomic.Int64)
+ 			s.stats[i] = new(nodeStats)
++			if slices.Contains(s.unavailableOutbounds, tag) {
++				s.stats[i].setHealthHint(healthHintUnavailable)
++			} else if slices.Contains(s.healthyOutbounds, tag) {
++				s.stats[i].setHealthHint(healthHintAvailable)
++			}
+ 		}
+ 		s.ring = newConsistentHashRing(s.tags)
++		s.restorePersistedAppSticky()
+ 	case adapter.StartStateStarted:
+ 		s.access.Lock()
+ 		s.started = true
+@@ -580,7 +656,124 @@ type stickyEntry struct {
+ }
+ 
+ func (s *LoadBalance) isStickyEnabled() bool {
+-	return s.strategy == "consistent_hash" || s.strategy == "consistentHash"
++	return s.stickyByApp || s.strategy == "consistent_hash" || s.strategy == "consistentHash"
++}
++
++func appStickyKey(ctx context.Context) string {
++	if ctx == nil {
++		return ""
++	}
++	inbound := adapter.ContextFrom(ctx)
++	if inbound == nil || inbound.ProcessInfo == nil || len(inbound.ProcessInfo.PackageNames) == 0 {
++		return ""
++	}
++	packageNames := make([]string, 0, len(inbound.ProcessInfo.PackageNames))
++	for _, packageName := range inbound.ProcessInfo.PackageNames {
++		packageName = strings.ToLower(strings.TrimSpace(packageName))
++		if packageName != "" {
++			packageNames = append(packageNames, packageName)
++		}
++	}
++	if len(packageNames) == 0 {
++		return ""
++	}
++	slices.Sort(packageNames)
++	packageNames = slices.Compact(packageNames)
++	return "app:" + strings.Join(packageNames, ",")
++}
++
++func (s *LoadBalance) stickySessionKey(ctx context.Context, dest M.Socksaddr) string {
++	if s.stickyByApp {
++		if key := appStickyKey(ctx); key != "" {
++			return key
++		}
++	}
++	if s.strategy == "consistent_hash" || s.strategy == "consistentHash" {
++		return destinationKey(ctx, dest)
++	}
++	return ""
++}
++
++// stickyFlight serialises same-app dials: the first dial for an app key becomes
++// the leader, later dials wait for its outcome and then reuse the bound member.
++// test3 simplified singleflight (mybox-85's full version is intertwined with its
++// sticky diagnostics: revision tracking, flow tracing, diagnostic logging).
++// Differences from mybox: no revision, no diagnostic state; the leader's
++// cancellation is handled by watchStickyDialCancellation, and a failed leader
++// releases the flight without binding (finishStickyDial with nodeIdx -1).
++type stickyFlight struct {
++	done    chan struct{}
++	waiters atomic.Int32
++}
++
++func (s *LoadBalance) beginStickyDial(ctx context.Context, key string) (*stickyFlight, error) {
++	if key == "" {
++		return nil, nil
++	}
++	if ctx == nil {
++		ctx = context.Background()
++	}
++	for {
++		s.stickyMu.Lock()
++		// A live binding needs no serialisation: dial the bound member directly.
++		if _, ok := s.getStickySessionLocked(key, time.Now().UnixMilli()); ok {
++			s.stickyMu.Unlock()
++			return nil, nil
++		}
++		if flight := s.stickyFlights[key]; flight != nil {
++			done := flight.done
++			flight.waiters.Add(1)
++			s.stickyMu.Unlock()
++			select {
++			case <-done:
++				flight.waiters.Add(-1)
++				continue
++			case <-ctx.Done():
++				flight.waiters.Add(-1)
++				return nil, ctx.Err()
++			}
++		}
++		flight := &stickyFlight{done: make(chan struct{})}
++		if s.stickyFlights == nil {
++			s.stickyFlights = make(map[string]*stickyFlight)
++		}
++		s.stickyFlights[key] = flight
++		s.stickyMu.Unlock()
++		go s.watchStickyDialCancellation(ctx, key, flight)
++		return flight, nil
++	}
++}
++
++func (s *LoadBalance) watchStickyDialCancellation(ctx context.Context, key string, flight *stickyFlight) {
++	select {
++	case <-flight.done:
++		return
++	case <-ctx.Done():
++		s.stickyMu.Lock()
++		if s.stickyFlights[key] == flight {
++			delete(s.stickyFlights, key)
++			close(flight.done)
++		}
++		s.stickyMu.Unlock()
++	}
++}
++
++func (s *LoadBalance) finishStickyDial(key string, flight *stickyFlight, nodeIdx int) bool {
++	if key == "" || flight == nil {
++		return false
++	}
++	s.stickyMu.Lock()
++	if s.stickyFlights[key] != flight {
++		s.stickyMu.Unlock()
++		return false
++	}
++	if nodeIdx >= 0 {
++		s.setStickySessionLocked(key, nodeIdx, time.Now().UnixMilli())
++	}
++	delete(s.stickyFlights, key)
++	close(flight.done)
++	s.stickyMu.Unlock()
++	return true
+ }
+ 
+ func destinationKey(ctx context.Context, dest M.Socksaddr) string {
+@@ -628,6 +821,12 @@ func hashDestination(ctx context.Context, dest M.Socksaddr) uint32 {
+ func (s *LoadBalance) getStickySession(key string, now int64) (int, bool) {
+ 	s.stickyMu.Lock()
+ 	defer s.stickyMu.Unlock()
++	return s.getStickySessionLocked(key, now)
++}
++
++// getStickySessionLocked assumes stickyMu is held. A hit refreshes the
++// 5-minute sliding expiry, like the original getStickySession.
++func (s *LoadBalance) getStickySessionLocked(key string, now int64) (int, bool) {
+ 	if s.stickySessions == nil {
+ 		return 0, false
+ 	}
+@@ -654,6 +853,12 @@ func (s *LoadBalance) setStickySession(key string, nodeIdx int) {
+ 	now := time.Now().UnixMilli()
+ 	s.stickyMu.Lock()
+ 	defer s.stickyMu.Unlock()
++	s.setStickySessionLocked(key, nodeIdx, now)
++}
++
++// setStickySessionLocked assumes stickyMu is held (used by finishStickyDial
++// and restorePersistedAppSticky, which already hold it).
++func (s *LoadBalance) setStickySessionLocked(key string, nodeIdx int, now int64) {
+ 	if s.stickySessions == nil {
+ 		s.stickySessions = make(map[string]stickyEntry)
+ 	}
+@@ -688,11 +893,60 @@ func (s *LoadBalance) isNodeDegraded(idx int, now int64) bool {
+ 	if idx < 0 || idx >= len(s.stats) || s.stats[idx] == nil {
+ 		return false
+ 	}
+-	fails := s.stats[idx].consecutiveFails.Load()
+-	lastFail := s.stats[idx].lastFailTime.Load()
++	stats := s.stats[idx]
++	if stats.healthHint.Load() == healthHintUnavailable && stats.healthHintUntil.Load() > now {
++		return true
++	}
++	fails := stats.consecutiveFails.Load()
++	lastFail := stats.lastFailTime.Load()
+ 	return fails >= 2 && now-lastFail < 10_000
+ }
+ 
++func (s *LoadBalance) healthPriority(idx int, now int64) int {
++	if idx >= 0 && idx < len(s.stats) && s.stats[idx] != nil {
++		stats := s.stats[idx]
++		if stats.healthHintUntil.Load() > now {
++			switch stats.healthHint.Load() {
++			case healthHintAvailable:
++				return 0
++			case healthHintUnavailable:
++				return 2
++			}
++		}
++	}
++	if s.isNodeDegraded(idx, now) {
++		return 2
++	}
++	return 1
++}
++
++func (s *LoadBalance) prioritizeByHealth(indices []int, now int64) []int {
++	available := make([]int, 0, len(indices))
++	unknown := make([]int, 0, len(indices))
++	unavailable := make([]int, 0, len(indices))
++	for _, idx := range indices {
++		switch s.healthPriority(idx, now) {
++		case 0:
++			available = append(available, idx)
++		case 2:
++			unavailable = append(unavailable, idx)
++		default:
++			unknown = append(unknown, idx)
++		}
++	}
++	if len(available)+len(unknown) == 0 && len(unavailable) > 0 {
++		if s.warnedAllUnavailable.CompareAndSwap(false, true) && s.logger != nil {
++			s.logger.Warn("all load-balance members are temporarily marked unavailable; trying them in strategy order")
++		}
++		return indices
++	}
++	result := make([]int, 0, len(indices))
++	result = append(result, available...)
++	result = append(result, unknown...)
++	result = append(result, unavailable...)
++	return result
++}
++
+ func (s *LoadBalance) candidateIndices(ctx context.Context, dest M.Socksaddr) []int {
+ 	n := len(s.outbounds)
+ 	if n == 0 {
+@@ -922,6 +1176,9 @@ func (s *LoadBalance) candidateIndices(ctx context.Context, dest M.Socksaddr) []
+ 		}
+ 		hn := len(healthy)
+ 		start := rand.Intn(hn)
++		if s.randomIntn != nil {
++			start = s.randomIntn(hn)
++		}
+ 		rotated := make([]int, hn)
+ 		for i := 0; i < hn; i++ {
+ 			rotated[i] = healthy[(start+i)%hn]
+@@ -953,19 +1210,29 @@ func (s *LoadBalance) candidateIndices(ctx context.Context, dest M.Socksaddr) []
+ 		result = append(rotated, degraded...)
+ 	}
+ 
++	result = s.prioritizeByHealth(result, now)
++
+ 	if s.isStickyEnabled() {
+-		destKey := destinationKey(ctx, dest)
+-		if destKey != "" && len(result) > 1 {
+-			if stickyIdx, ok := s.getStickySession(destKey, now); ok {
++		stickyKey := s.stickySessionKey(ctx, dest)
++		if stickyKey != "" && len(result) > 1 {
++			if stickyIdx, ok := s.getStickySession(stickyKey, now); ok {
++				stickyPos := -1
+ 				for i, idx := range result {
+-					if idx == stickyIdx && !s.isNodeDegraded(idx, now) {
+-						if i > 0 {
+-							copy(result[1:i+1], result[0:i])
+-							result[0] = stickyIdx
+-						}
++					if idx == stickyIdx {
++						stickyPos = i
+ 						break
+ 					}
+ 				}
++				degraded := false
++				if stickyPos >= 0 {
++					degraded = s.isNodeDegraded(stickyIdx, now)
++				}
++				// Pin the bound member first, unless it is degraded or a
++				// healthier member is available (health priority wins).
++				if stickyPos > 0 && !degraded && s.healthPriority(stickyIdx, now) <= s.healthPriority(result[0], now) {
++					copy(result[1:stickyPos+1], result[0:stickyPos])
++					result[0] = stickyIdx
++				}
+ 			}
+ 		}
+ 	}
+@@ -1012,6 +1279,25 @@ func (c *trackedConn) SyscallConn() (syscall.RawConn, error) {
+ 
+ func (s *LoadBalance) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+ 	s.Touch()
++	// test3: app-sticky singleflight — serialise same-app dials before
++	// candidate selection so concurrent dials share one bound member.
++	// (mybox-85 begins the flight here too; the deferred release with -1
++	// is a no-op after a successful finishStickyDial with the bound index.)
++	var stickyKey string
++	var stickyFlight *stickyFlight
++	if s.stickyByApp {
++		stickyKey = appStickyKey(ctx)
++		if stickyKey != "" {
++			var err error
++			stickyFlight, err = s.beginStickyDial(ctx, stickyKey)
++			if err != nil {
++				return nil, err
++			}
++			if stickyFlight != nil {
++				defer s.finishStickyDial(stickyKey, stickyFlight, -1)
++			}
++		}
++	}
+ 	pinnedIdx := s.pinnedIndex()
+ 	var indices []int
+ 	if pinnedIdx >= 0 {
+@@ -1060,14 +1346,24 @@ func (s *LoadBalance) DialContext(ctx context.Context, network string, destinati
+ 			conn, err = candidate.DialContext(ctx, network, destination)
+ 		}
+ 		if err == nil {
++			// A cancelled sticky leader whose outbound ignored cancellation
++			// must not return a live connection or overwrite the newer binding.
++			if stickyKey != "" && ctx.Err() != nil {
++				conn.Close()
++				return nil, ctx.Err()
++			}
+ 			s.lastSelectedIdx.Store(int32(idx))
++			adapter.RecordActiveOutbound(ctx, candidate.Tag())
+ 			if idx < len(s.stats) && s.stats[idx] != nil {
+ 				s.stats[idx].recordDialSuccess()
+ 			}
+-			if s.isStickyEnabled() {
+-				destKey := destinationKey(ctx, destination)
+-				if destKey != "" {
+-					s.setStickySession(destKey, idx)
++			if stickyFlight != nil {
++				s.finishStickyDial(stickyKey, stickyFlight, idx)
++				s.persistAppStickyBinding(stickyKey, idx)
++			} else if s.isStickyEnabled() {
++				if sessionKey := s.stickySessionKey(ctx, destination); sessionKey != "" {
++					s.setStickySession(sessionKey, idx)
++					s.persistAppStickyBinding(sessionKey, idx)
+ 				}
+ 			}
+ 			if (s.strategy == "leastLoad" || s.strategy == "least_load") && idx < len(s.activeConns) && s.activeConns[idx] != nil {
+@@ -1132,6 +1428,22 @@ func (c *trackedPacketConn) SyscallConn() (syscall.RawConn, error) {
+ 
+ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+ 	s.Touch()
++	// test3: same app-sticky singleflight as DialContext (see above).
++	var stickyKey string
++	var stickyFlight *stickyFlight
++	if s.stickyByApp {
++		stickyKey = appStickyKey(ctx)
++		if stickyKey != "" {
++			var err error
++			stickyFlight, err = s.beginStickyDial(ctx, stickyKey)
++			if err != nil {
++				return nil, err
++			}
++			if stickyFlight != nil {
++				defer s.finishStickyDial(stickyKey, stickyFlight, -1)
++			}
++		}
++	}
+ 	pinnedIdx := s.pinnedIndex()
+ 	var indices []int
+ 	if pinnedIdx >= 0 {
+@@ -1180,14 +1492,24 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
+ 			conn, err = candidate.ListenPacket(ctx, destination)
+ 		}
+ 		if err == nil {
++			// See DialContext: a cancelled sticky leader must not return a
++			// live connection or overwrite the newer binding.
++			if stickyKey != "" && ctx.Err() != nil {
++				conn.Close()
++				return nil, ctx.Err()
++			}
+ 			s.lastSelectedIdx.Store(int32(idx))
++			adapter.RecordActiveOutbound(ctx, candidate.Tag())
+ 			if idx < len(s.stats) && s.stats[idx] != nil {
+ 				s.stats[idx].recordDialSuccess()
+ 			}
+-			if s.isStickyEnabled() {
+-				destKey := destinationKey(ctx, destination)
+-				if destKey != "" {
+-					s.setStickySession(destKey, idx)
++			if stickyFlight != nil {
++				s.finishStickyDial(stickyKey, stickyFlight, idx)
++				s.persistAppStickyBinding(stickyKey, idx)
++			} else if s.isStickyEnabled() {
++				if sessionKey := s.stickySessionKey(ctx, destination); sessionKey != "" {
++					s.setStickySession(sessionKey, idx)
++					s.persistAppStickyBinding(sessionKey, idx)
+ 				}
+ 			}
+ 			if (s.strategy == "leastLoad" || s.strategy == "least_load") && idx < len(s.activeConns) && s.activeConns[idx] != nil {
+diff --git a/libcore/protocol/loadbalance/sticky_by_app_test.go b/libcore/protocol/loadbalance/sticky_by_app_test.go
+new file mode 100644
+--- /dev/null
++++ b/libcore/protocol/loadbalance/sticky_by_app_test.go
+@@ -0,0 +1,271 @@
++package loadbalance
++
++import (
++	"context"
++	"net"
++	"path/filepath"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/interrupt"
++	M "github.com/sagernet/sing/common/metadata"
++
++	"libcore/protocol/appsticky"
++)
++
++func contextForApp(packageNames ...string) context.Context {
++	metadata := &adapter.InboundContext{
++		ProcessInfo: &adapter.ConnectionOwner{PackageNames: packageNames},
++	}
++	return adapter.WithContext(context.Background(), metadata)
++}
++
++func TestStickyByAppPromotesSuccessfulMemberAcrossDomainsForStrategies(t *testing.T) {
++	strategies := []string{"leastPing", "leastLoad", "random", "roundRobin", "consistentHash"}
++	tags := []string{"node-0", "node-1", "node-2"}
++
++	for _, strategy := range strategies {
++		t.Run(strategy, func(t *testing.T) {
++			lb := &LoadBalance{
++				tags:        tags,
++				strategy:    strategy,
++				stickyByApp: true,
++				outbounds:   make([]adapter.Outbound, len(tags)),
++				stats:       []*nodeStats{new(nodeStats), new(nodeStats), new(nodeStats)},
++			}
++			ctx := contextForApp("com.example.youtube")
++			stickyIdx := 2
++			lb.setStickySession(appStickyKey(ctx), stickyIdx)
++
++			for _, destination := range []M.Socksaddr{
++				{Fqdn: "r1---sn.googlevideo.com"},
++				{Fqdn: "youtubei.googleapis.com"},
++			} {
++				candidates := lb.candidateIndices(ctx, destination)
++				if len(candidates) != len(tags) || candidates[0] != stickyIdx {
++					t.Fatalf("expected app's successful node %d first across domains, got %v", stickyIdx, candidates)
++				}
++			}
++
++			otherAppKey := appStickyKey(contextForApp("com.example.browser"))
++			if otherAppKey == appStickyKey(ctx) {
++				t.Fatal("different app package names must produce different sticky keys")
++			}
++			if _, ok := lb.getStickySession(otherAppKey, 0); ok {
++				t.Fatal("another app must not inherit this app's pinned member")
++			}
++		})
++	}
++}
++
++func TestStickyByAppDisabledDoesNotOverrideStrategy(t *testing.T) {
++	tags := []string{"node-0", "node-1", "node-2"}
++	lb := &LoadBalance{
++		tags:      tags,
++		strategy:  "roundRobin",
++		outbounds: make([]adapter.Outbound, len(tags)),
++		stats:     []*nodeStats{new(nodeStats), new(nodeStats), new(nodeStats)},
++	}
++	ctx := contextForApp("com.example.youtube")
++	lb.setStickySession(appStickyKey(ctx), 2)
++
++	candidates := lb.candidateIndices(ctx, M.Socksaddr{Fqdn: "video.youtube.com"})
++	if candidates[0] != 1 {
++		t.Fatalf("disabled app stickiness must preserve round-robin selection, got %v", candidates)
++	}
++}
++
++func TestStickyBindingYieldsToFailedHealthHintAndReturnsAfterRecovery(t *testing.T) {
++	strategies := []string{"leastPing", "leastLoad", "random", "roundRobin", "consistentHash"}
++	for _, strategy := range strategies {
++		t.Run(strategy, func(t *testing.T) {
++			tags := []string{"unknown", "available", "sticky"}
++			lb := &LoadBalance{
++				tags:           tags,
++				strategy:       strategy,
++				stickyByApp:    true,
++				outbounds:      make([]adapter.Outbound, len(tags)),
++				stats:          []*nodeStats{new(nodeStats), new(nodeStats), new(nodeStats)},
++				stickySessions: make(map[string]stickyEntry),
++			}
++			lb.ring = newConsistentHashRing(tags)
++			ctx := contextForApp("com.example.youtube")
++			stickyIdx := 2
++			lb.setStickySession(appStickyKey(ctx), stickyIdx)
++			lb.stats[1].setHealthHint(healthHintAvailable)
++			lb.stats[stickyIdx].setHealthHint(healthHintUnavailable)
++
++			candidates := lb.candidateIndices(ctx, M.Socksaddr{Fqdn: "youtube.example"})
++			if candidates[0] != 1 || candidates[len(candidates)-1] != stickyIdx {
++				t.Fatalf("failed sticky member must yield to known-good member while staying as fallback, got %v", candidates)
++			}
++
++			lb.stats[stickyIdx].recordSuccess(25)
++			recovered := lb.candidateIndices(ctx, M.Socksaddr{Fqdn: "youtube.example"})
++			if recovered[0] != stickyIdx {
++				t.Fatalf("recovered sticky member should be reusable, got %v", recovered)
++			}
++		})
++	}
++}
++
++func TestStickyByAppDialFailureRetriesThenPinsSuccessfulMember(t *testing.T) {
++	tags := []string{"node-0", "node-1", "node-2"}
++	lb := &LoadBalance{
++		tags:           tags,
++		strategy:       "roundRobin",
++		stickyByApp:    true,
++		outbounds:      make([]adapter.Outbound, len(tags)),
++		stats:          []*nodeStats{new(nodeStats), new(nodeStats), new(nodeStats)},
++		interruptGroup: interrupt.NewGroup(),
++		stickySessions: make(map[string]stickyEntry),
++	}
++	metadata := &adapter.InboundContext{
++		ProcessInfo: &adapter.ConnectionOwner{PackageNames: []string{"com.example.youtube"}},
++	}
++	metadata.EnableActiveOutboundTracking()
++	ctx := adapter.WithContext(context.Background(), metadata)
++	ctx = adapter.ContextWithActiveOutboundTracker(ctx, *metadata)
++	firstDestination := M.Socksaddr{Fqdn: "r1---sn.googlevideo.com"}
++	initialCandidates := lb.candidateIndices(ctx, firstDestination)
++	primaryIdx, fallbackIdx := initialCandidates[0], initialCandidates[1]
++	lb.counter = 0 // candidateIndices above consumed one round-robin turn
++
++	primary := &dialRetryTestOutbound{tag: tags[primaryIdx], err: syscall.ECONNREFUSED}
++	clientConn, serverConn := net.Pipe()
++	defer serverConn.Close()
++	fallback := &dialRetryTestOutbound{tag: tags[fallbackIdx], conn: clientConn}
++	lb.outbounds[primaryIdx] = primary
++	lb.outbounds[fallbackIdx] = fallback
++
++	conn, err := lb.DialContext(ctx, "tcp", firstDestination)
++	if err != nil {
++		t.Fatalf("expected fallback member to connect after the primary dial failed, got %v", err)
++	}
++	defer conn.Close()
++	if primary.attempt != 1 || fallback.attempt != 1 {
++		t.Fatalf("expected primary and fallback to be attempted once, got primary=%d fallback=%d", primary.attempt, fallback.attempt)
++	}
++	if got := metadata.ActiveOutbound(); got != fallback.Tag() {
++		t.Fatalf("expected active member %q after fallback, got %q", fallback.Tag(), got)
++	}
++
++	secondCandidates := lb.candidateIndices(ctx, M.Socksaddr{Fqdn: "youtubei.googleapis.com"})
++	if secondCandidates[0] != fallbackIdx {
++		t.Fatalf("expected the successful fallback %d to remain pinned across domains, got %v", fallbackIdx, secondCandidates)
++	}
++}
++
++func TestStickyByAppListenPacketFailureRetriesThenPinsSuccessfulMember(t *testing.T) {
++	tags := []string{"node-0", "node-1", "node-2"}
++	lb := &LoadBalance{
++		tags:           tags,
++		strategy:       "roundRobin",
++		stickyByApp:    true,
++		outbounds:      make([]adapter.Outbound, len(tags)),
++		stats:          []*nodeStats{new(nodeStats), new(nodeStats), new(nodeStats)},
++		interruptGroup: interrupt.NewGroup(),
++		stickySessions: make(map[string]stickyEntry),
++	}
++	metadata := &adapter.InboundContext{
++		ProcessInfo: &adapter.ConnectionOwner{PackageNames: []string{"com.example.youtube"}},
++	}
++	metadata.EnableActiveOutboundTracking()
++	ctx := adapter.WithContext(context.Background(), metadata)
++	ctx = adapter.ContextWithActiveOutboundTracker(ctx, *metadata)
++	firstDestination := M.Socksaddr{Fqdn: "r1---sn.googlevideo.com"}
++	initialCandidates := lb.candidateIndices(ctx, firstDestination)
++	primaryIdx, fallbackIdx := initialCandidates[0], initialCandidates[1]
++	lb.counter = 0 // candidateIndices above consumed one round-robin turn
++
++	primary := &dialRetryTestOutbound{tag: tags[primaryIdx], err: syscall.ECONNREFUSED}
++	packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("could not create local UDP PacketConn for test: %v", err)
++	}
++	defer packetConn.Close()
++	fallback := &dialRetryTestOutbound{tag: tags[fallbackIdx], packetConn: packetConn}
++	lb.outbounds[primaryIdx] = primary
++	lb.outbounds[fallbackIdx] = fallback
++
++	conn, err := lb.ListenPacket(ctx, firstDestination)
++	if err != nil {
++		t.Fatalf("expected fallback member to open a PacketConn after primary failure, got %v", err)
++	}
++	defer conn.Close()
++	if primary.attempt != 1 || fallback.attempt != 1 {
++		t.Fatalf("expected UDP primary and fallback to be attempted once, got primary=%d fallback=%d", primary.attempt, fallback.attempt)
++	}
++	if got := metadata.ActiveOutbound(); got != fallback.Tag() {
++		t.Fatalf("expected active UDP member %q after fallback, got %q", fallback.Tag(), got)
++	}
++
++	secondCandidates := lb.candidateIndices(ctx, M.Socksaddr{Fqdn: "youtubei.googleapis.com"})
++	if secondCandidates[0] != fallbackIdx {
++		t.Fatalf("expected the successful UDP fallback %d to remain pinned across domains, got %v", fallbackIdx, secondCandidates)
++	}
++}
++
++func TestStickyPersistenceCommitsSuccessfulFallbackAndRestoresByTag(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "lb", "sticky.json")
++	store, err := appsticky.Open(path, true)
++	if err != nil {
++		t.Fatal(err)
++	}
++	tags := []string{"node-0", "node-1", "node-2"}
++	lb := &LoadBalance{
++		tags: tags, strategy: "roundRobin", stickyByApp: true, persistStickyByApp: true,
++		stickyStore: store, outbounds: make([]adapter.Outbound, len(tags)),
++		stats:          []*nodeStats{new(nodeStats), new(nodeStats), new(nodeStats)},
++		interruptGroup: interrupt.NewGroup(), stickySessions: make(map[string]stickyEntry),
++	}
++	ctx := contextForApp("com.example.persist")
++	destination := M.Socksaddr{Fqdn: "sticky.example"}
++	candidates := lb.candidateIndices(ctx, destination)
++	primaryIdx, fallbackIdx := candidates[0], candidates[1]
++	lb.counter = 0
++	primary := &dialRetryTestOutbound{tag: tags[primaryIdx], err: syscall.ECONNREFUSED}
++	clientConn, serverConn := net.Pipe()
++	defer serverConn.Close()
++	fallback := &dialRetryTestOutbound{tag: tags[fallbackIdx], conn: clientConn}
++	lb.outbounds[primaryIdx], lb.outbounds[fallbackIdx] = primary, fallback
++	conn, err := lb.DialContext(ctx, "tcp", destination)
++	if err != nil {
++		t.Fatalf("fallback dial: %v", err)
++	}
++	_ = conn.Close()
++	key := appStickyKey(ctx)
++	saved := store.Snapshot(time.Now(), 5*time.Minute)[key]
++	if saved.Tag != fallback.Tag() {
++		t.Fatalf("expected successful fallback tag persisted, saved=%#v fallback=%q", saved, fallback.Tag())
++	}
++
++	reopened, err := appsticky.Open(path, true)
++	if err != nil {
++		t.Fatal(err)
++	}
++	reordered := []string{tags[2], tags[0], tags[1]}
++	restarted := &LoadBalance{
++		tags: reordered, strategy: "roundRobin", stickyByApp: true, persistStickyByApp: true,
++		stickyStore: reopened, outbounds: make([]adapter.Outbound, len(reordered)),
++		stats:          []*nodeStats{new(nodeStats), new(nodeStats), new(nodeStats)},
++		stickySessions: make(map[string]stickyEntry),
++	}
++	for idx, tag := range reordered {
++		restarted.outbounds[idx] = &dialRetryTestOutbound{tag: tag}
++	}
++	restarted.restorePersistedAppSticky()
++	gotIdx, ok := restarted.getStickySession(key, time.Now().UnixMilli())
++	wantIdx := -1
++	for idx, tag := range reordered {
++		if tag == fallback.Tag() {
++			wantIdx = idx
++			break
++		}
++	}
++	if !ok || gotIdx != wantIdx {
++		t.Fatalf("restore must resolve persisted tag, got idx=%d ok=%v want idx=%d", gotIdx, ok, wantIdx)
++	}
++}
+diff --git a/libcore/protocol/loadbalance/sticky_singleflight_test.go b/libcore/protocol/loadbalance/sticky_singleflight_test.go
+new file mode 100644
+--- /dev/null
++++ b/libcore/protocol/loadbalance/sticky_singleflight_test.go
+@@ -0,0 +1,500 @@
++package loadbalance
++
++// test3: adapted from mybox-85's sticky_singleflight_test.go for the simplified
++// singleflight API: beginStickyDial returns (*stickyFlight, error) — no sticky
++// revision, no diagnostic state (see LoadBalance.beginStickyDial).
++
++import (
++	"context"
++	"errors"
++	"net"
++	"runtime"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/interrupt"
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++type stickyConcurrentOutbound struct {
++	tag            string
++	calls          atomic.Int32
++	entered        chan struct{}
++	release        chan struct{}
++	firstErr       error
++	alwaysErr      error
++	ignoreCanceled bool
++}
++
++func (o *stickyConcurrentOutbound) Type() string           { return "test" }
++func (o *stickyConcurrentOutbound) Tag() string            { return o.tag }
++func (o *stickyConcurrentOutbound) Network() []string      { return []string{"tcp", "udp"} }
++func (o *stickyConcurrentOutbound) Dependencies() []string { return nil }
++
++func (o *stickyConcurrentOutbound) beforeDial(ctx context.Context, attempt int32) error {
++	if attempt == 1 && o.entered != nil {
++		close(o.entered)
++		if o.release != nil {
++			if o.ignoreCanceled {
++				<-o.release
++			} else {
++				select {
++				case <-o.release:
++				case <-ctx.Done():
++					return ctx.Err()
++				}
++			}
++		}
++		if o.firstErr != nil {
++			return o.firstErr
++		}
++	}
++	if o.alwaysErr != nil {
++		return o.alwaysErr
++	}
++	return nil
++}
++
++func (o *stickyConcurrentOutbound) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
++	attempt := o.calls.Add(1)
++	if err := o.beforeDial(ctx, attempt); err != nil {
++		return nil, err
++	}
++	conn, peer := net.Pipe()
++	_ = peer.Close()
++	return conn, nil
++}
++
++func (o *stickyConcurrentOutbound) ListenPacket(ctx context.Context, _ M.Socksaddr) (net.PacketConn, error) {
++	attempt := o.calls.Add(1)
++	if err := o.beforeDial(ctx, attempt); err != nil {
++		return nil, err
++	}
++	return net.ListenPacket("udp", "127.0.0.1:0")
++}
++
++func newStickyConcurrentLoadBalance(node0, node1 *stickyConcurrentOutbound) *LoadBalance {
++	tags := []string{node0.tag, node1.tag}
++	return &LoadBalance{
++		tags:           tags,
++		strategy:       "roundRobin",
++		stickyByApp:    true,
++		outbounds:      []adapter.Outbound{node0, node1},
++		stats:          []*nodeStats{new(nodeStats), new(nodeStats)},
++		interruptGroup: interrupt.NewGroup(),
++		stickySessions: make(map[string]stickyEntry),
++		stickyFlights:  make(map[string]*stickyFlight),
++	}
++}
++
++func waitForStickyFlightWaiter(t *testing.T, lb *LoadBalance, key string) *stickyFlight {
++	t.Helper()
++	deadline := time.Now().Add(2 * time.Second)
++	for time.Now().Before(deadline) {
++		lb.stickyMu.Lock()
++		flight := lb.stickyFlights[key]
++		lb.stickyMu.Unlock()
++		if flight == nil {
++			t.Fatal("expected the first sticky dial flight to remain active")
++		}
++		if flight.waiters.Load() > 0 {
++			return flight
++		}
++		runtime.Gosched()
++	}
++	t.Fatal("timed out waiting for the concurrent dial to join the sticky flight")
++	return nil
++}
++
++type stickyConcurrentResult struct {
++	conn       net.Conn
++	packetConn net.PacketConn
++	err        error
++}
++
++func exerciseStickyConcurrentFirstDial(t *testing.T, udp bool, firstErr error) {
++	t.Helper()
++	node0 := &stickyConcurrentOutbound{tag: "node-0"}
++	node1 := &stickyConcurrentOutbound{
++		tag:      "node-1",
++		entered:  make(chan struct{}),
++		release:  make(chan struct{}),
++		firstErr: firstErr,
++	}
++	lb := newStickyConcurrentLoadBalance(node0, node1)
++	ctx := contextForApp("com.example.cue")
++	results := make(chan stickyConcurrentResult, 2)
++	call := func(destination M.Socksaddr) {
++		if udp {
++			conn, err := lb.ListenPacket(ctx, destination)
++			results <- stickyConcurrentResult{packetConn: conn, err: err}
++			return
++		}
++		conn, err := lb.DialContext(ctx, "tcp", destination)
++		results <- stickyConcurrentResult{conn: conn, err: err}
++	}
++
++	go call(M.Socksaddr{Fqdn: "api.example.com"})
++	select {
++	case <-node1.entered:
++	case <-time.After(2 * time.Second):
++		t.Fatal("first candidate did not enter its controlled dial")
++	}
++	key := appStickyKey(ctx)
++	go call(M.Socksaddr{Fqdn: "updates.example.net"})
++	waitForStickyFlightWaiter(t, lb, key)
++
++	// The waiter is known to be inside beginStickyDial before the leader is released.
++	close(node1.release)
++	for i := 0; i < 2; i++ {
++		select {
++		case result := <-results:
++			if result.err != nil {
++				t.Fatalf("expected a successful %s connection, got %v", map[bool]string{true: "UDP", false: "TCP"}[udp], result.err)
++			}
++			if result.conn != nil {
++				_ = result.conn.Close()
++			}
++			if result.packetConn != nil {
++				_ = result.packetConn.Close()
++			}
++		case <-time.After(2 * time.Second):
++			t.Fatal("timed out waiting for concurrent sticky dials")
++		}
++	}
++
++	wantIdx := 1
++	wantNode0Calls := int32(0)
++	wantNode1Calls := int32(2)
++	if firstErr != nil {
++		wantIdx = 0
++		wantNode0Calls = 2
++		wantNode1Calls = 1
++	}
++	if got := node0.calls.Load(); got != wantNode0Calls {
++		t.Fatalf("unexpected node-0 attempts: got %d, want %d", got, wantNode0Calls)
++	}
++	if got := node1.calls.Load(); got != wantNode1Calls {
++		t.Fatalf("unexpected node-1 attempts: got %d, want %d", got, wantNode1Calls)
++	}
++	if got, ok := lb.getStickySession(key, time.Now().UnixMilli()); !ok || got != wantIdx {
++		t.Fatalf("expected successful member %d to be pinned, got member=%d present=%v", wantIdx, got, ok)
++	}
++}
++
++func TestStickyByAppConcurrentInitialDialsShareSuccessfulTCPAndUDPMember(t *testing.T) {
++	for _, udp := range []bool{false, true} {
++		transport := "tcp"
++		if udp {
++			transport = "udp"
++		}
++		t.Run(transport+"_first_member_succeeds", func(t *testing.T) {
++			exerciseStickyConcurrentFirstDial(t, udp, nil)
++		})
++		t.Run(transport+"_first_member_fails_then_fallback_succeeds", func(t *testing.T) {
++			exerciseStickyConcurrentFirstDial(t, udp, syscall.ECONNREFUSED)
++		})
++	}
++}
++
++func TestStickyByAppCancelledOldInitialDialCannotOverwriteNewBinding(t *testing.T) {
++	node0 := &stickyConcurrentOutbound{tag: "node-0"}
++	node1 := &stickyConcurrentOutbound{
++		tag:            "node-1",
++		entered:        make(chan struct{}),
++		release:        make(chan struct{}),
++		ignoreCanceled: true,
++	}
++	lb := newStickyConcurrentLoadBalance(node0, node1)
++	leaderCtx, cancelLeader := context.WithCancel(contextForApp("com.example.cue"))
++	defer cancelLeader()
++	key := appStickyKey(leaderCtx)
++	leaderResult := make(chan stickyConcurrentResult, 1)
++	go func() {
++		conn, err := lb.DialContext(leaderCtx, "tcp", M.Socksaddr{Fqdn: "api.example.com"})
++		leaderResult <- stickyConcurrentResult{conn: conn, err: err}
++	}()
++	select {
++	case <-node1.entered:
++	case <-time.After(2 * time.Second):
++		t.Fatal("leader did not enter its controlled dial")
++	}
++
++	followerResult := make(chan stickyConcurrentResult, 1)
++	followerCtx := contextForApp("com.example.cue")
++	go func() {
++		conn, err := lb.DialContext(followerCtx, "tcp", M.Socksaddr{Fqdn: "updates.example.net"})
++		followerResult <- stickyConcurrentResult{conn: conn, err: err}
++	}()
++	waitForStickyFlightWaiter(t, lb, key)
++	cancelLeader()
++
++	select {
++	case result := <-followerResult:
++		if result.err != nil {
++			t.Fatalf("expected waiter to take over after leader cancellation, got %v", result.err)
++		}
++		if result.conn != nil {
++			_ = result.conn.Close()
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("waiter did not take over the canceled initial dial")
++	}
++	if got, ok := lb.getStickySession(key, time.Now().UnixMilli()); !ok || got != 0 {
++		t.Fatalf("expected new successful member 0 to be pinned, got member=%d present=%v", got, ok)
++	}
++
++	// This outbound deliberately ignores cancellation and succeeds late. It must not
++	// return a usable connection or replace the newer successful binding.
++	close(node1.release)
++	select {
++	case result := <-leaderResult:
++		if !errors.Is(result.err, context.Canceled) {
++			t.Fatalf("expected canceled old leader to return context.Canceled, got conn=%v err=%v", result.conn, result.err)
++		}
++		if result.conn != nil {
++			_ = result.conn.Close()
++			t.Fatal("canceled old leader returned a live connection")
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("old leader did not exit after its outbound completed")
++	}
++	if got, ok := lb.getStickySession(key, time.Now().UnixMilli()); !ok || got != 0 {
++		t.Fatalf("late old success replaced the newer binding: member=%d present=%v", got, ok)
++	}
++}
++
++func TestStickyByAppFlightsAreScopedAndExistingBindingIsNotSerialized(t *testing.T) {
++	node0 := &stickyConcurrentOutbound{tag: "node-0"}
++	node1 := &stickyConcurrentOutbound{tag: "node-1"}
++	lb := newStickyConcurrentLoadBalance(node0, node1)
++	ctxA := contextForApp("com.example.app-a")
++	ctxB := contextForApp("com.example.app-b")
++
++	flightA, err := lb.beginStickyDial(ctxA, appStickyKey(ctxA))
++	if err != nil || flightA == nil {
++		t.Fatalf("expected app A to own its initial flight, flight=%v err=%v", flightA, err)
++	}
++	defer lb.finishStickyDial(appStickyKey(ctxA), flightA, -1)
++	flightB, err := lb.beginStickyDial(ctxB, appStickyKey(ctxB))
++	if err != nil || flightB == nil {
++		t.Fatalf("different app should start independently, flight=%v err=%v", flightB, err)
++	}
++	defer lb.finishStickyDial(appStickyKey(ctxB), flightB, -1)
++
++	otherGroup := newStickyConcurrentLoadBalance(node0, node1)
++	flightOtherGroup, err := otherGroup.beginStickyDial(ctxA, appStickyKey(ctxA))
++	if err != nil || flightOtherGroup == nil {
++		t.Fatalf("different LoadBalance instance should start independently, flight=%v err=%v", flightOtherGroup, err)
++	}
++	defer otherGroup.finishStickyDial(appStickyKey(ctxA), flightOtherGroup, -1)
++
++	lb.finishStickyDial(appStickyKey(ctxA), flightA, 1)
++	lb.setStickySession(appStickyKey(ctxB), 0)
++	for i := 0; i < 2; i++ {
++		flight, err := lb.beginStickyDial(ctxA, appStickyKey(ctxA))
++		if err != nil || flight != nil {
++			t.Fatalf("existing binding should not create a serializing flight, flight=%v err=%v", flight, err)
++		}
++	}
++}
++
++func exerciseStickyAllFailedThenTakeover(t *testing.T, udp bool) {
++	t.Helper()
++	node0 := &stickyConcurrentOutbound{tag: "node-0", alwaysErr: syscall.ECONNREFUSED}
++	node1 := &stickyConcurrentOutbound{
++		tag:      "node-1",
++		entered:  make(chan struct{}),
++		release:  make(chan struct{}),
++		firstErr: syscall.ECONNREFUSED,
++	}
++	lb := newStickyConcurrentLoadBalance(node0, node1)
++	ctx := contextForApp("com.example.cue")
++	results := make(chan stickyConcurrentResult, 2)
++	call := func(destination M.Socksaddr) {
++		if udp {
++			conn, err := lb.ListenPacket(ctx, destination)
++			results <- stickyConcurrentResult{packetConn: conn, err: err}
++			return
++		}
++		conn, err := lb.DialContext(ctx, "tcp", destination)
++		results <- stickyConcurrentResult{conn: conn, err: err}
++	}
++
++	go call(M.Socksaddr{Fqdn: "api.example.com"})
++	select {
++	case <-node1.entered:
++	case <-time.After(2 * time.Second):
++		t.Fatal("first leader did not enter its controlled dial")
++	}
++	key := appStickyKey(ctx)
++	go call(M.Socksaddr{Fqdn: "updates.example.net"})
++	waitForStickyFlightWaiter(t, lb, key)
++	close(node1.release)
++
++	var successes, failures int
++	for i := 0; i < 2; i++ {
++		select {
++		case result := <-results:
++			if result.err != nil {
++				failures++
++			} else {
++				successes++
++			}
++			if result.conn != nil {
++				_ = result.conn.Close()
++			}
++			if result.packetConn != nil {
++				_ = result.packetConn.Close()
++			}
++		case <-time.After(2 * time.Second):
++			t.Fatal("timed out waiting for failed leader and replacement leader")
++		}
++	}
++	if successes != 1 || failures != 1 {
++		t.Fatalf("expected one failed leader and one successful replacement, successes=%d failures=%d", successes, failures)
++	}
++	if got := node0.calls.Load(); got != 2 {
++		t.Fatalf("expected node-0 to fail for both leaders, got %d attempts", got)
++	}
++	if got := node1.calls.Load(); got != 2 {
++		t.Fatalf("expected node-1 initial failure then replacement success, got %d attempts", got)
++	}
++	if got, ok := lb.getStickySession(key, time.Now().UnixMilli()); !ok || got != 1 {
++		t.Fatalf("expected replacement leader's successful member 1 to be pinned, got member=%d present=%v", got, ok)
++	}
++}
++
++func TestStickyByAppAllCandidatesFailThenWaiterTakesOverForTCPAndUDP(t *testing.T) {
++	for _, udp := range []bool{false, true} {
++		transport := "tcp"
++		if udp {
++			transport = "udp"
++		}
++		t.Run(transport, func(t *testing.T) {
++			exerciseStickyAllFailedThenTakeover(t, udp)
++		})
++	}
++}
++
++func TestStickyByAppCancelingWaiterDoesNotCancelLeader(t *testing.T) {
++	node0 := &stickyConcurrentOutbound{tag: "node-0"}
++	node1 := &stickyConcurrentOutbound{
++		tag:     "node-1",
++		entered: make(chan struct{}),
++		release: make(chan struct{}),
++	}
++	lb := newStickyConcurrentLoadBalance(node0, node1)
++	ctx := contextForApp("com.example.cue")
++	leaderResult := make(chan stickyConcurrentResult, 1)
++	go func() {
++		conn, err := lb.DialContext(ctx, "tcp", M.Socksaddr{Fqdn: "api.example.com"})
++		leaderResult <- stickyConcurrentResult{conn: conn, err: err}
++	}()
++	select {
++	case <-node1.entered:
++	case <-time.After(2 * time.Second):
++		t.Fatal("leader did not enter its controlled dial")
++	}
++	key := appStickyKey(ctx)
++	waiterCtx, cancelWaiter := context.WithCancel(contextForApp("com.example.cue"))
++	waiterResult := make(chan stickyConcurrentResult, 1)
++	go func() {
++		conn, err := lb.DialContext(waiterCtx, "tcp", M.Socksaddr{Fqdn: "updates.example.net"})
++		waiterResult <- stickyConcurrentResult{conn: conn, err: err}
++	}()
++	flight := waitForStickyFlightWaiter(t, lb, key)
++	cancelWaiter()
++	select {
++	case result := <-waiterResult:
++		if !errors.Is(result.err, context.Canceled) {
++			t.Fatalf("expected canceled waiter to return context.Canceled, got conn=%v err=%v", result.conn, result.err)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("canceled waiter did not exit")
++	}
++	if got := flight.waiters.Load(); got != 0 {
++		t.Fatalf("expected canceled waiter count to return to zero, got %d", got)
++	}
++	lb.stickyMu.Lock()
++	flightStillActive := lb.stickyFlights[key] == flight
++	lb.stickyMu.Unlock()
++	if !flightStillActive {
++		t.Fatal("canceling a waiter must not remove or cancel the leader's flight")
++	}
++
++	close(node1.release)
++	select {
++	case result := <-leaderResult:
++		if result.err != nil {
++			t.Fatalf("expected leader to finish successfully, got %v", result.err)
++		}
++		if result.conn != nil {
++			_ = result.conn.Close()
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("leader did not finish after waiter cancellation")
++	}
++	if got, ok := lb.getStickySession(key, time.Now().UnixMilli()); !ok || got != 1 {
++		t.Fatalf("expected uncanceled leader's successful member 1 to be pinned, got member=%d present=%v", got, ok)
++	}
++}
++
++func TestStickyByAppExistingBindingAllowsConcurrentTCPDials(t *testing.T) {
++	node0 := &stickyConcurrentOutbound{
++		tag:     "node-0",
++		entered: make(chan struct{}),
++		release: make(chan struct{}),
++	}
++	node1 := &stickyConcurrentOutbound{tag: "node-1"}
++	lb := newStickyConcurrentLoadBalance(node0, node1)
++	ctx := contextForApp("com.example.cue")
++	key := appStickyKey(ctx)
++	lb.setStickySession(key, 0)
++	results := make(chan stickyConcurrentResult, 2)
++	call := func(host string) {
++		conn, err := lb.DialContext(ctx, "tcp", M.Socksaddr{Fqdn: host})
++		results <- stickyConcurrentResult{conn: conn, err: err}
++	}
++
++	go call("api.example.com")
++	select {
++	case <-node0.entered:
++	case <-time.After(2 * time.Second):
++		t.Fatal("first bound-member dial did not enter its controlled dial")
++	}
++	go call("updates.example.net")
++	select {
++	case result := <-results:
++		if result.err != nil {
++			t.Fatalf("expected second bound-member dial to finish concurrently, got %v", result.err)
++		}
++		if result.conn != nil {
++			_ = result.conn.Close()
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("second connection was serialized behind an already-bound dial")
++	}
++	if got := node0.calls.Load(); got != 2 {
++		t.Fatalf("expected both connections to enter the bound member concurrently, got %d calls", got)
++	}
++	if got := node1.calls.Load(); got != 0 {
++		t.Fatalf("bound connections should not be diverted to node-1, got %d calls", got)
++	}
++
++	close(node0.release)
++	select {
++	case result := <-results:
++		if result.err != nil {
++			t.Fatalf("expected first bound-member dial to finish, got %v", result.err)
++		}
++		if result.conn != nil {
++			_ = result.conn.Close()
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("first connection did not finish after releasing its barrier")
++	}
++}
+diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/outbound.go
+--- a/libcore/protocol/urltest/outbound.go
++++ b/libcore/protocol/urltest/outbound.go
+@@ -30,6 +30,8 @@ import (
+ 
+ type URLTestOptions struct {
+ 	Outbounds                 []string           `json:"outbounds" reference:"outbound"`
++	HealthyOutbounds          []string           `json:"healthy_outbounds,omitempty"`
++	UnavailableOutbounds      []string           `json:"unavailable_outbounds,omitempty"`
+ 	URL                       string             `json:"url,omitempty"`
+ 	Interval                  badoption.Duration `json:"interval,omitempty"`
+ 	Tolerance                 *uint16            `json:"tolerance,omitempty"`
+@@ -55,6 +57,8 @@ type URLTest struct {
+ 	connection                   adapter.ConnectionManager
+ 	logger                       log.ContextLogger
+ 	tags                         []string
++	healthyOutbounds             []string
++	unavailableOutbounds         []string
+ 	link                         string
+ 	interval                     time.Duration
+ 	tolerance                    uint16
+@@ -85,6 +89,8 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 		connection:                   service.FromContext[adapter.ConnectionManager](ctx),
+ 		logger:                       logger,
+ 		tags:                         options.Outbounds,
++		healthyOutbounds:             options.HealthyOutbounds,
++		unavailableOutbounds:         options.UnavailableOutbounds,
+ 		link:                         options.URL,
+ 		interval:                     interval,
+ 		tolerance:                    tolerance,
+@@ -108,7 +114,7 @@ func (s *URLTest) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 			}
+ 			outbounds = append(outbounds, detour)
+ 		}
+-		grp, err := NewURLTestGroup(s.ctx, s.outbound, s.logger, outbounds, s.link, s.interval, s.tolerance, s.idleTimeout, s.interruptExternalConnections)
++		grp, err := NewURLTestGroup(s.ctx, s.outbound, s.logger, outbounds, s.link, s.interval, s.tolerance, s.idleTimeout, s.interruptExternalConnections, s.healthyOutbounds, s.unavailableOutbounds)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -451,9 +457,19 @@ type URLTestGroup struct {
+ 	close                        chan struct{}
+ 	started                      atomic.Bool
+ 	lastActive                   common.TypedValue[time.Time]
++	healthMu                     sync.RWMutex
++	healthHints                  map[string]urlTestHealthHint
++	warnedAllUnavailable         atomic.Bool
+ }
+ 
+-func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManager, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, tolerance uint16, idleTimeout time.Duration, interruptExternalConnections bool) (*URLTestGroup, error) {
++type urlTestHealthHint struct {
++	priority int
++	expires  time.Time
++}
++
++const urlTestHealthHintLifetime = 2 * time.Minute
++
++func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManager, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, tolerance uint16, idleTimeout time.Duration, interruptExternalConnections bool, healthyOutbounds []string, unavailableOutbounds []string) (*URLTestGroup, error) {
+ 	if interval == 0 {
+ 		interval = C.DefaultURLTestInterval
+ 	}
+@@ -467,7 +483,7 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+ 	if history == nil {
+ 		return nil, E.New("missing URL test history storage")
+ 	}
+-	return &URLTestGroup{
++	group := &URLTestGroup{
+ 		ctx:                          ctx,
+ 		outbound:                     outboundManager,
+ 		logger:                       logger,
+@@ -481,7 +497,37 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+ 		pause:                        service.FromContext[pause.Manager](ctx),
+ 		interruptGroup:               interrupt.NewGroup(),
+ 		interruptExternalConnections: interruptExternalConnections,
+-	}, nil
++		healthHints:                  make(map[string]urlTestHealthHint),
++	}
++	for _, tag := range healthyOutbounds {
++		group.setHealthHint(tag, 0)
++	}
++	for _, tag := range unavailableOutbounds {
++		group.setHealthHint(tag, 2)
++	}
++	return group, nil
++}
++
++func (g *URLTestGroup) setHealthHint(tag string, priority int) {
++	if tag == "" {
++		return
++	}
++	g.healthMu.Lock()
++	if g.healthHints == nil {
++		g.healthHints = make(map[string]urlTestHealthHint)
++	}
++	g.healthHints[tag] = urlTestHealthHint{priority: priority, expires: time.Now().Add(urlTestHealthHintLifetime)}
++	g.healthMu.Unlock()
++}
++
++func (g *URLTestGroup) healthPriority(tag string) int {
++	g.healthMu.RLock()
++	hint, ok := g.healthHints[tag]
++	g.healthMu.RUnlock()
++	if !ok || time.Now().After(hint.expires) {
++		return 1
++	}
++	return hint.priority
+ }
+ 
+ func (g *URLTestGroup) PostStart() {
+@@ -833,10 +879,23 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+ 	// 阶段一：在所有候选节点中找出客观测量绝对最低延迟节点（无先手偏见）
+ 	var bestOutbound adapter.Outbound
+ 	var bestDelay uint16
++	bestPriority := 3
++	memberCount := 0
+ 	for _, detour := range g.outbounds {
+ 		if !common.Contains(detour.Network(), network) {
+ 			continue
+ 		}
++		priority := g.healthPriority(detour.Tag())
++		if priority < bestPriority {
++			bestPriority = priority
++			bestOutbound = nil
++			bestDelay = 0
++			memberCount = 0
++		}
++		if priority != bestPriority {
++			continue
++		}
++		memberCount++
+ 		history := g.history.LoadURLTestHistory(group.RealTag(detour, network))
+ 		if history == nil || history.Delay == 0 {
+ 			continue
+@@ -846,6 +905,12 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+ 			bestOutbound = detour
+ 		}
+ 	}
++	if memberCount > 0 && bestPriority == 2 && g.warnedAllUnavailable.CompareAndSwap(false, true) && g.logger != nil {
++		g.logger.Warn("all URL-test members are temporarily marked unavailable; keeping fallback enabled")
++	}
++	if currentSelected != nil && g.healthPriority(currentSelected.Tag()) != bestPriority {
++		currentDelay = 0
++	}
+ 
+ 	// 阶段二：平滑防抖决策
+ 	if bestOutbound != nil {
+@@ -866,11 +931,11 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+ 	}
+ 
+ 	// 阶段三：Fallback（若所有节点均无测速，返回首个支持该网络的节点作为临时占位）
+-	if currentSelected != nil && common.Contains(currentSelected.Network(), network) {
++	if currentSelected != nil && common.Contains(currentSelected.Network(), network) && g.healthPriority(currentSelected.Tag()) == bestPriority {
+ 		return currentSelected, false
+ 	}
+ 	for _, detour := range g.outbounds {
+-		if common.Contains(detour.Network(), network) {
++		if common.Contains(detour.Network(), network) && g.healthPriority(detour.Tag()) == bestPriority {
+ 			return detour, false
+ 		}
+ 	}
+@@ -1012,6 +1077,10 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval
+ 				case <-testCtx.Done():
+ 					testResult.err = testCtx.Err()
+ 				}
++				if b.ctx.Err() != nil {
++					// Cancellation is not evidence that this outbound is unhealthy.
++					return nil, nil
++				}
+ 				checkedAt := time.Now()
+ 				if testResult.err != nil {
+ 					if b.logger != nil {
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -243,6 +276,7 @@
+     <string name="route_bypass">绕过</string>
+     <string name="route_block">屏蔽</string>
+     <string name="route_opt_bypass_lan">绕过局域网地址</string>
++    <string name="route_invalid_outbound_warning">路由规则引用了已不存在的节点或策略组：%1$s。相关规则已安全跳过或回退。</string>
+     <string name="route_opt_block_ads">屏蔽广告</string>
+     <string name="route_opt_block_quic">屏蔽 QUIC</string>
+     <string name="domain_strategy">域名解析策略</string>
+@@ -760,6 +794,9 @@
+     <string name="wireguard_persistent_keepalive">持久保活间隔</string>
+     <string name="connection_test_url_test">URL 测试本组</string>
+     <string name="connection_test_tcp_ping">TCP Ping 测试本组</string>
++    <string name="connection_test_url_single">URL测试</string>
++    <string name="connection_test_tcp_ping_single">TCP测试</string>
++    <string name="route_probe_failed_no_fallback">测试失败不会修改规则或替换节点；匹配流量仍会尝试此节点，不会自动回退到主节点。</string>
+     <string name="action_auto_lowest_latency">自动优选最低延迟节点 (URL-Test)</string>
+     <string name="route_preset_title">分流规则一键预设</string>
+     <string name="preset_bypass_cn_apps">预设：常用国内应用直连白名单 (微信/支付宝/淘宝/抖音等)</string>
+@@ -837,6 +874,10 @@
+     <string name="server_port_or_range">服务器端口 / 端口跳跃范围</string>
+     <string name="server_port_or_range_sum">单端口 (如 443) 或跳跃端口范围 (如 2080-3000)</string>
+     <string name="hop_interval_sum">每隔指定秒数随机切换到范围内的端口，默认 30 秒</string>
++    <string name="group_is_url_test">自动选优 (URLTest)</string>
++    <string name="group_is_url_test_sum">将本组作为 URLTest 出站，自动测速并走最低延迟节点</string>
++    <string name="group_is_load_balance">负载均衡 (Load Balance)</string>
++    <string name="group_is_load_balance_sum">将本组作为负载均衡出站，轮询分发连接至组内节点并自动故障转移</string>
+     <string name="group_toggle_disabled">启用 / 禁用此分组</string>
+     <string name="group_enable">启用分组</string>
+     <string name="group_disable">禁用分组</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -264,6 +288,7 @@
+     <string name="route_block">Block</string>
+     <string name="route_profile">Select Profile…</string>
+     <string name="empty_route">Empty Route</string>
++    <string name="route_invalid_outbound_warning">Routing references unavailable outbound(s): %1$s. Affected rules were skipped or safely redirected.</string>
+     <string name="empty_route_notice">Set some rules before saving</string>
+     <string name="route_bypass_domain">Domain rule for %s</string>
+     <string name="route_play_store">Play store rule for %s</string>
+@@ -472,6 +507,9 @@
+     <string name="connection_test_clear_results">Clear test results</string>
+     <string name="connection_test_url_test">URL test this group</string>
+     <string name="connection_test_tcp_ping">TCP Ping this group</string>
++    <string name="connection_test_url_single">URL test</string>
++    <string name="connection_test_tcp_ping_single">TCP test</string>
++    <string name="route_probe_failed_no_fallback">A failed test does not change the rule or replace this node; matching traffic will still try this node and will not fall back to the main node.</string>
+     <string name="action_auto_lowest_latency">Auto-select lowest latency (URL-Test)</string>
+     <string name="route_preset_title">Routing rule presets</string>
+     <string name="preset_bypass_cn_apps">Preset: Bypass common domestic apps</string>
+@@ -930,6 +968,10 @@
+     <string name="server_port_or_range">Server Port / Port Hopping Range</string>
+     <string name="server_port_or_range_sum">Single port (e.g. 443) or range (e.g. 2080-3000)</string>
+     <string name="hop_interval_sum">Randomly hop between ports in the range, default 30s</string>
++    <string name="group_is_url_test">Auto-select (URLTest)</string>
++    <string name="group_is_url_test_sum">Use urltest outbound to auto-pick the lowest latency node</string>
++    <string name="group_is_load_balance">Load Balance</string>
++    <string name="group_is_load_balance_sum">Distribute connections across all nodes in the group via round-robin</string>
+     <string name="group_toggle_disabled">Toggle Enable/Disable</string>
+     <string name="group_enable">Enable Group</string>
+     <string name="group_disable">Disable Group</string>

@@ -1,0 +1,396 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+@@ -499,10 +629,28 @@ internal class ChainGraphContext(
+             }
+ 
+             val balancerBean = entity.balancerBean ?: (entity.requireBean() as? BalancerBean) ?: BalancerBean()
+-            val balancerFrontEntity = if (balancerBean.frontProxy > 0L && balancerBean.frontProxy != entity.id) {
++            // test5 (N4, .85): the front/landing switches only gate TYPE_GROUP
++            // balancers. For LIST/MIXED the switches are ignored — treated as
++            // on — exactly like .85 (ConfigBuilder.kt:937-938: useFront =
++            // if (TYPE_GROUP) useFrontProxy else true). The test3 TYPE_GROUP
++            // gate dropped the front/landing entities for LIST/MIXED even
++            // though the settings page lets the user pick them. The switches
++            // themselves stay GROUP-only in the UI (updateTypeVisibility);
++            // only the build gate opens.
++            val useGroupFrontProxy = if (balancerBean.balancerType == BalancerBean.TYPE_GROUP) {
++                balancerBean.useFrontProxy
++            } else {
++                true
++            }
++            val useGroupLandingProxy = if (balancerBean.balancerType == BalancerBean.TYPE_GROUP) {
++                balancerBean.useLandingProxy
++            } else {
++                true
++            }
++            val balancerFrontEntity = if (useGroupFrontProxy && balancerBean.frontProxy > 0L && balancerBean.frontProxy != entity.id) {
+                 getById(balancerBean.frontProxy)
+             } else null
+-            val balancerLandingEntity = if (balancerBean.landingProxy > 0L && balancerBean.landingProxy != entity.id) {
++            val balancerLandingEntity = if (useGroupLandingProxy && balancerBean.landingProxy > 0L && balancerBean.landingProxy != entity.id) {
+                 getById(balancerBean.landingProxy)
+             } else null
+ 
+@@ -536,7 +684,12 @@ internal class ChainGraphContext(
+                 entitiesByIdsProvider = getEntities,
+                 isGroupDisabled = isGroupDisabled,
+             )
+-            val memberEntities = if (!balancerBean.isPriorityMode()) {
++            // test5 (N3): fallback members keep resolver order, like priority.
++            // BalancerMemberResolver already skips sortForColdStart for
++            // priority/fallback, but this re-sorted every non-priority list —
++            // so a fallback bean's preview order (resolver order) was rebuilt
++            // into latency order at build time. Latency mode still sorts.
++            val memberEntities = if (!balancerBean.isPriorityMode() && !balancerBean.isFallbackMode()) {
+                 BalancerMemberResolver.sortForColdStart(resolvedResult.members)
+             } else {
+                 resolvedResult.members
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatter.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatter.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatter.kt
+@@ -0,0 +1,23 @@
++package io.nekohasekai.sagernet.ui
++
++internal object ConnectionChainFormatter {
++    /**
++     * test5 (F2): the display chain — raw chains plus the actually-hit member
++     * (activeOutbound) when it is not already in the chain. Single source of
++     * truth for hops: both parse sites store this list as chainsList, so the
++     * hop chips/cards, the chain line and search all see the same N+1 hops.
++     * (Splitting the display string back apart would be fragile — a hop name
++     * can itself contain " → ".)
++     */
++    fun chainList(chains: List<String>, activeOutbound: String): List<String> {
++        val displayChain = chains.filter(String::isNotBlank).toMutableList()
++        val activeNode = activeOutbound.trim().takeIf { it.isNotEmpty() && it != "null" }
++        if (activeNode != null && activeNode !in displayChain) {
++            displayChain += activeNode
++        }
++        return displayChain
++    }
++
++    fun format(chains: List<String>, activeOutbound: String): String =
++        chainList(chains, activeOutbound).joinToString(" → ")
++}
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+@@ -574,7 +562,10 @@ class MainActivity : ThemedActivity(),
+             .setPositiveButton(R.string.action_download) { _, _ ->
+                 showDownloadDialog(pluginEntity)
+             }
+-            .setNeutralButton(android.R.string.cancel, null)
++            // test5 (F1): this used to be a second setNeutralButton, which
++            // overwrote the cancel button above — the dialog had no Cancel.
++            // Cancel is the negative button; Learn more stays neutral.
++            .setNegativeButton(android.R.string.cancel, null)
+             .setNeutralButton(R.string.action_learn_more) { _, _ ->
+                 launchCustomTab("https://t.me/OwnBoxs")
+             }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
+@@ -39,6 +39,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+ 
+     companion object {
+         private const val STATE_ADVANCED_EXPANDED = "balancer_advanced_expanded"
++        private const val STATE_LEGACY_TOUCHED = "balancer_legacy_touched"
+         private const val ORDER_TIER_BASE = 6001
+     }
+ 
+@@ -60,6 +61,11 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+     private var refreshNodeListFn: (() -> Unit)? = null
+     private var rebuildTierPrefsFn: (() -> Unit)? = null
+     private var advancedExpanded = false
++    // test5 (N1): true once the user picks from the legacy strategy dropdown
++    // this session. init() seeds DataStore.balancerLegacyStrategy with a
++    // derived value for display, which must not be mistaken for a user pick
++    // at save time — see serialize().
++    private var legacyDropdownTouched = false
+ 
+     val selectProfileForAddFront = registerForActivityResult(
+         ActivityResultContracts.StartActivityForResult()
+@@ -174,12 +194,60 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+         }
+         strategy = selectionMode
+ 
+-        balanceEnabled = DataStore.balancerBalanceEnabled
+-        balanceMode = if (DataStore.balancerBalanceMode == BalancerBean.BALANCE_PER_CONNECTION) {
+-            BalancerBean.BALANCE_PER_CONNECTION
++        // test5 (N1): the legacy value saved here is the bean's own stored
++        // legacyStrategy (captured before any write below), NOT the
++        // DataStore value — init() seeds DataStore with a derived choice for
++        // display, and that seed is persisted through profileCacheStore.
++        // Reading it back would silently adopt the derived choice on a
++        // no-touch save: e.g. a blank-legacy bean with latency + timed
++        // balance derives consistentHash, which would force latency + the
++        // mapping (learnFromConnections on) via applyLegacyChoiceForSave().
++        // Only an actual dropdown pick this session (legacyDropdownTouched,
++        // set by the dropdown listener) makes the DataStore value count.
++        // A fresh bean (new profile) defaults legacyStrategy to leastPing,
++        // which is what the seed holds too, so the new-profile flow is
++        // unaffected.
++        val storedLegacyStrategy = legacyStrategy
++        val pickedLegacyStrategy = if (legacyDropdownTouched) {
++            when (DataStore.balancerLegacyStrategy) {
++                BalancerBean.STRATEGY_LEAST_PING, BalancerBean.STRATEGY_LEAST_LOAD,
++                BalancerBean.STRATEGY_RANDOM, BalancerBean.STRATEGY_ROUND_ROBIN,
++                BalancerBean.STRATEGY_CONSISTENT_HASH_CAMEL -> DataStore.balancerLegacyStrategy
++                BalancerBean.STRATEGY_ROUND_ROBIN_LEGACY -> BalancerBean.STRATEGY_ROUND_ROBIN
++                BalancerBean.STRATEGY_CONSISTENT_HASH -> BalancerBean.STRATEGY_CONSISTENT_HASH_CAMEL
++                else -> "" // no legacy choice; the .24 fields govern (see BalancerBean)
++            }
+         } else {
+-            BalancerBean.BALANCE_TIMED_ROTATION
++            ""
+         }
++        // test4: the legacy dropdown is authoritative whenever the user picked
++        // a choice: saving with a legacy strategy forces latency (the .24
++        // selection-mode row is hidden, so a stored priority/fallback value
++        // must not block the dropdown). Blank legacy keeps the stored .24
++        // fields untouched.
++        legacyStrategy = if (legacyDropdownTouched) {
++            pickedLegacyStrategy
++        } else {
++            storedLegacyStrategy?.takeIf { it.isNotBlank() } ?: ""
++        }
++        if (legacyStrategy.isNotBlank()) {
++            applyLegacyChoiceForSave()
++        } else {
++            balanceEnabled = DataStore.balancerBalanceEnabled
++            balanceMode = if (DataStore.balancerBalanceMode == BalancerBean.BALANCE_PER_CONNECTION) {
++                BalancerBean.BALANCE_PER_CONNECTION
++            } else {
++                BalancerBean.BALANCE_TIMED_ROTATION
++            }
++        }
++        // (With a legacy choice, balanceEnabled/balanceMode keep the
++        // dropdown-mapped values from applyLegacyChoiceForSave(); otherwise they
++        // are re-read from DataStore in the else branch above.)
++        stickyByApp = DataStore.balancerStickyByApp
++        persistStickyByApp = stickyByApp && DataStore.balancerPersistStickyByApp
++        useFrontProxy = DataStore.balancerUseFrontProxy
++        useLandingProxy = DataStore.balancerUseLandingProxy
++
+         balanceIntervalSec = DataStore.balancerBalanceIntervalSec
+ 
+         countryFilter = DataStore.balancerCountryFilter.trim()
+@@ -212,6 +280,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+     override fun onSaveInstanceState(outState: Bundle) {
+         super.onSaveInstanceState(outState)
+         outState.putBoolean(STATE_ADVANCED_EXPANDED, advancedExpanded)
++        outState.putBoolean(STATE_LEGACY_TOUCHED, legacyDropdownTouched)
+     }
+ 
+     override fun PreferenceFragmentCompat.createPreferences(
+@@ -703,6 +779,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+         tolerancePref?.summaryProvider = toleranceSummaryProvider
+ 
+         val balanceSwitchPref = findPreference<SwitchPreferenceCompat>("balancerBalanceEnabled")
++        val interruptPref = findPreference<SwitchPreferenceCompat>("balancerInterruptOnSwitch")
+         val balanceModePref = findPreference<SimpleMenuPreference>("balancerBalanceMode")
+         val balanceIntervalPref = bindIntPref("balancerBalanceIntervalSec", 30, 1, R.string.balancer_unit_seconds)
+         val selectionModePref = findPreference<SimpleMenuPreference>("balancerSelectionMode")
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
+@@ -314,6 +467,146 @@ class ConfigBuilderAutoSelectTest {
+         assertNull(memberOut["detour"])
+     }
+ 
++    @Test
++    fun fallbackBalancerPreservesResolverOrderInsteadOfColdStartSort() {
++        // test5 (N3): fallback members keep resolver (preview) order; only
++        // latency mode gets the cold-start latency sort. Before the fix the
++        // build step re-sorted every non-priority list, so a fallback bean's
++        // [slow, fast] order came out [fast, slow] in the generated config.
++        val slow = socksEntity(10L, "Slow-Member", status = 1, ping = 200)
++        val fast = socksEntity(11L, "Fast-Member", status = 1, ping = 20)
++        val balancer = ProxyEntity(
++            id = 2L,
++            groupId = 10L,
++            type = ProxyEntity.TYPE_BALANCER,
++            balancerBean = BalancerBean().apply {
++                name = "Fallback-Pool"
++                balancerType = BalancerBean.TYPE_LIST
++                proxies = mutableListOf(10L, 11L)
++                selectionMode = BalancerBean.SELECTION_FALLBACK
++                legacyStrategy = ""
++                testUrl = "https://cp.cloudflare.com/generate_204"
++            },
++        )
++        val result = assembleChainGraphForTest(
++            root = balancer,
++            entitiesById = mapOf(balancer.id to balancer, slow.id to slow, fast.id to fast),
++        )
++        val balancerOuts = result.outbounds.filter { it["tag"] == "Fallback-Pool" }
++        assertEquals(1, balancerOuts.size)
++        @Suppress("UNCHECKED_CAST")
++        val memberTags = balancerOuts[0]["outbounds"] as List<String>
++        assertEquals(listOf(10L, 11L), memberTags.map { result.outboundTagProfileMap[it] })
++        assertEquals(listOf(10L, 11L), result.balancerMemberMap[2L])
++    }
++
++    @Test
++    fun listBalancerHonoursOwnFrontAndLandingProxiesWhenSwitchesOff() {
++        // test5 (N4, .85): for LIST/MIXED the front/landing switches are
++        // ignored (treated as on); only TYPE_GROUP honours the switch
++        // (.85 ConfigBuilder.kt:937-938). A LIST balancer with front/landing
++        // entities picked must route members through the front and exit
++        // through the landing even with both switches off.
++        val front = socksEntity(1L, "Front-Relay")
++        val slow = socksEntity(10L, "Slow-Member", status = 1, ping = 150)
++        val fast = socksEntity(11L, "Fast-Member", status = 1, ping = 30)
++        val landing = socksEntity(3L, "Landing-Exit")
++        val balancer = ProxyEntity(
++            id = 2L,
++            groupId = 10L,
++            type = ProxyEntity.TYPE_BALANCER,
++            balancerBean = BalancerBean().apply {
++                name = "List-Pool"
++                balancerType = BalancerBean.TYPE_LIST
++                proxies = mutableListOf(10L, 11L)
++                selectionMode = BalancerBean.SELECTION_LATENCY
++                legacyStrategy = BalancerBean.STRATEGY_LEAST_PING
++                frontProxy = 1L
++                landingProxy = 3L
++                useFrontProxy = false
++                useLandingProxy = false
++                testUrl = "https://cp.cloudflare.com/generate_204"
++            },
++        )
++        val result = assembleChainGraphForTest(
++            root = balancer,
++            entitiesById = mapOf(
++                front.id to front,
++                balancer.id to balancer,
++                slow.id to slow,
++                fast.id to fast,
++                landing.id to landing,
++            ),
++        )
++        val byTag = result.outbounds.associateBy { it["tag"] as String }
++        val balancerMap = byTag["List-Pool"]!!
++        val landingMap = byTag["Landing-Exit"]!!
++        val frontTag = result.outbounds.first { it["server"] == "198.51.100.1" }["tag"] as String
++        val frontMap = byTag[frontTag]!!
++
++        assertEquals("Landing-Exit", result.mainProxyTag)
++        assertEquals("List-Pool", landingMap["detour"])
++        @Suppress("UNCHECKED_CAST")
++        val memberTags = balancerMap["outbounds"] as List<String>
++        assertEquals(2, memberTags.size)
++        // Latency mode still cold-start sorts: fast first.
++        assertEquals(listOf(11L, 10L), memberTags.map { result.outboundTagProfileMap[it] })
++        assertEquals(frontTag, byTag[memberTags[0]]!!["detour"])
++        assertEquals(frontTag, byTag[memberTags[1]]!!["detour"])
++        assertNull(frontMap["detour"])
++    }
++
++    @Test
++    fun groupBalancerWithSwitchesOffIgnoresOwnFrontAndLandingProxies() {
++        // test5 (N4): the other side of the gate — TYPE_GROUP still honours
++        // the switches, so off means no front/landing detour at all.
++        val front = socksEntity(1L, "Front-Relay")
++        val slow = socksEntity(10L, "Slow-Member", status = 1, ping = 150).apply { groupId = 100L }
++        val fast = socksEntity(11L, "Fast-Member", status = 1, ping = 30).apply { groupId = 100L }
++        val landing = socksEntity(3L, "Landing-Exit")
++        val balancer = ProxyEntity(
++            id = 2L,
++            groupId = 999L,
++            type = ProxyEntity.TYPE_BALANCER,
++            balancerBean = BalancerBean().apply {
++                name = "Group-Pool"
++                balancerType = BalancerBean.TYPE_GROUP
++                targetGroupIds = mutableListOf(100L)
++                selectionMode = BalancerBean.SELECTION_LATENCY
++                legacyStrategy = BalancerBean.STRATEGY_LEAST_PING
++                frontProxy = 1L
++                landingProxy = 3L
++                useFrontProxy = false
++                useLandingProxy = false
++                testUrl = "https://cp.cloudflare.com/generate_204"
++            },
++        )
++        val result = assembleChainGraphForTest(
++            root = balancer,
++            entitiesById = mapOf(
++                front.id to front,
++                balancer.id to balancer,
++                slow.id to slow,
++                fast.id to fast,
++                landing.id to landing,
++            ),
++            groupsById = mapOf(100L to ProxyGroup(id = 100L)),
++            groupProfiles = mapOf(100L to listOf(slow, fast)),
++        )
++        assertEquals("Group-Pool", result.mainProxyTag)
++        assertFalse(result.outbounds.any { it["server"] == "198.51.100.1" })
++        assertFalse(result.outbounds.any { it["server"] == "198.51.100.3" })
++        val balancerMap = result.outbounds.first { it["tag"] == "Group-Pool" }
++        @Suppress("UNCHECKED_CAST")
++        val memberTags = balancerMap["outbounds"] as List<String>
++        assertEquals(2, memberTags.size)
++        assertNull(byTagOf(result, memberTags[0])["detour"])
++        assertNull(byTagOf(result, memberTags[1])["detour"])
++    }
++
++    private fun byTagOf(result: ChainGraphTestResult, tag: String): Map<String, Any?> =
++        result.outbounds.first { it["tag"] == tag }
++
+     @Test
+     fun tieredPriorityBalancerEmitsOrderedTiersToAutoSelectOutbound() {
+         val mTier1 = socksEntity(10L, "HK IEPL 01", status = 1, ping = 45).apply { groupId = 100L }
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatterTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatterTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatterTest.kt
+@@ -0,0 +1,46 @@
++package io.nekohasekai.sagernet.ui
++
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class ConnectionChainFormatterTest {
++    @Test
++    fun appendsRuntimeSelectedMemberAfterStrategyGroup() {
++        assertEquals(
++            "AI相关 → 美国02",
++            ConnectionChainFormatter.format(listOf("AI相关"), "美国02"),
++        )
++    }
++
++    @Test
++    fun doesNotDuplicateRuntimeMemberAlreadyInChain() {
++        assertEquals(
++            "美国02 → AI相关",
++            ConnectionChainFormatter.format(listOf("美国02", "AI相关"), "美国02"),
++        )
++    }
++
++    @Test
++    fun preservesLegacyChainWhenRuntimeMemberIsUnavailable() {
++        assertEquals("bypass", ConnectionChainFormatter.format(listOf("bypass"), ""))
++        assertEquals("美国02", ConnectionChainFormatter.format(listOf("美国02"), "美国02"))
++    }
++
++    @Test
++    fun chainListAppendsRuntimeMemberForHopCards() {
++        // test5 (F2): chainsList must be the display chain, so hop chips/cards
++        // show the same N+1 hops as the chain line.
++        assertEquals(
++            listOf("AI相关", "美国02"),
++            ConnectionChainFormatter.chainList(listOf("AI相关"), "美国02"),
++        )
++        assertEquals(
++            listOf("美国02", "AI相关"),
++            ConnectionChainFormatter.chainList(listOf("美国02", "AI相关"), "美国02"),
++        )
++        assertEquals(
++            listOf("bypass"),
++            ConnectionChainFormatter.chainList(listOf("bypass", ""), ""),
++        )
++    }
++}

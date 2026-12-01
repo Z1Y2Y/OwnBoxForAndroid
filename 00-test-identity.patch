@@ -1,0 +1,570 @@
+diff --git a/.github/workflows/test1-artifact-only.yml b/.github/workflows/test1-artifact-only.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/test1-artifact-only.yml
+@@ -0,0 +1,254 @@
++# Test1 Artifact Only — OwnBox 测试版 test1（MyBoxTest）专用构建
++#
++# 只出 artifact，不发 release、不建 tag、不做正式版。
++# 触发方式只有 workflow_dispatch（手动触发），不响应 push / tag。
++# 基底：Own716 v26.11.24；移植：MyBox .85（主题、IPv6、策略组 5 项、连接完整显示、分应用智能分流、删侧边栏 Telegram）。
++# 身份：包名 com.ownbox.test1，应用名 MyBoxTest，versionName 26.11.24-test6，versionCode 2666，arm64-only。
++# 签名复用仓库已有 secret（KEYSTORE_BASE64 / KEYSTORE_PASS / ALIAS_NAME / ALIAS_PASS），
++# 证书须为 CN=OwnBox Personal（SHA256 a9094d2f…），与在用 MyBox .85 同一证书；
++# 包名不同所以能与 .85 同时安装、不会覆盖。
++# 改编自 mybox-85 的 official-release-artifact-only.yml（artifact-only 做法），
++# 但 Gradle 任务改用 test1 树实际可用的 app:assemblePreviewRelease
++# （test1 树没有 assembleOssRelease，也没有 -PmyboxApkAbis 参数；arm64-only 靠 Helpers.kt 的 splits 实现）。
++
++name: Test1 Artifact Only
++
++on:
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++jobs:
++  libcore:
++    name: Build LibCore
++    runs-on: ubuntu-latest
++    steps:
++      - name: Checkout
++        uses: actions/checkout@v4
++      - name: Golang Status
++        run: find buildScript libcore/*.sh nb4a.properties | xargs cat | sha1sum > golang_status
++      - name: Libcore Status
++        run: git ls-files libcore | xargs cat | sha1sum > libcore_status
++      - name: LibCore Cache
++        id: cache
++        uses: actions/cache@v4
++        with:
++          path: app/libs/libcore.aar
++          key: ${{ hashFiles('.github/workflows/*', 'golang_status', 'libcore_status') }}
++      - name: Install Golang
++        if: steps.cache.outputs.cache-hit != 'true'
++        uses: actions/setup-go@v6
++        with:
++          go-version: "1.26.x"
++      - name: Prepare sing-box test source
++        if: steps.cache.outputs.cache-hit != 'true'
++        run: bash buildScript/lib/core/get_source.sh
++      - name: Run versioned sing-box patch regression tests
++        if: steps.cache.outputs.cache-hit != 'true'
++        run: bash buildScript/lib/core/test_patches.sh
++      - name: Resolve LibCore Go dependencies
++        if: steps.cache.outputs.cache-hit != 'true'
++        working-directory: libcore
++        run: |
++          set -euo pipefail
++          for attempt in 1 2 3; do
++            if go mod tidy; then
++              break
++            fi
++            if [ "$attempt" -eq 3 ]; then
++              exit 1
++            fi
++            sleep $((attempt * 15))
++          done
++      - name: Run libcore Go tests
++        if: steps.cache.outputs.cache-hit != 'true'
++        working-directory: libcore
++        run: go test -race -count=1 ./protocol/appsticky ./protocol/autoselect ./protocol/loadbalance ./protocol/urltest
++      - name: Native Build
++        if: steps.cache.outputs.cache-hit != 'true'
++        run: ./run lib core
++      - name: Verify LibCore AAR
++        run: |
++          test -s app/libs/libcore.aar
++          unzip -p app/libs/libcore.aar classes.jar > /tmp/libcore-classes.jar
++          unzip -l /tmp/libcore-classes.jar | grep -q 'libcore/Libcore.class'
++          unzip -l /tmp/libcore-classes.jar | grep -q 'go/Seq.class'
++      - name: Upload LibCore AAR
++        uses: actions/upload-artifact@v4
++        with:
++          name: test1-libcore-aar
++          path: app/libs/libcore.aar
++          if-no-files-found: error
++          retention-days: 1
++
++  build:
++    name: Build and verify MyBoxTest APK
++    runs-on: ubuntu-latest
++    needs: libcore
++    steps:
++      - name: Checkout
++        uses: actions/checkout@v4
++      - name: Setup Java
++        uses: actions/setup-java@v4
++        with:
++          distribution: temurin
++          java-version: '17'
++      - name: Download LibCore AAR
++        uses: actions/download-artifact@v4
++        with:
++          name: test1-libcore-aar
++          path: app/libs
++      - name: Verify LibCore AAR
++        run: |
++          test -s app/libs/libcore.aar
++          unzip -p app/libs/libcore.aar classes.jar > /tmp/libcore-classes.jar
++          unzip -l /tmp/libcore-classes.jar | grep -q 'libcore/Libcore.class'
++          unzip -l /tmp/libcore-classes.jar | grep -q 'go/Seq.class'
++      - name: Gradle cache
++        uses: actions/cache@v4
++        with:
++          path: ~/.gradle
++          key: gradle-test1-${{ hashFiles('**/*.gradle.kts') }}
++      - name: Build and verify signed MyBoxTest arm64 APK
++        env:
++          BUILD_PLUGIN: none
++          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
++          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
++          ALIAS_NAME: ${{ secrets.ALIAS_NAME }}
++          ALIAS_PASS: ${{ secrets.ALIAS_PASS }}
++          LOCAL_PROPERTIES: ${{ secrets.LOCAL_PROPERTIES }}
++        run: |
++          set -euo pipefail
++          echo "sdk.dir=${ANDROID_HOME}" > local.properties
++          echo "ndk.dir=${ANDROID_HOME}/ndk/25.0.8775105" >> local.properties
++          if [ -n "$KEYSTORE_BASE64" ]; then
++            printf '%s' "$KEYSTORE_BASE64" | base64 -d > release.keystore
++          fi
++          if [ ! -s release.keystore ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$ALIAS_NAME" ]; then
++            echo "::error::Release signing credentials missing; refusing to build an unsigned APK."
++            exit 1
++          fi
++          printf 'KEYSTORE_PASS=%s\n' "$KEYSTORE_PASS" >> local.properties
++          printf 'ALIAS_NAME=%s\n' "$ALIAS_NAME" >> local.properties
++          printf 'ALIAS_PASS=%s\n' "${ALIAS_PASS:-$KEYSTORE_PASS}" >> local.properties
++
++          init_complete=false
++          for attempt in 1 2 3; do
++            echo "Initializing build assets (attempt $attempt/3)."
++            if ./run init action gradle; then
++              init_complete=true
++              break
++            fi
++            if [ "$attempt" -lt 3 ]; then
++              delay=$((attempt * 15))
++              echo "Asset initialization failed; retrying in ${delay}s."
++              sleep "$delay"
++            fi
++          done
++          if [ "$init_complete" != true ]; then
++            echo "::error::Asset initialization failed after 3 attempts."
++            exit 1
++          fi
++
++          ./gradlew app:assemblePreviewRelease -PoverrideVersionCode=2666
++          APK_DIR="app/build/outputs/apk/preview/release"
++          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
++          AAPT=$(find "${ANDROID_HOME}/build-tools" -name aapt | sort -V | tail -n 1)
++          if [ -z "$APKSIGNER" ] || [ -z "$AAPT" ]; then
++            echo "::error::Android build tools are incomplete; refusing to upload unverified APKs."
++            exit 1
++          fi
++
++          shopt -s nullglob
++          for apk in "$APK_DIR"/*-unsigned.apk; do
++            signed_apk="${apk%-unsigned.apk}-signed.apk"
++            echo "Signing test1 APK: $apk"
++            "$APKSIGNER" sign --ks release.keystore --ks-pass "pass:$KEYSTORE_PASS" --key-pass "pass:${ALIAS_PASS:-$KEYSTORE_PASS}" --ks-key-alias "$ALIAS_NAME" --out "$signed_apk" "$apk"
++            rm "$apk"
++          done
++
++          EXPECTED_CERT_SHA256="a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf"
++          EXPECTED_PACKAGE="com.ownbox.test1"
++          EXPECTED_APP_LABEL="MyBoxTest"
++          EXPECTED_VERSION_NAME="26.11.24-test6"
++          EXPECTED_VERSION_CODE=2666
++          APK_COUNT=0
++          for apk in "$APK_DIR"/*.apk; do
++            APK_COUNT=$((APK_COUNT + 1))
++            if [[ "$apk" == *debug* || "$apk" == *diagnostic* || "$apk" == *diag* ]]; then
++              echo "::error::Debug or diagnostic APK is not allowed: $apk"
++              exit 1
++            fi
++            "$APKSIGNER" verify --verbose "$apk"
++            cert_output=$("$APKSIGNER" verify --print-certs "$apk" 2>&1)
++            cert=$(printf '%s\n' "$cert_output" | awk 'tolower($0) ~ /certificate sha-256 digest/ { sub(/^.*digest:[[:space:]]*/, ""); gsub(/[^[:xdigit:]]/, ""); print tolower($0); exit }')
++            if [ "$cert" != "$EXPECTED_CERT_SHA256" ]; then
++              echo "::error::APK signing certificate mismatch (got $cert); refusing to upload."
++              exit 1
++            fi
++            badging=$("$AAPT" dump badging "$apk")
++            package=$(printf '%s\n' "$badging" | sed -n "s/.*package: name='\\([^']*\\)'.*/\\1/p")
++            app_label=$(printf '%s\n' "$badging" | sed -n "s/.*application-label:'\\([^']*\\)'.*/\\1/p" | head -n 1)
++            version_name=$(printf '%s\n' "$badging" | sed -n "s/.*versionName='\\([^']*\\)'.*/\\1/p")
++            version_code=$(printf '%s\n' "$badging" | sed -n "s/.*versionCode='\\([0-9]*\\)'.*/\\1/p")
++            if [ "$package" != "$EXPECTED_PACKAGE" ]; then
++              echo "::error::Unexpected package ($package); expected $EXPECTED_PACKAGE."
++              exit 1
++            fi
++            if [ "$app_label" != "$EXPECTED_APP_LABEL" ]; then
++              echo "::error::Unexpected application label ($app_label); expected $EXPECTED_APP_LABEL."
++              exit 1
++            fi
++            if [ "$version_name" != "$EXPECTED_VERSION_NAME" ]; then
++              echo "::error::Unexpected versionName ($version_name); expected $EXPECTED_VERSION_NAME."
++              exit 1
++            fi
++            if [ "$version_code" != "$EXPECTED_VERSION_CODE" ]; then
++              echo "::error::Unexpected versionCode ($version_code); expected $EXPECTED_VERSION_CODE."
++              exit 1
++            fi
++            if [[ "$(basename "$apk")" != *-arm64-v8a*.apk ]] || ! printf '%s\n' "$badging" | grep -Fq "native-code: 'arm64-v8a'"; then
++              echo "::error::APK ABI is not arm64-v8a."
++              exit 1
++            fi
++            lib_entries=$(unzip -l "$apk" | awk '$4 ~ /^lib\// {print $4}')
++            if [ -z "$lib_entries" ] || printf '%s\n' "$lib_entries" | grep -vq '^lib/arm64-v8a/'; then
++              echo "::error::APK contains non-arm64-v8a native libs:"
++              printf '%s\n' "$lib_entries"
++              exit 1
++            fi
++            echo "Verified test1 APK: $apk (package=$package label=$app_label versionName=$version_name versionCode=$version_code signerSHA256=$cert ABI=arm64-v8a)"
++          done
++          if [ "$APK_COUNT" -ne 1 ]; then
++            echo "::error::Expected exactly one test1 arm64-v8a APK (found=$APK_COUNT)."
++            exit 1
++          fi
++
++          FINAL_APK="$APK_DIR/MyBoxTest-26.11.24-test6-arm64-v8a.apk"
++          for apk in "$APK_DIR"/*.apk; do
++            if [ "$apk" != "$FINAL_APK" ]; then
++              mv "$apk" "$FINAL_APK"
++              break
++            fi
++          done
++          test -s "$FINAL_APK"
++          sha256sum "$FINAL_APK" > "$APK_DIR/sha256sums.txt"
++          rm -f release.keystore
++          echo "APK_DIR=$APK_DIR" >> "$GITHUB_ENV"
++          {
++            echo '### MyBoxTest 26.11.24-test6 — Test artifact only'
++            echo '- Build: signed PreviewRelease; package com.ownbox.test1; existing signing certificate verified'
++            echo '- Version code: 2666; ABI: exactly one arm64-v8a APK'
++            echo "- Commit: ${GITHUB_SHA}"
++            echo '- Distribution: workflow artifact only; no tag or public GitHub Release created'
++          } >> "$GITHUB_STEP_SUMMARY"
++      - name: Upload verified test1 APK artifact
++        uses: actions/upload-artifact@v4
++        with:
++          name: MyBoxTest-26.11.24-test6-arm64-v8a
++          path: |
++            ${{ env.APK_DIR }}/MyBoxTest-26.11.24-test6-arm64-v8a.apk
++            ${{ env.APK_DIR }}/sha256sums.txt
++          if-no-files-found: error
++          retention-days: 7
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -18,7 +18,11 @@ val generateRootLicenseAsset by tasks.registering(Copy::class) {
+ android {
+     defaultConfig {
+         versionName = requireMetadata().getProperty("VERSION_NAME")
+-        versionCode = requireMetadata().getProperty("VERSION_CODE").toInt() * 5
++        // test6: versionCode 2666 is not a multiple of 5, so it cannot come from
++        // VERSION_CODE * 5 (533 * 5 = 2665). An explicit build-time override
++        // (-PoverrideVersionCode=2666) wins; without it the * 5 rule still applies.
++        versionCode = (project.findProperty("overrideVersionCode") as String?)?.toIntOrNull()
++            ?: requireMetadata().getProperty("VERSION_CODE").toInt() * 5
+     }
+     compileOptions {
+         isCoreLibraryDesugaringEnabled = true
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+@@ -285,13 +286,13 @@ object Action {
+     const val RESTART = "io.nekohasekai.sagernet.RESTART"
+ 
+     // const val SWITCH_WAKE_LOCK = "io.nekohasekai.sagernet.SWITCH_WAKELOCK"
+-    const val RESET_UPSTREAM_CONNECTIONS = "com.ownbox.app.RESET_UPSTREAM_CONNECTIONS"
+-    const val SWITCH_PERFORMANCE_MODE = "com.ownbox.app.SWITCH_PERFORMANCE_MODE"
++    const val RESET_UPSTREAM_CONNECTIONS = "com.ownbox.test1.RESET_UPSTREAM_CONNECTIONS"
++    const val SWITCH_PERFORMANCE_MODE = "com.ownbox.test1.SWITCH_PERFORMANCE_MODE"
+     const val SWITCH_NEXT = "io.nekohasekai.sagernet.SWITCH_NEXT"
+     const val SWITCH_PREVIOUS = "io.nekohasekai.sagernet.SWITCH_PREVIOUS"
+     const val SWITCH_PROFILE = "io.nekohasekai.sagernet.SWITCH_PROFILE"
+     const val REFRESH_NOTIFICATION = "io.nekohasekai.sagernet.REFRESH_NOTIFICATION"
+-    const val REFRESH_SMART_AUTO_STOP = "com.ownbox.app.REFRESH_SMART_AUTO_STOP"
+-    const val SMART_RESUME = "com.ownbox.app.SMART_RESUME"
++    const val REFRESH_SMART_AUTO_STOP = "com.ownbox.test1.REFRESH_SMART_AUTO_STOP"
++    const val SMART_RESUME = "com.ownbox.test1.SMART_RESUME"
+     const val EXTRA_PROFILE_ID = "profile_id"
+ }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgetProvider.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgetProvider.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgetProvider.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgetProvider.kt
+@@ -8,7 +8,7 @@ import android.content.Intent
+ class OwnBoxWidgetProvider : AppWidgetProvider() {
+ 
+     companion object {
+-        const val ACTION_TOGGLE = "com.ownbox.app.widget.ACTION_TOGGLE"
++        const val ACTION_TOGGLE = "com.ownbox.test1.widget.ACTION_TOGGLE"
+ 
+         fun updateWidgets(context: Context) {
+             OwnBoxWidgetHelper.updateAllWidgets(context)
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgets.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgets.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgets.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgets.kt
+@@ -21,7 +21,7 @@ import io.nekohasekai.sagernet.ui.MainActivity
+ import io.nekohasekai.sagernet.ui.NodeSelectDialogActivity
+ 
+ object OwnBoxWidgetHelper {
+-    const val ACTION_TOGGLE = "com.ownbox.app.widget.ACTION_TOGGLE"
++    const val ACTION_TOGGLE = "com.ownbox.test1.widget.ACTION_TOGGLE"
+ 
+     @Volatile
+     private var lastToggleTime = 0L
+diff --git a/app/src/main/res/xml/shortcuts.xml b/app/src/main/res/xml/shortcuts.xml
+--- a/app/src/main/res/xml/shortcuts.xml
++++ b/app/src/main/res/xml/shortcuts.xml
+@@ -8,7 +8,7 @@
+         <intent
+             android:action="android.intent.action.MAIN"
+             android:targetClass="io.nekohasekai.sagernet.QuickToggleShortcut"
+-            android:targetPackage="com.ownbox.app" />
++            android:targetPackage="com.ownbox.test1" />
+     </shortcut>
+     <shortcut
+         android:icon="@drawable/ic_qu_shadowsocks_launcher"
+@@ -18,7 +18,7 @@
+         <intent
+             android:action="android.intent.action.MAIN"
+             android:targetClass="io.nekohasekai.sagernet.ui.QuickEnableShortcut"
+-            android:targetPackage="com.ownbox.app" />
++            android:targetPackage="com.ownbox.test1" />
+     </shortcut>
+     <shortcut
+         android:icon="@drawable/ic_qu_shadowsocks_launcher"
+@@ -28,7 +28,7 @@
+         <intent
+             android:action="android.intent.action.MAIN"
+             android:targetClass="io.nekohasekai.sagernet.ui.QuickDisableShortcut"
+-            android:targetPackage="com.ownbox.app" />
++            android:targetPackage="com.ownbox.test1" />
+     </shortcut>
+     <shortcut
+         android:icon="@drawable/ic_qu_camera_launcher"
+@@ -38,6 +38,6 @@
+         <intent
+             android:action="android.intent.action.MAIN"
+             android:targetClass="io.nekohasekai.sagernet.ui.ScannerActivity"
+-            android:targetPackage="com.ownbox.app" />
++            android:targetPackage="com.ownbox.test1" />
+     </shortcut>
+ </shortcuts>
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/dashboard/DashboardManagerTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/dashboard/DashboardManagerTest.kt
+--- a/app/src/test/java/io/nekohasekai/sagernet/ui/dashboard/DashboardManagerTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/ui/dashboard/DashboardManagerTest.kt
+@@ -20,7 +20,7 @@ class DashboardManagerTest {
+         val dangerousUrls = listOf(
+             "javascript:alert(document.cookie)",
+             "JAVASCRIPT:void(0)",
+-            "file:///data/data/com.ownbox.app/databases",
++            "file:///data/data/com.ownbox.test1/databases",
+             "content://telephony/siminfo",
+             "data:text/html,<html>Evil</html>",
+             "intent:#Intent;action=android.intent.action.VIEW;end",
+diff --git a/buildSrc/src/main/kotlin/Helpers.kt b/buildSrc/src/main/kotlin/Helpers.kt
+--- a/buildSrc/src/main/kotlin/Helpers.kt
++++ b/buildSrc/src/main/kotlin/Helpers.kt
+@@ -46,6 +46,11 @@ fun Project.setupCommon() {
+         defaultConfig {
+             minSdk = 21
+             targetSdk = 35
++            // test1: arm64-only build (user requirement 2026-11-27);
++            // arm64-only is enforced by splits.abi below (include "arm64-v8a").
++            // NOTE: do NOT add ndk.abiFilters here — AGP rejects abiFilters
++            // when splits abi filters are set ("Conflicting configuration",
++            // run 45952183683 failed configuring :app for exactly this).
+         }
+         buildTypes {
+             getByName("release") {
+@@ -171,10 +176,8 @@ fun Project.setupApp() {
+             reset()
+             isEnable = true
+             isUniversalApk = false
+-            include("armeabi-v7a")
++            // test1: arm64-only (user requirement 2026-11-27); other ABIs dropped.
+             include("arm64-v8a")
+-            include("x86")
+-            include("x86_64")
+         }
+ 
+         flavorDimensions += "vendor"
+diff --git a/libcore/build.sh b/libcore/build.sh
+--- a/libcore/build.sh
++++ b/libcore/build.sh
+@@ -37,7 +37,9 @@ if [ -z "$SINGBOX_VERSION" ]; then
+ fi
+ 
+ export GOBIND=gobind-matsuri
+-"$GOPATH"/bin/gomobile-matsuri bind -v -androidapi 21 -cache "$(realpath $BUILD)" -trimpath -ldflags="-s -w -X github.com/sagernet/sing-box/constant.Version=$SINGBOX_VERSION" -tags='with_conntrack,with_quic,with_wireguard,with_utls,with_clash_api' . || exit 1
++# test1: arm64-only build (user requirement 2026-11-27); -target android/arm64
++# limits gomobile to a single ABI instead of the default all-four build.
++"$GOPATH"/bin/gomobile-matsuri bind -v -target android/arm64 -androidapi 21 -cache "$(realpath $BUILD)" -trimpath -ldflags="-s -w -X github.com/sagernet/sing-box/constant.Version=$SINGBOX_VERSION" -tags='with_conntrack,with_quic,with_wireguard,with_utls,with_clash_api' . || exit 1
+ rm -r libcore-sources.jar
+ 
+ proj=../app/libs
+diff --git a/nb4a.properties b/nb4a.properties
+--- a/nb4a.properties
++++ b/nb4a.properties
+@@ -1,6 +1,6 @@
+-PACKAGE_NAME=com.ownbox.app
+-VERSION_NAME=26.11.24
++PACKAGE_NAME=com.ownbox.test1
++VERSION_NAME=26.11.24-test6
+ PRE_VERSION_NAME=26.11.24
+-VERSION_CODE=530
++VERSION_CODE=533
+ SINGBOX_VERSION=v1.15.0-alpha.13
+ LATEST_RELEASE_VERSION=26.11.24
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -54,7 +77,7 @@
+     <string name="lan_sharing">局域网共享</string>
+     <string name="lan_sharing_disabled_sum">点击开启热点代理共享</string>
+     <string name="lan_sharing_enabled_sum">共享已开启：在 Wi-Fi 设置中将代理设为 %1$s:%2$d</string>
+-    <string name="lan_sharing_dialog_off">局域网共享当前未开启。\n\n使用步骤：\n1. 点击「开启」启用共享。\n2. 打开手机热点。\n3. 本机连接 OwnBox VPN。\n4. 其他设备连接该热点后，在 Wi-Fi 设置中手动设置代理：\n   主机名：%1$s\n   端口：%2$d\n\n无需 Root。</string>
++    <string name="lan_sharing_dialog_off">局域网共享当前未开启。\n\n使用步骤：\n1. 点击「开启」启用共享。\n2. 打开手机热点。\n3. 本机连接 MyBoxTest VPN。\n4. 其他设备连接该热点后，在 Wi-Fi 设置中手动设置代理：\n   主机名：%1$s\n   端口：%2$d\n\n无需 Root。</string>
+     <string name="lan_sharing_dialog_on">局域网共享当前已开启。\n\n热点内其他设备可使用：\n   主机名：%1$s\n   端口：%2$d\n\n在其他设备的 Wi-Fi 设置中手动设置上述代理。\n\n点击「关闭」可停止共享。</string>
+     <string name="lan_sharing_turn_on">开启</string>
+     <string name="lan_sharing_turn_off">关闭</string>
+@@ -867,7 +908,7 @@
+     <string name="auto_backup_local_sum">每日自动在应用私有存储中备份节点配置与分流规则</string>
+     <string name="subscription_enabled">启用此订阅</string>
+     <string name="subscription_disabled">已禁用此订阅</string>
+-    <string name="widget_name">OwnBox 快捷开关</string>
++    <string name="widget_name">MyBoxTest 快捷开关</string>
+     <string name="ui_settings">用户界面设置</string>
+     <string name="vpn_settings">VPN 设置</string>
+     <string name="core_settings">核心设置</string>
+@@ -880,8 +921,8 @@
+         <string name="app_icon_dynamic">动态</string>
+         <string name="app_icon_light_mode">浅色模式</string>
+         <string name="app_icon_dark_mode">深色模式</string>
+-        <string name="app_icon_old_nekobox_plus">旧版 OwnBox+</string>
+-        <string name="app_icon_nekobox">OwnBox</string>
++        <string name="app_icon_old_nekobox_plus">旧版 MyBoxTest+</string>
++        <string name="app_icon_nekobox">MyBoxTest</string>
+         <string name="app_icon_midnight">午夜</string>
+         <string name="app_icon_heavens">天空</string>
+         <string name="app_icon_black_white">黑白</string>
+@@ -889,13 +930,13 @@
+         <string name="app_icon_selected">已选择</string>
+     <string name="switch_node">切换节点</string>
+     <string name="switch_node_short">换节点</string>
+-    <string name="widget_1x1_name">OwnBox 快捷开关 (1×1)</string>
++    <string name="widget_1x1_name">MyBoxTest 快捷开关 (1×1)</string>
+     <string name="widget_1x1_desc">一键快速启停 VPN，极简小飞机水滴微件</string>
+-    <string name="widget_4x1_name">OwnBox 状态胶囊 (4×1)</string>
++    <string name="widget_4x1_name">MyBoxTest 状态胶囊 (4×1)</string>
+     <string name="widget_4x1_desc">单行状态条，实时节点显示与快速切换</string>
+-    <string name="widget_2x2_name">OwnBox 控制台 (2×2)</string>
++    <string name="widget_2x2_name">MyBoxTest 控制台 (2×2)</string>
+     <string name="widget_2x2_desc">方形控制台，状态、延迟与流速监控</string>
+-    <string name="widget_4x2_name">OwnBox 仪表盘 (4×2)</string>
++    <string name="widget_4x2_name">MyBoxTest 仪表盘 (4×2)</string>
+     <string name="widget_4x2_desc">大号全功能仪表盘，全方位网络诊断与流量看板</string>
+     <string name="proxy_mode_title">代 理 模 式</string>
+     <string name="mode_smart_routing">智能分流</string>
+@@ -1033,7 +1079,7 @@
+     <string name="show_subscription_info_card_summary">在订阅分组顶部展示流量配额、剩余与到期时间等资产卡片</string>
+     <string name="subscription_info">订阅资产信息</string>
+     <string name="cannot_delete_active_profile">正在运行的活动节点无法删除，请先断开连接或切换至其他节点。</string>
+-    <string name="ignore_battery_optimizations_summary">将 OwnBox 加入系统电池白名单，保障熄屏长效保活与防休眠掉线</string>
++    <string name="ignore_battery_optimizations_summary">将 MyBoxTest 加入系统电池白名单，保障熄屏长效保活与防休眠掉线</string>
+     <string name="already_ignoring_battery_optimizations">已成功加入电池优化白名单，长效保活已生效</string>
+     <string name="action_not_supported">当前设备不支持此操作</string>
+     <string name="custom_color_title">自定义主题色 (HEX / RGB)</string>
+@@ -1283,7 +1329,7 @@
+     <string name="notification_permission">通知</string>
+     <string name="notification_permission_allowed">已允许</string>
+     <string name="notification_permission_blocked">已阻止：服务通知及其按钮被隐藏。点按以允许。</string>
+-    <string name="notification_permission_rationale">VPN 运行时 OwnBox 会显示带停止与切换服务器按钮的通知。请允许通知以查看它。</string>
++    <string name="notification_permission_rationale">VPN 运行时 MyBoxTest 会显示带停止与切换服务器按钮的通知。请允许通知以查看它。</string>
+     <string name="notification_previous">上一个</string>
+     <string name="notification_switch">切换…</string>
+     <string name="notification_switching">切换中…</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name" translatable="false">OwnBox</string>
+-    <string name="app_name_long" translatable="false">OwnBox for Android</string>
++    <string name="app_name" translatable="false">MyBoxTest</string>
++    <string name="app_name_long" translatable="false">MyBoxTest for Android</string>
+     <string name="app_desc">The universal proxy toolchain for Android, written in Kotlin.</string>
+     <string name="project">Project</string>
+     <string name="github">Source code</string>
+@@ -80,7 +104,7 @@
+     <string name="lan_sharing">LAN Sharing</string>
+     <string name="lan_sharing_disabled_sum">Tap to enable hotspot proxy sharing</string>
+     <string name="lan_sharing_enabled_sum">Sharing enabled: set proxy %1$s:%2$d in Wi-Fi settings</string>
+-    <string name="lan_sharing_dialog_off">LAN Sharing is currently disabled.\n\n1. Tap \"Turn On\" to enable.\n2. Enable the phone hotspot.\n3. Connect your device to OwnBox VPN.\n4. On the other device, connect to this hotspot, then set Manual Proxy in Wi-Fi settings:\n   Hostname: %1$s\n   Port: %2$d\n\nNo root required.</string>
++    <string name="lan_sharing_dialog_off">LAN Sharing is currently disabled.\n\n1. Tap \"Turn On\" to enable.\n2. Enable the phone hotspot.\n3. Connect your device to MyBoxTest VPN.\n4. On the other device, connect to this hotspot, then set Manual Proxy in Wi-Fi settings:\n   Hostname: %1$s\n   Port: %2$d\n\nNo root required.</string>
+     <string name="lan_sharing_dialog_on">LAN Sharing is currently ON.\n\nOther devices on the hotspot can use:\n   Hostname: %1$s\n   Port: %2$d\n\nSet Manual Proxy in Wi-Fi settings on the other device.\n\nTap \"Turn Off\" to disable sharing.</string>
+     <string name="lan_sharing_turn_on">Turn On</string>
+     <string name="lan_sharing_turn_off">Turn Off</string>
+@@ -127,7 +151,7 @@
+     <string name="lan_sharing_copied_port">Copied Port: %1$d</string>
+     <string name="lan_sharing_restarting_service">Applying LAN sharing settings and restarting core...</string>
+     <string name="lan_sharing_tutorial_title">LAN Sharing Setup Guide</string>
+-    <string name="lan_sharing_tutorial_content"><![CDATA[【LAN Sharing Setup Guide】\n\n📌 Why Method A vs Method B?\n• Method A (Phone Hotspot): This phone turns on personal hotspot, client devices connect to this hotspot. This is the most common and reliable method!\n• Method B (Same Wi-Fi): Neither device creates a hotspot; both are connected to the same Wi-Fi router.\n💡 Note: Phones supporting Wi-Fi sharing can have both Wi-Fi and Hotspot active simultaneously. If other devices connect to your hotspot, always use Method A\'s IP!\n\n────────────────\n\n📌 Method 1: Phone Hotspot Sharing (Recommended)\n1. Enable [LAN Sharing] switch in this page.\n2. Turn on personal hotspot on this phone, and connect to OwnBox VPN.\n3. On the client device (Phone, PC, Switch, etc.), connect to this hotspot Wi-Fi.\n4. Open the Wi-Fi settings / Advanced options of that hotspot:\n   ⚠️ CRITICAL NOTE (Avoid Common Mistakes):\n   Keep [IP Settings] on [DHCP]! Do NOT change to Static IP, or connection will fail!\n   ✅ Correct Setting Location:\n   Find [Proxy], and change it from [None] to [Manual]:\n   • Proxy Hostname: enter the Hotspot IP (e.g. 192.168.43.1). Do NOT append :2080 or port number!\n   • Proxy Port: enter 2080 (or your customized port).\n   • Bypass / No proxy: leave blank or keep default.\n5. Save Wi-Fi settings. The client device can now enjoy VPN proxy without root!\n\n────────────────\n\n📌 Method 2: Same Wi-Fi Sharing (e.g. PC or Smart TV on same home Wi-Fi)\n1. Connect both devices to the same Wi-Fi router.\n2. In client device proxy settings:\n   • Hostname: enter the Local Wi-Fi IPv4 address shown in Method B.\n   • Port: enter 2080.\n   Save to use shared proxy.]]></string>
++    <string name="lan_sharing_tutorial_content"><![CDATA[【LAN Sharing Setup Guide】\n\n📌 Why Method A vs Method B?\n• Method A (Phone Hotspot): This phone turns on personal hotspot, client devices connect to this hotspot. This is the most common and reliable method!\n• Method B (Same Wi-Fi): Neither device creates a hotspot; both are connected to the same Wi-Fi router.\n💡 Note: Phones supporting Wi-Fi sharing can have both Wi-Fi and Hotspot active simultaneously. If other devices connect to your hotspot, always use Method A\'s IP!\n\n────────────────\n\n📌 Method 1: Phone Hotspot Sharing (Recommended)\n1. Enable [LAN Sharing] switch in this page.\n2. Turn on personal hotspot on this phone, and connect to MyBoxTest VPN.\n3. On the client device (Phone, PC, Switch, etc.), connect to this hotspot Wi-Fi.\n4. Open the Wi-Fi settings / Advanced options of that hotspot:\n   ⚠️ CRITICAL NOTE (Avoid Common Mistakes):\n   Keep [IP Settings] on [DHCP]! Do NOT change to Static IP, or connection will fail!\n   ✅ Correct Setting Location:\n   Find [Proxy], and change it from [None] to [Manual]:\n   • Proxy Hostname: enter the Hotspot IP (e.g. 192.168.43.1). Do NOT append :2080 or port number!\n   • Proxy Port: enter 2080 (or your customized port).\n   • Bypass / No proxy: leave blank or keep default.\n5. Save Wi-Fi settings. The client device can now enjoy VPN proxy without root!\n\n────────────────\n\n📌 Method 2: Same Wi-Fi Sharing (e.g. PC or Smart TV on same home Wi-Fi)\n1. Connect both devices to the same Wi-Fi router.\n2. In client device proxy settings:\n   • Hostname: enter the Local Wi-Fi IPv4 address shown in Method B.\n   • Port: enter 2080.\n   Save to use shared proxy.]]></string>
+     <string name="lan_sharing_invalid_port">Please enter a valid port between 1024 and 65535</string>
+     <string name="action_refresh">Refresh</string>
+     <string name="action_edit">Edit</string>
+@@ -960,7 +1002,7 @@
+     <string name="auto_backup_local_sum">Automatically back up profiles daily to local storage</string>
+     <string name="subscription_enabled">Subscription enabled</string>
+     <string name="subscription_disabled">Subscription disabled</string>
+-    <string name="widget_name">OwnBox Quick Switch</string>
++    <string name="widget_name">MyBoxTest Quick Switch</string>
+     <string name="ui_settings">User Interface Settings</string>
+     <string name="vpn_settings">VPN Settings</string>
+     <string name="core_settings">Core Settings</string>
+@@ -973,8 +1015,8 @@
+         <string name="app_icon_dynamic">Dynamic</string>
+         <string name="app_icon_light_mode">Light mode</string>
+         <string name="app_icon_dark_mode">Dark mode</string>
+-        <string name="app_icon_old_nekobox_plus">Old OwnBox+</string>
+-        <string name="app_icon_nekobox" translatable="false">OwnBox</string>
++        <string name="app_icon_old_nekobox_plus">Old MyBoxTest+</string>
++        <string name="app_icon_nekobox" translatable="false">MyBoxTest</string>
+         <string name="app_icon_midnight">Midnight</string>
+         <string name="app_icon_heavens">Heavens</string>
+         <string name="app_icon_black_white">Black and White</string>
+@@ -982,13 +1024,13 @@
+         <string name="app_icon_selected">Selected</string>
+     <string name="switch_node">Switch Node</string>
+     <string name="switch_node_short">Switch</string>
+-    <string name="widget_1x1_name">OwnBox Quick Toggle (1x1)</string>
++    <string name="widget_1x1_name">MyBoxTest Quick Toggle (1x1)</string>
+     <string name="widget_1x1_desc">One-tap VPN toggle with liquid glass droplet</string>
+-    <string name="widget_4x1_name">OwnBox Status Capsule (4x1)</string>
++    <string name="widget_4x1_name">MyBoxTest Status Capsule (4x1)</string>
+     <string name="widget_4x1_desc">Live node info and fast switching capsule</string>
+-    <string name="widget_2x2_name">OwnBox Console (2x2)</string>
++    <string name="widget_2x2_name">MyBoxTest Console (2x2)</string>
+     <string name="widget_2x2_desc">Compact dashboard with latency and speed</string>
+-    <string name="widget_4x2_name">OwnBox Dashboard (4x2)</string>
++    <string name="widget_4x2_name">MyBoxTest Dashboard (4x2)</string>
+     <string name="widget_4x2_desc">Full-featured network dashboard with live stats</string>
+     <string name="proxy_mode_title">Proxy Mode</string>
+     <string name="mode_smart_routing">Smart Routing</string>
+@@ -1369,7 +1416,7 @@
+     <string name="notification_permission">Notifications</string>
+     <string name="notification_permission_allowed">Allowed</string>
+     <string name="notification_permission_blocked">Blocked: the service notification and its buttons are hidden. Tap to allow.</string>
+-    <string name="notification_permission_rationale">OwnBox shows a notification while the VPN runs, with buttons to stop it and to switch servers. Allow notifications to see it.</string>
++    <string name="notification_permission_rationale">MyBoxTest shows a notification while the VPN runs, with buttons to stop it and to switch servers. Allow notifications to see it.</string>
+     <string name="asset_set_active">Set as Active</string>
+     <string name="asset_active_badge">In Use</string>
+     <string name="asset_set_active_success">Set %1$s as active database</string>

@@ -1,0 +1,64 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
+@@ -891,12 +1075,21 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+         val base = if (res.matchedCandidateCount <= 0) {
+             getString(R.string.balancer_match_summary_empty)
+         } else {
+-            getString(
++            val text = getString(
+                 resId,
+                 res.matchedCandidateCount,
+                 res.availableCount,
+                 res.totalCount,
+             )
++            if (type == BalancerBean.TYPE_MIXED) {
++                text + getString(
++                    R.string.balancer_preview_summary_mixed_extra,
++                    res.groupMatchedCount,
++                    res.extraAddedCount,
++                )
++            } else {
++                text
++            }
+         }
+         return if (res.hasRegexError) {
+             getString(R.string.balancer_match_summary_regex_error, base)
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -1026,6 +1071,7 @@
+     <string name="balancer_use_front_proxy_overridden_sum">已配置下方的自定义前置代理，将优先使用自定义前置代理。</string>
+     <string name="balancer_use_landing_proxy">沿用成员所在分组的落地代理</string>
+     <string name="balancer_use_landing_proxy_sum">默认关闭：忽略成员各自所属分组的落地代理；开启后将沿用。</string>
++    <string name="balancer_tolerance_unit">容差单位</string>
+     <string name="balancer_name_exclude">节点名称排除 (正则)</string>
+     <string name="balancer_name_include">节点名称包含 (正则)</string>
+ 
+@@ -1410,6 +1432,7 @@
+     <string name="balancer_preview_summary">所选分组 %1$d 个配置中有 %2$d 个可用；已全部纳入 %3$d 个。</string>
+     <string name="balancer_preview_summary_list">已选列表 %1$d 个配置中有 %2$d 个可用；已全部纳入 %3$d 个。</string>
+     <string name="balancer_preview_summary_mixed">混搭池 %1$d 个配置中有 %2$d 个可用；已全部纳入 %3$d 个。</string>
++    <string name="balancer_preview_summary_mixed_extra">其中分组 %1$d 个，额外散装 %2$d 个。</string>
+     <string name="balancer_advanced_title">高级</string>
+     <string name="balancer_advanced_show">显示高级选项</string>
+     <string name="balancer_advanced_hide">隐藏高级选项</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1119,6 +1165,7 @@
+     <string name="balancer_use_front_proxy_overridden_sum">Overridden because a custom Front Proxy is selected below.</string>
+     <string name="balancer_use_landing_proxy">Follow Member Group Landing Proxy</string>
+     <string name="balancer_use_landing_proxy_sum">Off by default: ignores member group landing proxies. Turn on to keep each member group\'s landing proxy.</string>
++    <string name="balancer_tolerance_unit">Tolerance Unit (Unit)</string>
+     <string name="balancer_name_exclude">Name Exclusion (Regex)</string>
+     <string name="balancer_name_include">Name Inclusion (Regex)</string>
+     <string name="selected_count">Selected %d items</string>
+@@ -1489,6 +1512,7 @@
+     <string name="balancer_preview_summary">%2$d of %1$d profiles in group available; all %3$d will be included.</string>
+     <string name="balancer_preview_summary_list">%2$d of %1$d selected profiles available; all %3$d will be included.</string>
+     <string name="balancer_preview_summary_mixed">%2$d of %1$d mixed profiles available; all %3$d will be included.</string>
++    <string name="balancer_preview_summary_mixed_extra"> Group: %1$d, extra loose nodes: %2$d.</string>
+     <string name="balancer_advanced_title">Advanced</string>
+     <string name="balancer_advanced_show">Show advanced options</string>
+     <string name="balancer_advanced_hide">Hide advanced options</string>

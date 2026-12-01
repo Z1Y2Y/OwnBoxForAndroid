@@ -1,0 +1,710 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+@@ -242,6 +242,7 @@ object Key {
+     const val GLOBAL_MODE = "globalMode"
+     const val SMART_MODE = "smartMode"
+     const val SMART_ROUTE_COUNTRY = "smartRouteCountry"
++    const val SMART_APP_POLICIES = "smartAppPolicies"
+     const val BLOCK_QUIC = "blockQuic"
+     const val SMART_AUTO_STOP = "smartAutoStop"
+     const val SMART_AUTO_STOP_NETWORKS = "smartAutoStopNetworks"
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt
+@@ -192,6 +192,14 @@ class VpnService : BaseVpnService(),
+         val packageName = packageName
+         val proxyApps = DataStore.proxyApps
+         var bypass = DataStore.bypass
++        // MyBox per-app overrides: only honoured in Smart Routing mode. Explicitly managed
++        // apps must enter the VPN so their route action (incl. FORCE_DIRECT) is applied
++        // by the higher-priority app route rather than bypassing route/DNS processing.
++        val smartAppPolicies = if (DataStore.smartMode && !DataStore.globalMode) {
++            io.nekohasekai.sagernet.route.PerAppRoutePolicies.decode(DataStore.smartAppPolicies)
++        } else {
++            emptyMap()
++        }
+         val needBypassRootUid = data.proxy!!.config.trafficMap.values.any {
+             it[0].hysteriaBean?.protocol == HysteriaBean.PROTOCOL_FAKETCP
+         }
+@@ -223,6 +231,16 @@ class VpnService : BaseVpnService(),
+                 bypass = false
+             }
+ 
++            if (smartAppPolicies.isNotEmpty()) {
++                val adjusted = io.nekohasekai.sagernet.route.PerAppRoutePolicies.adjustVpnSelection(
++                    baseSelection = individual,
++                    overrides = smartAppPolicies,
++                    bypassMode = bypass,
++                )
++                individual.clear()
++                individual.addAll(adjusted)
++            }
++
+             // In whitelist mode (proxyApps enabled, !bypass), if Google Play Store is selected,
+             // automatically ensure DownloadManager, Xiaomi download provider, and Google services are allowed into VPN
+             // so download tasks never bypass the TUN or leak to direct cellular/wifi.
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+@@ -623,6 +628,9 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+ 
+     var globalMode by configurationStore.boolean(Key.GLOBAL_MODE)
+     var smartMode by configurationStore.boolean(Key.SMART_MODE) { false }
++    // Per-app Smart Routing overrides, `package.name=policy` lines (see PerAppRoutePolicy).
++    // Only honoured while Smart Routing is active; empty by default.
++    var smartAppPolicies by configurationStore.string(Key.SMART_APP_POLICIES) { "" }
+     var smartRouteCountry by configurationStore.string(Key.SMART_ROUTE_COUNTRY) { "cn" }
+ 
+     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/route/PerAppRoutePolicy.kt b/app/src/main/java/io/nekohasekai/sagernet/route/PerAppRoutePolicy.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/io/nekohasekai/sagernet/route/PerAppRoutePolicy.kt
+@@ -0,0 +1,78 @@
++package io.nekohasekai.sagernet.route
++
++/**
++ * Additive per-app overrides used only while Smart Routing is active.
++ * A missing entry intentionally preserves the legacy app-list behavior.
++ */
++enum class PerAppRoutePolicy(val storageValue: String) {
++    FOLLOW_SMART("follow_smart"),
++    FORCE_PROXY("force_proxy"),
++    FORCE_DIRECT("force_direct");
++
++    companion object {
++        fun fromStorage(value: String): PerAppRoutePolicy? =
++            entries.firstOrNull { it.storageValue == value }
++    }
++}
++
++object PerAppRoutePolicies {
++    /** Parse `package.name=policy` lines without touching legacy app-list preferences. */
++    fun decode(serialized: String): LinkedHashMap<String, PerAppRoutePolicy> {
++        val result = LinkedHashMap<String, PerAppRoutePolicy>()
++        serialized.lineSequence().forEach { line ->
++            val separator = line.indexOf('=')
++            if (separator <= 0 || separator == line.lastIndex) return@forEach
++            val packageName = line.substring(0, separator).trim()
++            val policy = PerAppRoutePolicy.fromStorage(line.substring(separator + 1).trim())
++            if (packageName.isNotEmpty() && policy != null) result[packageName] = policy
++        }
++        return result
++    }
++
++    fun encode(policies: Map<String, PerAppRoutePolicy>): String =
++        policies.toSortedMap().entries.joinToString("\n") { (packageName, policy) ->
++            "$packageName=${policy.storageValue}"
++        }
++
++    /** Keep packages sharing an Android UID on one policy because VPN capture is UID-scoped. */
++    fun updateUidGroup(
++        existing: Map<String, PerAppRoutePolicy>,
++        packageNames: Set<String>,
++        policy: PerAppRoutePolicy?,
++    ): LinkedHashMap<String, PerAppRoutePolicy> = LinkedHashMap(existing).apply {
++        for (packageName in packageNames) {
++            if (policy == null) remove(packageName) else put(packageName, policy)
++        }
++    }
++
++    /**
++     * Resolve an explicit override first. With no override, translate the old selected-app list
++     * exactly as before: selected apps are forced direct in bypass mode and forced proxy otherwise.
++     */
++    fun effective(
++        packageName: String,
++        overrides: Map<String, PerAppRoutePolicy>,
++        legacySelectedPackages: Set<String>,
++        proxyAppsEnabled: Boolean,
++        bypassMode: Boolean,
++    ): PerAppRoutePolicy? = overrides[packageName] ?:
++        if (proxyAppsEnabled && packageName in legacySelectedPackages) {
++            if (bypassMode) PerAppRoutePolicy.FORCE_DIRECT else PerAppRoutePolicy.FORCE_PROXY
++        } else {
++            null
++        }
++
++    /**
++     * Ensure explicitly managed apps enter the VPN. Their route action (including FORCE_DIRECT)
++     * must be applied by the higher-priority app route rather than bypassing route/DNS processing.
++     */
++    fun adjustVpnSelection(
++        baseSelection: Set<String>,
++        overrides: Map<String, PerAppRoutePolicy>,
++        bypassMode: Boolean,
++    ): Set<String> = baseSelection.toMutableSet().apply {
++        for (packageName in overrides.keys) {
++            if (bypassMode) remove(packageName) else add(packageName)
++        }
++    }
++}
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt b/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
+@@ -436,6 +436,10 @@ object SmartRouteRules {
+                 .filter { it.isNotEmpty() }
+                 .toSet()
+         }.getOrDefault(emptySet()),
++        // MyBox per-app overrides; only honoured by callers in Smart Routing mode.
++        appPolicies: Map<String, PerAppRoutePolicy> = runCatching {
++            PerAppRoutePolicies.decode(DataStore.smartAppPolicies)
++        }.getOrDefault(emptyMap()),
+     ): Pair<Set<String>, Set<String>> {
+         val normCountry = country.trim().lowercase().ifBlank { "cn" }
+         val explicitDomestic = domesticExplicitPackages(normCountry)
+@@ -497,6 +501,28 @@ object SmartRouteRules {
+             }
+         }
+ 
++        // Explicit Smart-mode per-app policies override country classification and legacy
++        // selections. Missing entries leave the stored legacy settings untouched.
++        // FOLLOW_SMART removes the app from both sets so it falls through to domain/IP rules.
++        for ((pkg, policy) in appPolicies) {
++            if (pkg in SYSTEM_EXCLUDED_PACKAGES || pkg in BROWSER_AND_HYBRID_PACKAGES) continue
++            if (installedPackages.isNotEmpty() && pkg !in installedPackages) continue
++            when (policy) {
++                PerAppRoutePolicy.FOLLOW_SMART -> {
++                    resolvedDomestic.remove(pkg)
++                    resolvedForeign.remove(pkg)
++                }
++                PerAppRoutePolicy.FORCE_PROXY -> {
++                    resolvedDomestic.remove(pkg)
++                    resolvedForeign.add(pkg)
++                }
++                PerAppRoutePolicy.FORCE_DIRECT -> {
++                    resolvedForeign.remove(pkg)
++                    resolvedDomestic.add(pkg)
++                }
++            }
++        }
++
+         return Pair(resolvedDomestic, resolvedForeign)
+     }
+ 
+@@ -515,10 +541,42 @@ object SmartRouteRules {
+      * 5. 本国 IP 段 (geoip:<country>) -> 直连
+      * 6. 其余未命中流量由 route.final 兜底走主代理节点
+      */
+-    fun buildSmartRules(rawCountry: String = "cn"): List<RuleEntity> {
++    fun buildSmartRules(
++        rawCountry: String = "cn",
++        appPolicies: Map<String, PerAppRoutePolicy> = runCatching {
++            PerAppRoutePolicies.decode(DataStore.smartAppPolicies)
++        }.getOrDefault(emptyMap()),
++    ): List<RuleEntity> {
+         val country = rawCountry.trim().lowercase().ifBlank { "cn" }
+         val rules = ArrayList<RuleEntity>()
+ 
++        // Explicit force policies must precede every destination exception and automatic rule.
++        val (domesticApps, foreignApps) = classifyApps(country, appPolicies = appPolicies)
++        val forceProxyPackages = appPolicies.filterValues { it == PerAppRoutePolicy.FORCE_PROXY }.keys
++            .intersect(foreignApps)
++        val forceDirectPackages = appPolicies.filterValues { it == PerAppRoutePolicy.FORCE_DIRECT }.keys
++            .intersect(domesticApps)
++        if (forceProxyPackages.isNotEmpty()) {
++            rules.add(
++                RuleEntity(
++                    name = "Smart-Force-Proxy-Apps",
++                    packages = forceProxyPackages,
++                    outbound = 0L,
++                    enabled = true
++                )
++            )
++        }
++        if (forceDirectPackages.isNotEmpty()) {
++            rules.add(
++                RuleEntity(
++                    name = "Smart-Force-Direct-Apps",
++                    packages = forceDirectPackages,
++                    outbound = -1L,
++                    enabled = true
++                )
++            )
++        }
++
+         // 1. Google Play 商店专线保护（防止被 .cn 等后缀直连规则误伤）
+         rules.add(
+             RuleEntity(
+@@ -543,22 +601,24 @@ object SmartRouteRules {
+         )
+ 
+         // 2. 应用级智能识别：国外软件走代理，本国软件走直连（浏览器与混合应用自动穿透到域名/IP 层）
+-        val (domesticApps, foreignApps) = classifyApps(country)
+-        if (foreignApps.isNotEmpty()) {
++        // Automatic sets exclude explicitly forced apps (already covered by the rules above).
++        val automaticForeignApps = foreignApps - forceProxyPackages
++        val automaticDomesticApps = domesticApps - forceDirectPackages
++        if (automaticForeignApps.isNotEmpty()) {
+             rules.add(
+                 RuleEntity(
+                     name = "Smart-Foreign-Apps",
+-                    packages = foreignApps,
++                    packages = automaticForeignApps,
+                     outbound = 0L,
+                     enabled = true
+                 )
+             )
+         }
+-        if (domesticApps.isNotEmpty()) {
++        if (automaticDomesticApps.isNotEmpty()) {
+             rules.add(
+                 RuleEntity(
+                     name = "Smart-Domestic-Apps-$country",
+-                    packages = domesticApps,
++                    packages = automaticDomesticApps,
+                     outbound = -1L,
+                     enabled = true
+                 )
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/AppManagerActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/AppManagerActivity.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/AppManagerActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/AppManagerActivity.kt
+@@ -36,6 +36,8 @@ import io.nekohasekai.sagernet.database.DataStore
+ import io.nekohasekai.sagernet.databinding.LayoutAppsBinding
+ import io.nekohasekai.sagernet.databinding.LayoutAppsItemBinding
+ import io.nekohasekai.sagernet.ktx.Logs
++import io.nekohasekai.sagernet.route.PerAppRoutePolicies
++import io.nekohasekai.sagernet.route.PerAppRoutePolicy
+ import io.nekohasekai.sagernet.ktx.app
+ import io.nekohasekai.sagernet.ktx.crossFadeFrom
+ import io.nekohasekai.sagernet.ktx.onMainDispatcher
+@@ -81,6 +83,7 @@ class AppManagerActivity : ThemedActivity() {
+ 
+         init {
+             binding.root.setOnClickListener(this)
++            binding.policy.setOnClickListener { showSmartRoutePolicyDialog(item) }
+         }
+ 
+         fun bind(app: ProxiedApp) {
+@@ -92,6 +95,7 @@ class AppManagerActivity : ThemedActivity() {
+             }
+             binding.title.text = app.name
+             binding.desc.text = "${app.packageName} (${app.uid})"
++            binding.policy.text = smartRoutePolicyLabel(app)
+             binding.itemcheck.isChecked = isProxiedApp(app)
+         }
+ 
+@@ -230,6 +234,55 @@ class AppManagerActivity : ThemedActivity() {
+ 
+     private fun isProxiedApp(app: ProxiedApp) = proxiedUids[app.uid]
+ 
++    private var smartPolicies = LinkedHashMap<String, PerAppRoutePolicy>()
++
++    private fun smartRoutePolicyLabel(app: ProxiedApp): String = getString(
++        when (smartPolicies[app.packageName]) {
++            PerAppRoutePolicy.FOLLOW_SMART -> R.string.app_route_policy_status_follow
++            PerAppRoutePolicy.FORCE_PROXY -> R.string.app_route_policy_status_proxy
++            PerAppRoutePolicy.FORCE_DIRECT -> R.string.app_route_policy_status_direct
++            null -> R.string.app_route_policy_status_inherit
++        }
++    )
++
++    private fun showSmartRoutePolicyDialog(app: ProxiedApp) {
++        val options = arrayOf(
++            getString(R.string.app_route_policy_option_inherit),
++            getString(R.string.app_route_policy_option_follow),
++            getString(R.string.app_route_policy_option_proxy),
++            getString(R.string.app_route_policy_option_direct),
++        )
++        val selected = when (smartPolicies[app.packageName]) {
++            PerAppRoutePolicy.FOLLOW_SMART -> 1
++            PerAppRoutePolicy.FORCE_PROXY -> 2
++            PerAppRoutePolicy.FORCE_DIRECT -> 3
++            null -> 0
++        }
++        MaterialAlertDialogBuilder(this)
++            .setTitle(getString(R.string.app_route_policy_dialog_title, app.name))
++            .setSingleChoiceItems(options, selected) { dialog, which ->
++                val policy = when (which) {
++                    0 -> null
++                    1 -> PerAppRoutePolicy.FOLLOW_SMART
++                    2 -> PerAppRoutePolicy.FORCE_PROXY
++                    3 -> PerAppRoutePolicy.FORCE_DIRECT
++                    else -> return@setSingleChoiceItems
++                }
++                // Apps sharing one Android UID are captured together by the VPN,
++                // so they always share one policy.
++                val uidPackages = apps.asSequence()
++                    .filter { it.uid == app.uid }
++                    .map { it.packageName }
++                    .toSet()
++                smartPolicies = PerAppRoutePolicies.updateUidGroup(smartPolicies, uidPackages, policy)
++                DataStore.smartAppPolicies = PerAppRoutePolicies.encode(smartPolicies)
++                appsAdapter.notifyDataSetChanged()
++                dialog.dismiss()
++            }
++            .setNegativeButton(android.R.string.cancel, null)
++            .show()
++    }
++
+     @UiThread
+     private fun loadApps() {
+         loader?.cancel()
+@@ -323,6 +376,7 @@ class AppManagerActivity : ThemedActivity() {
+         }
+ 
+         instance = this
++        smartPolicies = PerAppRoutePolicies.decode(DataStore.smartAppPolicies)
+         loadApps()
+     }
+ 
+diff --git a/app/src/main/res/layout/layout_apps.xml b/app/src/main/res/layout/layout_apps.xml
+--- a/app/src/main/res/layout/layout_apps.xml
++++ b/app/src/main/res/layout/layout_apps.xml
+@@ -80,6 +80,17 @@
+ 
+                         </com.google.android.material.chip.ChipGroup>
+ 
++                        <TextView
++                            android:layout_width="match_parent"
++                            android:layout_height="wrap_content"
++                            android:paddingStart="4dp"
++                            android:paddingTop="2dp"
++                            android:paddingEnd="4dp"
++                            android:paddingBottom="4dp"
++                            android:text="@string/smart_app_route_policy_summary"
++                            android:textColor="?android:attr/textColorSecondary"
++                            android:textSize="12sp" />
++
+                         <LinearLayout
+                             android:layout_width="wrap_content"
+                             android:layout_height="wrap_content"
+diff --git a/app/src/main/res/layout/layout_apps_item.xml b/app/src/main/res/layout/layout_apps_item.xml
+--- a/app/src/main/res/layout/layout_apps_item.xml
++++ b/app/src/main/res/layout/layout_apps_item.xml
+@@ -56,6 +56,18 @@
+                 android:textSize="12sp"
+                 tools:text="com.package.name (10000)" />
+ 
++            <TextView
++                android:id="@+id/policy"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:background="?attr/selectableItemBackground"
++                android:clickable="true"
++                android:focusable="true"
++                android:paddingTop="4dp"
++                android:textColor="?attr/colorPrimary"
++                android:textSize="12sp"
++                tools:text="Smart: follow domain/IP rules" />
++
+         </LinearLayout>
+ 
+         <androidx.appcompat.widget.SwitchCompat
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/route/PerAppRoutePolicyTest.kt b/app/src/test/java/io/nekohasekai/sagernet/route/PerAppRoutePolicyTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/route/PerAppRoutePolicyTest.kt
+@@ -0,0 +1,126 @@
++package io.nekohasekai.sagernet.route
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class PerAppRoutePolicyTest {
++    @Test
++    fun missingNewSettingLeavesLegacySelectionSemanticsUnchanged() {
++        val packageName = "com.example.app"
++        val policies = PerAppRoutePolicies.decode("")
++        val legacySelected = setOf(packageName)
++
++        assertTrue(policies.isEmpty())
++        assertEquals(
++            PerAppRoutePolicy.FORCE_PROXY,
++            PerAppRoutePolicies.effective(packageName, policies, legacySelected, true, false),
++        )
++        assertEquals(
++            PerAppRoutePolicy.FORCE_DIRECT,
++            PerAppRoutePolicies.effective(packageName, policies, legacySelected, true, true),
++        )
++        assertNull(PerAppRoutePolicies.effective(packageName, policies, legacySelected, false, false))
++        assertNull(PerAppRoutePolicies.effective("com.example.other", policies, legacySelected, true, false))
++    }
++
++    @Test
++    fun explicitPolicyOverridesLegacySelectionWithoutRewritingIt() {
++        val packageName = "com.example.browser"
++        val policies = mapOf(packageName to PerAppRoutePolicy.FOLLOW_SMART)
++
++        assertEquals(
++            PerAppRoutePolicy.FOLLOW_SMART,
++            PerAppRoutePolicies.effective(packageName, policies, setOf(packageName), true, false),
++        )
++        // The new setting serializes only the explicit override; legacy individual/bypass keys are not inputs.
++        assertEquals("com.example.browser=follow_smart", PerAppRoutePolicies.encode(policies))
++    }
++
++    @Test
++    fun explicitForcePoliciesOverrideLegacyProxyOrBypassMode() {
++        val packageName = "com.example.app"
++        assertEquals(
++            PerAppRoutePolicy.FORCE_DIRECT,
++            PerAppRoutePolicies.effective(
++                packageName,
++                mapOf(packageName to PerAppRoutePolicy.FORCE_DIRECT),
++                setOf(packageName),
++                proxyAppsEnabled = true,
++                bypassMode = false,
++            ),
++        )
++        assertEquals(
++            PerAppRoutePolicy.FORCE_PROXY,
++            PerAppRoutePolicies.effective(
++                packageName,
++                mapOf(packageName to PerAppRoutePolicy.FORCE_PROXY),
++                setOf(packageName),
++                proxyAppsEnabled = true,
++                bypassMode = true,
++            ),
++        )
++    }
++
++    @Test
++    fun policyStorageRoundTripsAndIgnoresUnknownEntries() {
++        val policies = linkedMapOf(
++            "com.example.browser" to PerAppRoutePolicy.FOLLOW_SMART,
++            "com.example.proxy" to PerAppRoutePolicy.FORCE_PROXY,
++            "com.example.direct" to PerAppRoutePolicy.FORCE_DIRECT,
++        )
++        val serialized = PerAppRoutePolicies.encode(policies)
++        val decoded = PerAppRoutePolicies.decode("$serialized\ninvalid=line\ncom.example.unknown=future")
++
++        assertEquals(policies, decoded)
++    }
++
++    @Test
++    fun allExplicitPoliciesEnterVpnSoTheirRouteAndDnsActionsCanApply() {
++        val policies = mapOf(
++            "com.example.follow" to PerAppRoutePolicy.FOLLOW_SMART,
++            "com.example.proxy" to PerAppRoutePolicy.FORCE_PROXY,
++            "com.example.direct" to PerAppRoutePolicy.FORCE_DIRECT,
++        )
++
++        val bypassList = PerAppRoutePolicies.adjustVpnSelection(
++            baseSelection = setOf("com.example.direct", "com.example.legacy"),
++            overrides = policies,
++            bypassMode = true,
++        )
++        assertFalse("follow-smart app must be captured", "com.example.follow" in bypassList)
++        assertFalse("force-proxy app must be captured", "com.example.proxy" in bypassList)
++        assertFalse("force-direct app must be captured for its app route", "com.example.direct" in bypassList)
++        assertTrue("legacy bypass selection remains", "com.example.legacy" in bypassList)
++
++        val allowList = PerAppRoutePolicies.adjustVpnSelection(
++            baseSelection = setOf("com.example.legacy", "com.example.direct"),
++            overrides = policies,
++            bypassMode = false,
++        )
++        assertTrue("follow-smart app must be allowed into VPN", "com.example.follow" in allowList)
++        assertTrue("force-proxy app must be allowed into VPN", "com.example.proxy" in allowList)
++        assertTrue("force-direct app must be allowed into VPN for its app route", "com.example.direct" in allowList)
++        assertTrue("legacy allow selection remains", "com.example.legacy" in allowList)
++    }
++
++    @Test
++    fun updatingOnePackageUpdatesItsWholeSharedUidGroup() {
++        val initial = mapOf("com.example.old" to PerAppRoutePolicy.FORCE_DIRECT)
++        val updated = PerAppRoutePolicies.updateUidGroup(
++            existing = initial,
++            packageNames = setOf("com.example.app", "com.example.shared"),
++            policy = PerAppRoutePolicy.FOLLOW_SMART,
++        )
++
++        assertEquals(PerAppRoutePolicy.FOLLOW_SMART, updated["com.example.app"])
++        assertEquals(PerAppRoutePolicy.FOLLOW_SMART, updated["com.example.shared"])
++        assertEquals(PerAppRoutePolicy.FORCE_DIRECT, updated["com.example.old"])
++
++        val reset = PerAppRoutePolicies.updateUidGroup(updated, setOf("com.example.app", "com.example.shared"), null)
++        assertFalse(reset.containsKey("com.example.app"))
++        assertFalse(reset.containsKey("com.example.shared"))
++    }
++}
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -14,9 +14,32 @@
+     <string name="quick_toggle">切换</string>
+     <string name="quick_enable">启用</string>
+     <string name="quick_disable">禁用</string>
+-    <!-- group -->
+     <string name="group_name">分组名</string>
+     <string name="group_update">更新</string>
++    <string name="action_paste">粘贴</string>
++    <string name="action_reorder_profiles">调整节点顺序</string>
++    <string name="action_reset_profiles_order">恢复默认顺序</string>
++    <string name="reorder_mode_title">调整节点顺序</string>
++    <string name="reorder_mode_hint">拖拽把手或长按卡片可移动位置</string>
++    <string name="reorder_save">保存顺序</string>
++    <string name="reorder_saved_toast">节点顺序已保存</string>
++    <string name="reorder_cancelled_toast">已放弃排序修改</string>
++    <string name="reset_order_confirm_title">恢复默认顺序</string>
++    <string name="reset_order_confirm_message">是否将当前分组的所有节点恢复为订阅/导入时的初始默认顺序？</string>
++    <string name="reset_order_done_toast">已恢复默认顺序</string>
++    <string name="reorder_all_groups_not_supported">请在具体分组内调整节点顺序</string>
++    <string name="smart_route_country">智能分流国家/地区</string>
++    <string name="smart_country_cn">中国大陆 (CN)</string>
++    <string name="smart_country_ir">伊朗 (IR)</string>
++    <string name="smart_country_ru">俄罗斯 (RU)</string>
++    <string name="smart_country_tr">土耳其 (TR)</string>
++    <string name="smart_country_id">印度尼西亚 (ID)</string>
++    <string name="smart_country_in">印度 (IN)</string>
++    <string name="smart_country_vn">越南 (VN)</string>
++    <string name="smart_country_br">巴西 (BR)</string>
++    <string name="status_smart_routing">走智能分流</string>
++    <string name="status_global_active">全局生效中</string>
++    <string name="status_rule_active">按规则运行</string>
+     <string name="group_subscription_link">订阅链接</string>
+     <string name="group_name_required">需要分组名称</string>
+     <string name="group_create">创建分组</string>
+@@ -162,6 +185,16 @@
+     <string name="clear_selections">清空</string>
+     <string name="bypass_apps">绕过</string>
+     <string name="show_system_apps">显示系统应用</string>
++    <string name="smart_app_route_policy_summary">逐应用智能路由覆盖。原有应用列表选择保持不变；新增覆盖仅在智能分流模式生效。共享 Android UID 的应用会同步使用同一策略。</string>
++    <string name="app_route_policy_dialog_title">%1$s 的智能路由</string>
++    <string name="app_route_policy_option_inherit">沿用现有应用列表／自动分类行为</string>
++    <string name="app_route_policy_option_follow">跟随智能域名／IP规则</string>
++    <string name="app_route_policy_option_proxy">所有目标强制代理</string>
++    <string name="app_route_policy_option_direct">所有目标强制直连</string>
++    <string name="app_route_policy_status_inherit">智能模式：沿用原应用选择／自动分类</string>
++    <string name="app_route_policy_status_follow">智能模式：跟随域名／IP规则</string>
++    <string name="app_route_policy_status_proxy">智能模式：强制代理</string>
++    <string name="app_route_policy_status_direct">智能模式：强制直连</string>
+     <string name="auto_connect">自动连接</string>
+     <string name="auto_connect_summary">手机启动或更新后代理会自动重新连接</string>
+     <string name="direct_boot_aware">允许在解锁前启动</string>
+@@ -1163,7 +1209,7 @@
+     <string name="rr_picker">选择规则集</string>
+     <string name="rr_lines">每行一个值。端口可填写 80、443 或 1000:2000。</string>
+     <string name="rr_legacy_domain">精确域名 (JSON)</string>
+-    <string name="rr_apps_modes">应用规则用于 VPN 流量；普通混合代理流量无法可靠识别来源应用。</string>
++    <string name="rr_apps_modes">应用规则用于 VPN 流量；Root TUN 依赖 UID/套接字归属，效果受 Android/内核影响；普通混合代理流量无法可靠识别来源应用。</string>
+     <string name="route_banner_smart_mode">当前正在使用“智能分流”模式，下方自定义路由列表暂不生效。</string>
+     <string name="route_banner_global_mode">当前正在使用“全局代理”模式，下方自定义路由列表暂不生效。</string>
+     <string name="route_banner_switch_custom">切回自定义</string>
+@@ -1339,30 +1385,6 @@
+     <string name="rule_set_add_url_batch_hint">支持单条或多条链接（每行一条或逗号分隔），全面兼容 .srs 与 .json 格式。</string>
+     <string name="rule_set_added_count">已成功添加 %d 条规则集</string>
+     <string name="app_proxy_updated_restart">分应用代理已更新并重启连接…</string>
+-    <string name="action_paste">粘贴</string>
+-    <string name="action_reorder_profiles">调整节点顺序</string>
+-    <string name="action_reset_profiles_order">恢复默认顺序</string>
+-    <string name="reorder_mode_title">调整节点顺序</string>
+-    <string name="reorder_mode_hint">拖拽把手或长按卡片可移动位置</string>
+-    <string name="reorder_save">保存顺序</string>
+-    <string name="reorder_saved_toast">节点顺序已保存</string>
+-    <string name="reorder_cancelled_toast">已放弃排序修改</string>
+-    <string name="reset_order_confirm_title">恢复默认顺序</string>
+-    <string name="reset_order_confirm_message">是否将当前分组的所有节点恢复为订阅/导入时的初始默认顺序？</string>
+-    <string name="reset_order_done_toast">已恢复默认顺序</string>
+-    <string name="reorder_all_groups_not_supported">请在具体分组内调整节点顺序</string>
+-    <string name="smart_route_country">智能分流国家/地区</string>
+-    <string name="smart_country_cn">中国大陆 (CN)</string>
+-    <string name="smart_country_ir">伊朗 (IR)</string>
+-    <string name="smart_country_ru">俄罗斯 (RU)</string>
+-    <string name="smart_country_tr">土耳其 (TR)</string>
+-    <string name="smart_country_id">印度尼西亚 (ID)</string>
+-    <string name="smart_country_in">印度 (IN)</string>
+-    <string name="smart_country_vn">越南 (VN)</string>
+-    <string name="smart_country_br">巴西 (BR)</string>
+-    <string name="status_smart_routing">走智能分流</string>
+-    <string name="status_global_active">全局生效中</string>
+-    <string name="status_rule_active">按规则运行</string>
+     <string name="block_quic">拦截 QUIC (UDP 443)</string>
+     <string name="block_quic_summary">在路由入口拦截 UDP 443 以无缝回退 TCP/HTTP2（改善 TikTok/YouTube 稳定性）；如需使用 HTTP/3 请关闭</string>
+     <string name="bypass_lan_in_core_summary">在核心路由中直连私有/局域网目标 IP（位于自定义路由规则之后生效）</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -6,6 +6,30 @@
+     <string name="project">Project</string>
+     <string name="github">Source code</string>
+     <string name="telegram">Telegram update channel</string>
++    <string name="action_paste">Paste</string>
++    <string name="action_reorder_profiles">Adjust Node Order</string>
++    <string name="action_reset_profiles_order">Reset to Default Order</string>
++    <string name="reorder_mode_title">Adjust Node Order</string>
++    <string name="reorder_mode_hint">Drag handle or long press to reorder</string>
++    <string name="reorder_save">Save Order</string>
++    <string name="reorder_saved_toast">Node order saved</string>
++    <string name="reorder_cancelled_toast">Order adjustment discarded</string>
++    <string name="reset_order_confirm_title">Reset Node Order</string>
++    <string name="reset_order_confirm_message">Reset all nodes in this group to their initial subscription/default order?</string>
++    <string name="reset_order_done_toast">Restored to default order</string>
++    <string name="reorder_all_groups_not_supported">Please switch to a specific group tab to adjust node order</string>
++    <string name="smart_route_country">Smart Routing Country / Region</string>
++    <string name="smart_country_cn">China Mainland (CN)</string>
++    <string name="smart_country_ir">Iran (IR)</string>
++    <string name="smart_country_ru">Russia (RU)</string>
++    <string name="smart_country_tr">Turkey (TR)</string>
++    <string name="smart_country_id">Indonesia (ID)</string>
++    <string name="smart_country_in">India (IN)</string>
++    <string name="smart_country_vn">Vietnam (VN)</string>
++    <string name="smart_country_br">Brazil (BR)</string>
++    <string name="status_smart_routing">Smart Routing</string>
++    <string name="status_global_active">Global Active</string>
++    <string name="status_rule_active">By Rules</string>
+     <string name="oss_licenses">Open source licenses</string>
+     <string name="app_version">Version</string>
+     <string name="version_x">Version (%s)</string>
+@@ -307,6 +332,16 @@
+     <string name="clear_selections">Clear selections</string>
+     <string name="bypass_apps">Bypass</string>
+     <string name="show_system_apps">Show system apps</string>
++    <string name="smart_app_route_policy_summary">Per-app Smart Routing override. Existing app-list selections are unchanged; overrides apply only in Smart Routing mode. Apps sharing an Android UID use the same policy.</string>
++    <string name="app_route_policy_dialog_title">Smart Routing for %1$s</string>
++    <string name="app_route_policy_option_inherit">Keep existing app-list / automatic behavior</string>
++    <string name="app_route_policy_option_follow">Follow smart domain/IP rules</string>
++    <string name="app_route_policy_option_proxy">Force proxy for all destinations</string>
++    <string name="app_route_policy_option_direct">Force direct for all destinations</string>
++    <string name="app_route_policy_status_inherit">Smart: existing app-list / automatic behavior</string>
++    <string name="app_route_policy_status_follow">Smart: follow domain/IP rules</string>
++    <string name="app_route_policy_status_proxy">Smart: force proxy</string>
++    <string name="app_route_policy_status_direct">Smart: force direct</string>
+     <string name="auto_connect">Auto Connect</string>
+     <string name="auto_connect_summary">Enable proxy on startup/app update if it was running before</string>
+     <string name="direct_boot_aware">Allow Toggling in Lock Screen</string>
+@@ -1242,7 +1289,7 @@
+     <string name="rr_picker">Select rule sets</string>
+     <string name="rr_lines">One value per line. Ports accept 80, 443 or 1000:2000.</string>
+     <string name="rr_legacy_domain">Exact domains (JSON)</string>
+-    <string name="rr_apps_modes">App rules apply to VPN traffic; mixed proxy traffic cannot reliably identify its originating app.</string>
++    <string name="rr_apps_modes">App rules apply to VPN traffic. Root TUN relies on UID/socket ownership and may vary by Android/kernel; mixed proxy traffic cannot reliably identify its originating app.</string>
+     <string name="route_banner_smart_mode">Smart Routing is currently active, so custom rules below are bypassed.</string>
+     <string name="route_banner_global_mode">Global Mode is currently active, so custom rules below are bypassed.</string>
+     <string name="route_banner_switch_custom">Use Custom</string>
+@@ -1418,30 +1465,6 @@
+     <string name="rule_set_add_url_batch_hint">Supports single or multiple URLs (one per line or comma separated). Compatible with .srs and .json formats.</string>
+     <string name="rule_set_added_count">Successfully added %d rule-set(s)</string>
+     <string name="app_proxy_updated_restart">Per-app proxy updated, restarting connection…</string>
+-    <string name="action_paste">Paste</string>
+-    <string name="action_reorder_profiles">Adjust Node Order</string>
+-    <string name="action_reset_profiles_order">Reset to Default Order</string>
+-    <string name="reorder_mode_title">Adjust Node Order</string>
+-    <string name="reorder_mode_hint">Drag handle or long press to reorder</string>
+-    <string name="reorder_save">Save Order</string>
+-    <string name="reorder_saved_toast">Node order saved</string>
+-    <string name="reorder_cancelled_toast">Order adjustment discarded</string>
+-    <string name="reset_order_confirm_title">Reset Node Order</string>
+-    <string name="reset_order_confirm_message">Reset all nodes in this group to their initial subscription/default order?</string>
+-    <string name="reset_order_done_toast">Restored to default order</string>
+-    <string name="reorder_all_groups_not_supported">Please switch to a specific group tab to adjust node order</string>
+-    <string name="smart_route_country">Smart Routing Country / Region</string>
+-    <string name="smart_country_cn">China Mainland (CN)</string>
+-    <string name="smart_country_ir">Iran (IR)</string>
+-    <string name="smart_country_ru">Russia (RU)</string>
+-    <string name="smart_country_tr">Turkey (TR)</string>
+-    <string name="smart_country_id">Indonesia (ID)</string>
+-    <string name="smart_country_in">India (IN)</string>
+-    <string name="smart_country_vn">Vietnam (VN)</string>
+-    <string name="smart_country_br">Brazil (BR)</string>
+-    <string name="status_smart_routing">Smart Routing</string>
+-    <string name="status_global_active">Global Active</string>
+-    <string name="status_rule_active">By Rules</string>
+     <string name="block_quic">Block QUIC (UDP 443)</string>
+     <string name="block_quic_summary">Reject QUIC UDP/443 at route entry for instant TCP HTTP/2 fallback; disable to allow native HTTP/3</string>
+     <string name="bypass_lan_in_core_summary">Bypass private/LAN destination IPs in core routing (applied after custom routing rules)</string>

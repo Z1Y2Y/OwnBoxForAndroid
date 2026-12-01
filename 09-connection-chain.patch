@@ -1,0 +1,738 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionAddressFormatter.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionAddressFormatter.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionAddressFormatter.kt
+@@ -0,0 +1,63 @@
++package io.nekohasekai.sagernet.ui
++
++import org.json.JSONObject
++
++/** Formats only host/IP values explicitly supplied by the local connections API. */
++internal object ConnectionAddressFormatter {
++    private val hostLabel = Regex("^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
++
++    fun format(metadata: JSONObject): String {
++        val candidates = listOf("host", "destinationHost", "destinationDomain", "domain")
++            .mapNotNull { key -> metadata.optString(key).cleanAddressValue() }
++
++        // sing-box's Clash API exposes Metadata.Domain (sniffed) or Destination.Fqdn
++        // under metadata.host. Prefer it to the destination IP when it is a hostname.
++        val domain = candidates.firstOrNull(::isDomainName)
++        val destinationIp = metadata.optString("destinationIP").cleanAddressValue()
++        val hostIp = candidates.firstOrNull(::isIpLiteral)
++        val target = domain ?: destinationIp ?: hostIp ?: "—"
++        val port = metadata.optString("destinationPort")
++            .trim()
++            .toIntOrNull()
++            ?.takeIf { it in 1..65535 }
++            ?.toString()
++
++        if (port == null) return target
++        return if (isIpv6Literal(target) && !target.startsWith('[')) {
++            "[$target]:$port"
++        } else {
++            "$target:$port"
++        }
++    }
++
++    private fun String?.cleanAddressValue(): String? = this
++        ?.trim()
++        ?.takeIf { it.isNotEmpty() && it != "null" && it != "—" && it != "-" }
++
++    private fun isDomainName(value: String): Boolean {
++        val hostname = value.removeSuffix(".")
++        if (hostname.isEmpty() || hostname.length > 253 || hostname.any(Char::isWhitespace)) return false
++        if (isIpLiteral(hostname) || hostname.none(Char::isLetter)) return false
++        return hostname.split('.').all { label ->
++            label.length in 1..63 && hostLabel.matches(label)
++        }
++    }
++
++    private fun isIpLiteral(value: String): Boolean = isIpv4Literal(value) || isIpv6Literal(value)
++
++    private fun isIpv4Literal(value: String): Boolean {
++        val octets = value.split('.')
++        return octets.size == 4 && octets.all { octet ->
++            octet.isNotEmpty() && octet.all(Char::isDigit) && octet.toIntOrNull() in 0..255
++        }
++    }
++
++    /** Syntax-only IPv6 check; deliberately avoids InetAddress, which can resolve names. */
++    private fun isIpv6Literal(value: String): Boolean {
++        val unwrapped = value.removePrefix("[").removeSuffix("]")
++        val address = unwrapped.substringBefore('%')
++        return address.count { it == ':' } >= 2 && address.all {
++            it == ':' || it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F'
++        }
++    }
++}
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionsFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionsFragment.kt
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionsFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionsFragment.kt
+@@ -628,8 +694,21 @@ class ConnectionsFragment : ToolbarFragment(R.layout.layout_connections) {
+             val rawRule = obj.optString("rule").trim().ifBlank { "final" }
+             val outbound = obj.optString("outbound").trim()
+             val outboundType = obj.optString("outboundType").trim()
+-            val chainsList = parseChainsList(obj.optJSONArray("chains"), reverse = false, fallback = outbound)
+-            val chainsDisplay = chainsList.joinToString(" » ")
++            val activeOutbound = obj.optString("activeOutbound").trim()
++            // MyBox: append the actually-hit member (activeOutbound) when it is not
++            // already in the chain, so the node a balancer really dialed is visible.
++            // (test2: libcore now emits activeOutbound — see box.go
++            // buildConnectionItem; it is the group's CURRENT member, not
++            // necessarily the member dialed when the connection started.)
++            // test5 (F2): store the display chain (raw chains + active member)
++            // as chainsList, so hop chips/cards show the same N+1 hops as the
++            // chain line (detailChains). Previously chips/cards used the raw
++            // N-hop list while the line showed N+1.
++            val chainsList = ConnectionChainFormatter.chainList(
++                parseChainsList(obj.optJSONArray("chains"), reverse = false, fallback = outbound),
++                activeOutbound,
++            )
++            val chainsDisplay = ConnectionChainFormatter.format(chainsList, activeOutbound)
+             val up = obj.optLong("upload", 0L)
+             val down = obj.optLong("download", 0L)
+ 
+@@ -675,7 +754,7 @@ class ConnectionsFragment : ToolbarFragment(R.layout.layout_connections) {
+                     downloadSpeed = downSpeed,
+                     chainsList = chainsList,
+                     chainsDisplay = chainsDisplay,
+-                    outbound = outbound.ifBlank { chainsList.lastOrNull().orEmpty() },
++                    outbound = activeOutbound.ifBlank { chainsList.lastOrNull().orEmpty() },
+                     outboundType = outboundType,
+                     startMs = startMs,
+                     closedMs = closedMs,
+@@ -810,7 +890,13 @@ class ConnectionsFragment : ToolbarFragment(R.layout.layout_connections) {
+                             }
+                             nextMap[id] = Triple(up, down, nowMs)
+ 
+-                            val chainsList = parseChainsList(obj.optJSONArray("chains"), reverse = true, fallback = "direct")
++                            val activeOutbound = obj.optString("activeOutbound").trim()
++                            // test5 (F2): same display-chain list as the libcore
++                            // path — hop chips/cards must match the chain line.
++                            val chainsList = ConnectionChainFormatter.chainList(
++                                parseChainsList(obj.optJSONArray("chains"), reverse = true, fallback = "direct"),
++                                activeOutbound,
++                            )
+                             val startMs = parseIsoTimeMs(obj.optString("start"))
+ 
+                             parsed.add(
+@@ -839,8 +925,8 @@ class ConnectionsFragment : ToolbarFragment(R.layout.layout_connections) {
+                                     uploadSpeed = itemUpSpeed,
+                                     downloadSpeed = itemDownSpeed,
+                                     chainsList = chainsList,
+-                                    chainsDisplay = chainsList.joinToString(" » "),
+-                                    outbound = chainsList.lastOrNull().orEmpty(),
++                                    chainsDisplay = ConnectionChainFormatter.format(chainsList, activeOutbound),
++                                    outbound = activeOutbound.ifBlank { chainsList.lastOrNull().orEmpty() },
+                                     outboundType = "",
+                                     startMs = startMs,
+                                     closedMs = 0L,
+diff --git a/app/src/main/res/menu/connections.xml b/app/src/main/res/menu/connections.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/menu/connections.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="utf-8"?>
++<menu xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto">
++    <item
++        android:id="@+id/action_connections_refresh"
++        android:icon="@drawable/ic_baseline_refresh_24"
++        android:title="@string/action_refresh"
++        app:showAsAction="ifRoom" />
++    <item
++        android:id="@+id/action_connections_close_all"
++        android:icon="@drawable/ic_connection_close"
++        android:title="@string/connections_close_all"
++        app:showAsAction="ifRoom" />
++</menu>
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionAddressFormatterTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionAddressFormatterTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionAddressFormatterTest.kt
+@@ -0,0 +1,57 @@
++package io.nekohasekai.sagernet.ui
++
++import org.json.JSONObject
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class ConnectionAddressFormatterTest {
++    @Test
++    fun prefersControllerHostOverDestinationIp() {
++        val metadata = JSONObject()
++            .put("host", "play.googleapis.com")
++            .put("destinationIP", "74.125.137.188")
++            .put("destinationPort", 443)
++
++        assertEquals("play.googleapis.com:443", ConnectionAddressFormatter.format(metadata))
++    }
++
++    @Test
++    fun usesDestinationHostAliasWhenStandardHostIsUnavailable() {
++        val metadata = JSONObject()
++            .put("host", "")
++            .put("destinationHost", "cdn.example.com")
++            .put("destinationIP", "203.0.113.5")
++            .put("destinationPort", "8443")
++
++        assertEquals("cdn.example.com:8443", ConnectionAddressFormatter.format(metadata))
++    }
++
++    @Test
++    fun fallsBackToDestinationIpWhenThereIsNoReliableDomain() {
++        val metadata = JSONObject()
++            .put("host", "https://not-a-host.example/path")
++            .put("destinationIP", "74.125.137.188")
++            .put("destinationPort", 443)
++
++        assertEquals("74.125.137.188:443", ConnectionAddressFormatter.format(metadata))
++    }
++
++    @Test
++    fun formatsIpv6FallbackWithBrackets() {
++        val metadata = JSONObject()
++            .put("destinationIP", "2001:db8::1")
++            .put("destinationPort", 443)
++
++        assertEquals("[2001:db8::1]:443", ConnectionAddressFormatter.format(metadata))
++    }
++
++    @Test
++    fun showsUnknownAddressRatherThanInventingAHost() {
++        val metadata = JSONObject()
++            .put("host", "—")
++            .put("destinationIP", JSONObject.NULL)
++            .put("destinationPort", 443)
++
++        assertEquals("—:443", ConnectionAddressFormatter.format(metadata))
++    }
++}
+diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.13/active-outbound-runtime.patch b/buildScript/lib/core/patches/v1.15.0-alpha.13/active-outbound-runtime.patch
+new file mode 100644
+--- /dev/null
++++ b/buildScript/lib/core/patches/v1.15.0-alpha.13/active-outbound-runtime.patch
+@@ -0,0 +1,123 @@
++diff --git a/adapter/inbound.go b/adapter/inbound.go
++index 3027f1e..02340e1 100644
++--- a/adapter/inbound.go
+++++ b/adapter/inbound.go
++@@ -4,6 +4,7 @@ import (
++ 	"context"
++ 	"net"
++ 	"net/netip"
+++	"sync/atomic"
++ 	"time"
++ 
++ 	"github.com/sagernet/sing-box/common/interrupt"
++@@ -56,9 +57,10 @@ type InboundContext struct {
++ 
++ 	// power report
++ 
++-	RouteRule     string
++-	RouteOutbound string
++-	OutboundChain []Outbound
+++	RouteRule             string
+++	RouteOutbound         string
+++	OutboundChain         []Outbound
+++	ActiveOutboundTracker *atomic.Pointer[string]
++ 
++ 	// sniffer
++ 
++@@ -213,6 +215,44 @@ func ContextFrom(ctx context.Context) *InboundContext {
++ 	return metadata.(*InboundContext)
++ }
++ 
+++func (c *InboundContext) EnableActiveOutboundTracking() {
+++	if c.ActiveOutboundTracker == nil {
+++		c.ActiveOutboundTracker = new(atomic.Pointer[string])
+++	}
+++}
+++
+++func (c InboundContext) ActiveOutbound() string {
+++	if c.ActiveOutboundTracker == nil {
+++		return ""
+++	}
+++	activeOutbound := c.ActiveOutboundTracker.Load()
+++	if activeOutbound == nil {
+++		return ""
+++	}
+++	return *activeOutbound
+++}
+++
+++type activeOutboundTrackerContextKey struct{}
+++
+++func ContextWithActiveOutboundTracker(ctx context.Context, metadata InboundContext) context.Context {
+++	if metadata.ActiveOutboundTracker == nil {
+++		return ctx
+++	}
+++	return context.WithValue(ctx, (*activeOutboundTrackerContextKey)(nil), metadata.ActiveOutboundTracker)
+++}
+++
+++func RecordActiveOutbound(ctx context.Context, tag string) {
+++	if tag == "" {
+++		return
+++	}
+++	tracker, loaded := ctx.Value((*activeOutboundTrackerContextKey)(nil)).(*atomic.Pointer[string])
+++	if !loaded || tracker == nil {
+++		return
+++	}
+++	activeOutbound := tag
+++	tracker.Store(&activeOutbound)
+++}
+++
++ func ExtendContext(ctx context.Context) (context.Context, *InboundContext) {
++ 	var newMetadata InboundContext
++ 	if metadata := ContextFrom(ctx); metadata != nil {
++diff --git a/experimental/clashapi/connections.go b/experimental/clashapi/connections.go
++index 3da9dc6..d069f0d 100644
++--- a/experimental/clashapi/connections.go
+++++ b/experimental/clashapi/connections.go
++@@ -95,12 +95,13 @@ func (c connectionObject) MarshalJSON() ([]byte, error) {
++ 			"dnsMode":         "normal",
++ 			"processPath":     processPath,
++ 		},
++-		"upload":      c.Upload.Load(),
++-		"download":    c.Download.Load(),
++-		"start":       c.CreatedAt,
++-		"chains":      c.Chain,
++-		"rule":        rule,
++-		"rulePayload": "",
+++		"upload":         c.Upload.Load(),
+++		"download":       c.Download.Load(),
+++		"start":          c.CreatedAt,
+++		"chains":         c.Chain,
+++		"activeOutbound": c.Metadata.ActiveOutbound(),
+++		"rule":           rule,
+++		"rulePayload":    "",
++ 	})
++ }
++ 
++diff --git a/route/route.go b/route/route.go
++index d5d06e7..8ce5aa8 100644
++--- a/route/route.go
+++++ b/route/route.go
++@@ -160,6 +160,7 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
++ 	}
++ 	metadata.RouteOutbound = selectedOutbound.Tag()
++ 	metadata.OutboundChain = chain
+++	metadata.EnableActiveOutboundTracking()
++ 	for _, tracker := range r.trackers {
++ 		conn = tracker.RoutedConnection(ctx, conn, metadata, selectedRule, selectedOutbound)
++ 	}
++@@ -326,6 +340,7 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
++ 	}
++ 	metadata.RouteOutbound = selectedOutbound.Tag()
++ 	metadata.OutboundChain = chain
+++	metadata.EnableActiveOutboundTracking()
++ 	for _, tracker := range r.trackers {
++ 		conn = tracker.RoutedPacketConnection(ctx, conn, metadata, selectedRule, selectedOutbound)
++ 	}
++@@ -545,6 +560,7 @@ func (r *Router) preMatchFlow(ctx context.Context, metadata *adapter.InboundCont
++ 		result.Destination = metadata.Destination.AddrPort()
++ 	}
++ 	metadata.OutboundChain = chain
+++	metadata.EnableActiveOutboundTracking()
++ 	metadataCopy := *metadata
++ 	result.NewTracker = func() tun.FlowTracker {
++ 		r.logger.InfoContext(ctx, "pre-match: forward ", metadataCopy.Network, " connection from ", metadataCopy.Source, " to ", metadataCopy.Destination, " via outbound/", outbound.Type(), "[", outbound.Tag(), "]")
+diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.13/experimental/clashapi/connections_active_outbound_test.go b/buildScript/lib/core/patches/v1.15.0-alpha.13/experimental/clashapi/connections_active_outbound_test.go
+new file mode 100644
+--- /dev/null
++++ b/buildScript/lib/core/patches/v1.15.0-alpha.13/experimental/clashapi/connections_active_outbound_test.go
+@@ -0,0 +1,36 @@
++package clashapi
++
++import (
++	"encoding/json"
++	"sync/atomic"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/trafficcontrol"
++)
++
++func TestConnectionObjectIncludesActiveOutbound(t *testing.T) {
++	var metadata adapter.InboundContext
++	metadata.EnableActiveOutboundTracking()
++	ctx := adapter.ContextWithActiveOutboundTracker(t.Context(), metadata)
++	adapter.RecordActiveOutbound(ctx, "美国02")
++
++	connection := connectionObject(trafficcontrol.TrackerMetadata{
++		Metadata: metadata,
++		Upload:   new(atomic.Int64),
++		Download: new(atomic.Int64),
++	})
++	encoded, err := json.Marshal(connection)
++	if err != nil {
++		t.Fatalf("marshal connection: %v", err)
++	}
++	var result struct {
++		ActiveOutbound string `json:"activeOutbound"`
++	}
++	if err = json.Unmarshal(encoded, &result); err != nil {
++		t.Fatalf("unmarshal connection: %v", err)
++	}
++	if result.ActiveOutbound != "美国02" {
++		t.Fatalf("expected active outbound %q, got %q", "美国02", result.ActiveOutbound)
++	}
++}
+diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.13/route-outbound-group-handler.patch b/buildScript/lib/core/patches/v1.15.0-alpha.13/route-outbound-group-handler.patch
+new file mode 100644
+--- /dev/null
++++ b/buildScript/lib/core/patches/v1.15.0-alpha.13/route-outbound-group-handler.patch
+@@ -0,0 +1,24 @@
++diff --git a/route/route.go b/route/route.go
++index d5d06e7..4ee5b06 100644
++--- a/route/route.go
+++++ b/route/route.go
++@@ -181,6 +181,19 @@ func resolveOutbound(outbound adapter.Outbound, network string) ([]adapter.Outbo
++ 		if !isGroup {
++ 			break
++ 		}
+++		// Some groups (such as load balancers) must receive the connection
+++		// themselves so they can apply per-destination selection and retry
+++		// alternate members when dialing fails. Selector and URLTest groups do
+++		// not implement these handlers, so they continue to resolve to a member.
+++		if network == N.NetworkTCP {
+++			if _, handlesConnection := outbound.(adapter.ConnectionHandler); handlesConnection {
+++				break
+++			}
+++		} else if network == N.NetworkUDP {
+++			if _, handlesPacketConnection := outbound.(adapter.PacketConnectionHandler); handlesPacketConnection {
+++				break
+++			}
+++		}
++ 		outbound = group.Selected(network)
++ 		if outbound == nil {
++ 			return nil, E.New(strings.ToUpper(network), " is not supported by outbound: ", group.Tag())
+diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.13/route/resolve_outbound_test.go b/buildScript/lib/core/patches/v1.15.0-alpha.13/route/resolve_outbound_test.go
+new file mode 100644
+--- /dev/null
++++ b/buildScript/lib/core/patches/v1.15.0-alpha.13/route/resolve_outbound_test.go
+@@ -0,0 +1,100 @@
++package route
++
++import (
++	"context"
++	"errors"
++	"io"
++	"net"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++type resolveOutboundTestNode struct {
++	tag string
++}
++
++func (n *resolveOutboundTestNode) Type() string           { return "test" }
++func (n *resolveOutboundTestNode) Tag() string            { return n.tag }
++func (n *resolveOutboundTestNode) Network() []string      { return []string{N.NetworkTCP, N.NetworkUDP} }
++func (n *resolveOutboundTestNode) Dependencies() []string { return nil }
++func (n *resolveOutboundTestNode) DialContext(context.Context, string, M.Socksaddr) (net.Conn, error) {
++	return nil, errors.New("not used in resolveOutbound test")
++}
++func (n *resolveOutboundTestNode) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	return nil, errors.New("not used in resolveOutbound test")
++}
++
++type resolveOutboundTestGroup struct {
++	tag      string
++	selected adapter.Outbound
++}
++
++func (g *resolveOutboundTestGroup) Type() string           { return "test-group" }
++func (g *resolveOutboundTestGroup) Tag() string            { return g.tag }
++func (g *resolveOutboundTestGroup) Network() []string      { return []string{N.NetworkTCP, N.NetworkUDP} }
++func (g *resolveOutboundTestGroup) Dependencies() []string { return []string{g.selected.Tag()} }
++func (g *resolveOutboundTestGroup) DialContext(context.Context, string, M.Socksaddr) (net.Conn, error) {
++	return nil, errors.New("not used in resolveOutbound test")
++}
++func (g *resolveOutboundTestGroup) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	return nil, errors.New("not used in resolveOutbound test")
++}
++func (g *resolveOutboundTestGroup) All() []string                     { return []string{g.selected.Tag()} }
++func (g *resolveOutboundTestGroup) Selected(string) adapter.Outbound  { return g.selected }
++func (g *resolveOutboundTestGroup) AttachConnection(io.Closer) func() { return func() {} }
++
++type resolveOutboundHandlingGroup struct {
++	*resolveOutboundTestGroup
++}
++
++func (g *resolveOutboundHandlingGroup) NewConnection(context.Context, net.Conn, adapter.InboundContext, N.CloseHandlerFunc) {
++}
++func (g *resolveOutboundHandlingGroup) NewPacketConnection(context.Context, N.PacketConn, adapter.InboundContext, N.CloseHandlerFunc) {
++}
++
++func TestResolveOutboundPreservesConnectionHandlingGroups(t *testing.T) {
++	for _, network := range []string{N.NetworkTCP, N.NetworkUDP} {
++		t.Run(network, func(t *testing.T) {
++			member := &resolveOutboundTestNode{tag: "member-us-02"}
++			group := &resolveOutboundHandlingGroup{
++				resolveOutboundTestGroup: &resolveOutboundTestGroup{tag: "ai-related", selected: member},
++			}
++
++			chain, err := resolveOutbound(group, network)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if len(chain) != 1 || chain[0] != group {
++				t.Fatalf("expected the group handler to remain the terminal outbound for %s, got %#v", network, chain)
++			}
++		})
++	}
++}
++
++func TestResolveOutboundStillExpandsSelectorLikeGroups(t *testing.T) {
++	member := &resolveOutboundTestNode{tag: "selected-node"}
++	group := &resolveOutboundTestGroup{tag: "manual-selector", selected: member}
++
++	chain, err := resolveOutbound(group, N.NetworkTCP)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(chain) != 2 || chain[0] != group || chain[1] != member {
++		t.Fatalf("expected selector-like group to resolve to its selected member, got %#v", chain)
++	}
++}
++
++func TestResolveOutboundKeepsExplicitSingleNode(t *testing.T) {
++	node := &resolveOutboundTestNode{tag: "explicit-node"}
++
++	chain, err := resolveOutbound(node, N.NetworkTCP)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(chain) != 1 || chain[0] != node {
++		t.Fatalf("expected explicit single-node outbound to stay unchanged, got %#v", chain)
++	}
++}
+diff --git a/libcore/box.go b/libcore/box.go
+--- a/libcore/box.go
++++ b/libcore/box.go
+@@ -768,33 +768,38 @@ func (b *BoxInstance) resetStatefulUDPTransports() {
+ 	}
+ }
+ 
++// ActiveOutbound is the balancer/group member actually selected for this
++// connection at query time (BoxInstance.GetActiveOutboundTag). It is the
++// group's CURRENT member, not necessarily the member dialed when the
++// connection started — see PORT-TEST1.md (f).
+ type activeConnectionItem struct {
+-	ID            string   `json:"id"`
+-	Network       string   `json:"network"`
+-	Protocol      string   `json:"protocol"`
+-	Host          string   `json:"host"`
+-	Port          int      `json:"port"`
+-	Inbound       string   `json:"inbound"`
+-	InboundType   string   `json:"inboundType"`
+-	SourceIP      string   `json:"sourceIP"`
+-	SourcePort    int      `json:"sourcePort"`
+-	DestinationIP string   `json:"destinationIP"`
+-	IpVersion     string   `json:"ipVersion"`
+-	PackageName   string   `json:"packageName"`
+-	ProcessPath   string   `json:"processPath"`
+-	Uid           int32    `json:"uid"`
+-	Rule          string   `json:"rule"`
+-	Chains        []string `json:"chains"`
+-	Outbound      string   `json:"outbound"`
+-	OutboundType  string   `json:"outboundType"`
+-	Upload        int64    `json:"upload"`
+-	Download      int64    `json:"download"`
+-	StartMs       int64    `json:"startMs"`
+-	ClosedMs      int64    `json:"closedMs"`
+-	Active        bool     `json:"active"`
++	ID             string   `json:"id"`
++	Network        string   `json:"network"`
++	Protocol       string   `json:"protocol"`
++	Host           string   `json:"host"`
++	Port           int      `json:"port"`
++	Inbound        string   `json:"inbound"`
++	InboundType    string   `json:"inboundType"`
++	SourceIP       string   `json:"sourceIP"`
++	SourcePort     int      `json:"sourcePort"`
++	DestinationIP  string   `json:"destinationIP"`
++	IpVersion      string   `json:"ipVersion"`
++	PackageName    string   `json:"packageName"`
++	ProcessPath    string   `json:"processPath"`
++	Uid            int32    `json:"uid"`
++	Rule           string   `json:"rule"`
++	Chains         []string `json:"chains"`
++	Outbound       string   `json:"outbound"`
++	ActiveOutbound string   `json:"activeOutbound"`
++	OutboundType   string   `json:"outboundType"`
++	Upload         int64    `json:"upload"`
++	Download       int64    `json:"download"`
++	StartMs        int64    `json:"startMs"`
++	ClosedMs       int64    `json:"closedMs"`
++	Active         bool     `json:"active"`
+ }
+ 
+-func buildConnectionItem(m *trafficcontrol.TrackerMetadata, active bool) activeConnectionItem {
++func (b *BoxInstance) buildConnectionItem(m *trafficcontrol.TrackerMetadata, active bool) activeConnectionItem {
+ 	network := strings.ToUpper(strings.TrimSpace(m.Metadata.Network))
+ 	if network == "" {
+ 		network = "TCP"
+@@ -888,29 +893,30 @@ func buildConnectionItem(m *trafficcontrol.TrackerMetadata, active bool) activeC
+ 	}
+ 
+ 	return activeConnectionItem{
+-		ID:            m.ID.String(),
+-		Network:       network,
+-		Protocol:      strings.TrimSpace(m.Metadata.Protocol),
+-		Host:          host,
+-		Port:          int(m.Metadata.Destination.Port),
+-		Inbound:       inbound,
+-		InboundType:   inboundFull,
+-		SourceIP:      sourceIP,
+-		SourcePort:    int(m.Metadata.Source.Port),
+-		DestinationIP: destIP,
+-		IpVersion:     ipVersion,
+-		PackageName:   pkg,
+-		ProcessPath:   processPath,
+-		Uid:           uid,
+-		Rule:          rule,
+-		Chains:        chains,
+-		Outbound:      m.Outbound,
+-		OutboundType:  m.OutboundType,
+-		Upload:        up,
+-		Download:      down,
+-		StartMs:       m.CreatedAt.UnixMilli(),
+-		ClosedMs:      closedMs,
+-		Active:        active,
++		ID:             m.ID.String(),
++		Network:        network,
++		Protocol:       strings.TrimSpace(m.Metadata.Protocol),
++		Host:           host,
++		Port:           int(m.Metadata.Destination.Port),
++		Inbound:        inbound,
++		InboundType:    inboundFull,
++		SourceIP:       sourceIP,
++		SourcePort:     int(m.Metadata.Source.Port),
++		DestinationIP:  destIP,
++		IpVersion:      ipVersion,
++		PackageName:    pkg,
++		ProcessPath:    processPath,
++		Uid:            uid,
++		Rule:           rule,
++		Chains:         chains,
++		Outbound:       m.Outbound,
++		ActiveOutbound: b.GetActiveOutboundTag(m.Outbound),
++		OutboundType:   m.OutboundType,
++		Upload:         up,
++		Download:       down,
++		StartMs:        m.CreatedAt.UnixMilli(),
++		ClosedMs:       closedMs,
++		Active:         active,
+ 	}
+ }
+ 
+@@ -938,7 +944,7 @@ func (b *BoxInstance) GetConnectionsJSON() string {
+ 
+ 	items := make([]activeConnectionItem, 0, len(filtered))
+ 	for _, m := range filtered {
+-		items = append(items, buildConnectionItem(m, true))
++		items = append(items, b.buildConnectionItem(m, true))
+ 	}
+ 
+ 	closedFiltered := make([]*trafficcontrol.TrackerMetadata, 0, len(closedConns))
+@@ -964,7 +970,7 @@ func (b *BoxInstance) GetConnectionsJSON() string {
+ 
+ 	closedItems := make([]activeConnectionItem, 0, len(closedFiltered))
+ 	for _, m := range closedFiltered {
+-		closedItems = append(closedItems, buildConnectionItem(m, false))
++		closedItems = append(closedItems, b.buildConnectionItem(m, false))
+ 	}
+ 
+ 	payload := struct {
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -1571,4 +1594,39 @@
+     <string name="connections_close_one">断开连接</string>
+     <string name="connections_copy_json">复制 JSON</string>
+     <string name="connections_history_empty">暂无历史连接记录</string>
++    <string name="connections_filter_active_initial">活动 0</string>
++    <string name="connections_filter_active">活动 %1$d</string>
++    <string name="connections_filter_closed_initial">已关闭 0</string>
++    <string name="connections_filter_closed">已关闭 %1$d</string>
++    <string name="connections_loading">正在读取连接…</string>
++    <string name="connections_service_offline">请先连接 VPN 服务，再查看活动连接。</string>
++    <string name="connections_api_disabled">请在“进阶设置”中启用 Clash API 后查看连接。</string>
++    <string name="connections_auth_failed">本地控制器拒绝了鉴权令牌。</string>
++    <string name="connections_api_unavailable">本地连接控制器暂不可用，请尝试刷新。</string>
++    <string name="connections_unknown_destination">未知目标</string>
++    <string name="connections_unknown_process">未知进程</string>
++    <string name="connections_empty_active">暂无活动连接</string>
++    <string name="connections_empty_closed">本次页面会话中尚未观察到已关闭连接</string>
++    <string name="connections_empty_all">本次页面会话中尚未观察到连接</string>
++    <string name="connections_status_active">活动 %1$d · ↑ %2$s · ↓ %3$s</string>
++    <string name="connections_close_all_title">关闭全部连接？</string>
++    <string name="connections_close_all_message">将关闭 %1$d 条活动连接。</string>
++    <string name="connections_close">关闭连接</string>
++    <string name="connections_none_to_close">当前没有可关闭的活动连接。</string>
++    <string name="connections_closed">已发送关闭连接请求</string>
++    <string name="connections_close_failed">关闭失败，请检查本地控制器。</string>
++    <string name="connections_state_closed">已关闭</string>
++    <string name="connections_item_traffic">▲ %1$s/s · ▼ %2$s/s · 累计 ▲ %3$s · ▼ %4$s</string>
++    <string name="connections_detail_network">网络：%1$s</string>
++    <string name="connections_detail_process">进程：%1$s</string>
++    <string name="connections_detail_source">来源：%1$s</string>
++    <string name="connections_detail_destination">目标：%1$s</string>
++    <string name="connections_detail_traffic">上传：%1$s · 下载：%2$s</string>
++    <string name="connections_detail_chain">代理链：%1$s</string>
++    <string name="connections_detail_rule">规则：%1$s</string>
++    <string name="connections_detail_rule_payload">规则详情：%1$s</string>
++    <string name="connections_detail_start">开始：%1$s</string>
++    <string name="connections_detail_closed">%1$s前关闭</string>
++    <string name="connections_detail_inbound">入口：%1$s</string>
++    <string name="connections_direct">直连</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1650,4 +1674,39 @@
+     <string name="connections_close_one">Close</string>
+     <string name="connections_copy_json">Copy JSON</string>
+     <string name="connections_history_empty">No closed connections yet</string>
++    <string name="connections_filter_active_initial">Active 0</string>
++    <string name="connections_filter_active">Active %1$d</string>
++    <string name="connections_filter_closed_initial">Closed 0</string>
++    <string name="connections_filter_closed">Closed %1$d</string>
++    <string name="connections_loading">Loading connections…</string>
++    <string name="connections_service_offline">Connect the VPN service to view active connections.</string>
++    <string name="connections_api_disabled">Enable the Clash API in Advanced Settings to view connections.</string>
++    <string name="connections_auth_failed">The local controller rejected its authentication token.</string>
++    <string name="connections_api_unavailable">The local connection controller is unavailable. Try refreshing.</string>
++    <string name="connections_unknown_destination">Unknown destination</string>
++    <string name="connections_unknown_process">Unknown process</string>
++    <string name="connections_empty_active">No active connections.</string>
++    <string name="connections_empty_closed">No closed connections observed during this session.</string>
++    <string name="connections_empty_all">No connections observed during this session.</string>
++    <string name="connections_status_active">Active: %1$d · ↑ %2$s · ↓ %3$s</string>
++    <string name="connections_close_all_title">Close all connections?</string>
++    <string name="connections_close_all_message">This will close %1$d active connections.</string>
++    <string name="connections_close">Close connection</string>
++    <string name="connections_none_to_close">There are no active connections to close.</string>
++    <string name="connections_closed">Connection close requested.</string>
++    <string name="connections_close_failed">Could not close the connection. Check the local controller.</string>
++    <string name="connections_state_closed">Closed</string>
++    <string name="connections_item_traffic">▲ %1$s/s · ▼ %2$s/s · Total ▲ %3$s · ▼ %4$s</string>
++    <string name="connections_detail_network">Network: %1$s</string>
++    <string name="connections_detail_process">Process: %1$s</string>
++    <string name="connections_detail_source">Source: %1$s</string>
++    <string name="connections_detail_destination">Destination: %1$s</string>
++    <string name="connections_detail_traffic">Uploaded: %1$s · Downloaded: %2$s</string>
++    <string name="connections_detail_chain">Proxy chain: %1$s</string>
++    <string name="connections_detail_rule">Rule: %1$s</string>
++    <string name="connections_detail_rule_payload">Rule detail: %1$s</string>
++    <string name="connections_detail_start">Started: %1$s</string>
++    <string name="connections_detail_closed">Closed %1$s</string>
++    <string name="connections_detail_inbound">Inbound: %1$s</string>
++    <string name="connections_direct">DIRECT</string>
+ </resources>
