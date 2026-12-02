@@ -46,6 +46,11 @@ fun Project.setupCommon() {
         defaultConfig {
             minSdk = 21
             targetSdk = 35
+            // test1: arm64-only build (user requirement 2026-11-27);
+            // arm64-only is enforced by splits.abi below (include "arm64-v8a").
+            // NOTE: do NOT add ndk.abiFilters here — AGP rejects abiFilters
+            // when splits abi filters are set ("Conflicting configuration",
+            // run 45952183683 failed configuring :app for exactly this).
         }
         buildTypes {
             getByName("release") {
@@ -171,10 +176,8 @@ fun Project.setupApp() {
             reset()
             isEnable = true
             isUniversalApk = false
-            include("armeabi-v7a")
+            // test1: arm64-only (user requirement 2026-11-27); other ABIs dropped.
             include("arm64-v8a")
-            include("x86")
-            include("x86_64")
         }
 
         flavorDimensions += "vendor"
