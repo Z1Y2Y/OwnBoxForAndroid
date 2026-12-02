@@ -530,7 +530,6 @@ internal fun assembleChainGraphForTest(
 
 internal class ChainGraphContext(
     private val forTest: Boolean,
-    private val forExport: Boolean = false,
     private val ipv6Mode: Int,
     private val defaultServerDomainStrategy: String,
     val outbounds: MutableList<SingBoxOption>,
@@ -1858,7 +1857,6 @@ fun buildConfig(
         }
         val chainCtx = ChainGraphContext(
             forTest = forTest,
-            forExport = forExport,
             ipv6Mode = ipv6Mode,
             defaultServerDomainStrategy = defaultServerDomainStrategy,
             outbounds = outbounds,
