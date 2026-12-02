@@ -1,7 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
+index 5f73d72..5771620 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
-@@ -714,11 +791,21 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -733,11 +733,21 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
              "$effective · ${getString(R.string.balancer_fallback_max_fails_summary)}"
          }
  
@@ -24,15 +25,15 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettin
          }
  
          fun applyAdvancedExpanded(expanded: Boolean, balanceEnabledOverride: Boolean? = null) {
-@@ -754,9 +862,9 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -794,9 +804,9 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
  
              fallbackAutoRevertPref?.isVisible = isFallback
              fallbackMaxFailsPref?.isVisible = isFallback
 -            balanceSwitchPref?.isVisible = !isFallback
 +            balanceSwitchPref?.isVisible = !isFallback && noLegacyChoice()
  
--            tolerancePref?.isVisible = !isFallback
-+            tolerancePref?.isVisible = !isFallback && probeSettingsVisible()
+-            tolerancePref?.isVisible = !isFallback && (!isPriority || tiersList.isNotEmpty())
++            tolerancePref?.isVisible = !isFallback && probeSettingsVisible() && (!isPriority || tiersList.isNotEmpty())
              tolerancePref?.setTitle(R.string.balancer_tolerance_title)
              tolerancePref?.summaryProvider = toleranceSummaryProvider
  

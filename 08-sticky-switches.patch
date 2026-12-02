@@ -1,4 +1,35 @@
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 019b846..81571b7 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -1051,6 +1051,10 @@
+     <string name="balancer_strategy_failover">故障转移 (failover)</string>
+     <string name="balancer_strategy_stable">最稳定 (stable)</string>
+     <string name="balancer_strategy_consistent_hash">一致性哈希 (consistentHash)</string>
++    <string name="balancer_sticky_by_app">同一应用固定用一个代理</string>
++    <string name="balancer_sticky_by_app_sum">同一个应用一直用上次连成功的代理，不用来回换。代理连不上时自动换一个；连上之后如果播放卡了、应用自己报错，不会换代理。</string>
++    <string name="balancer_persist_sticky_by_app">重启后仍记住应用的代理</string>
++    <string name="balancer_persist_sticky_by_app_sum">重启代理服务后，上面记住的代理还在，不用重新选。代理坏了还是会换别的。</string>
+     <string name="balancer_custom_url">自定义测速 URL</string>
+     <string name="balancer_custom_url_sum">策略组单独使用的连通性测速地址（留空使用全局默认）</string>
+     <string name="balancer_interval">探测间隔 (秒)</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index e1d1499..06713e2 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1144,6 +1144,10 @@
+     <string name="balancer_strategy_failover">Failover (failover)</string>
+     <string name="balancer_strategy_stable">Most Stable (stable)</string>
+     <string name="balancer_strategy_consistent_hash">Consistent Hash (consistentHash)</string>
++    <string name="balancer_sticky_by_app">Keep one member per app</string>
++    <string name="balancer_sticky_by_app_sum">Reuse this app’s last successfully connected member across domains; try other members if dialing fails. Errors after a connection is established cannot trigger a retry.</string>
++    <string name="balancer_persist_sticky_by_app">Keep app member across restarts</string>
++    <string name="balancer_persist_sticky_by_app_sum">For this strategy group, restore each app’s most recently successful member after a proxy service restart. Health checks and failure fallback still apply.</string>
+     <string name="balancer_custom_url">Custom Test URL</string>
+     <string name="balancer_custom_url_sum">Custom probe URL for this Strategy Group (leave blank to use global default)</string>
+     <string name="balancer_interval">Probe Interval (s)</string>
 diff --git a/app/src/main/res/xml/balancer_preferences.xml b/app/src/main/res/xml/balancer_preferences.xml
+index 0c4e158..4000a21 100644
 --- a/app/src/main/res/xml/balancer_preferences.xml
 +++ b/app/src/main/res/xml/balancer_preferences.xml
 @@ -19,6 +19,26 @@
@@ -28,31 +59,3 @@ diff --git a/app/src/main/res/xml/balancer_preferences.xml b/app/src/main/res/xm
      <Preference
          android:order="2000"
          app:icon="@drawable/ic_baseline_layers_24"
-diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
---- a/app/src/main/res/values-zh-rCN/strings.xml
-+++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -1012,6 +1053,10 @@
-     <string name="balancer_strategy_failover">故障转移 (failover)</string>
-     <string name="balancer_strategy_stable">最稳定 (stable)</string>
-     <string name="balancer_strategy_consistent_hash">一致性哈希 (consistentHash)</string>
-+    <string name="balancer_sticky_by_app">同一应用固定用一个代理</string>
-+    <string name="balancer_sticky_by_app_sum">同一个应用一直用上次连成功的代理，不用来回换。代理连不上时自动换一个；连上之后如果播放卡了、应用自己报错，不会换代理。</string>
-+    <string name="balancer_persist_sticky_by_app">重启后仍记住应用的代理</string>
-+    <string name="balancer_persist_sticky_by_app_sum">重启代理服务后，上面记住的代理还在，不用重新选。代理坏了还是会换别的。</string>
-     <string name="balancer_custom_url">自定义测速 URL</string>
-     <string name="balancer_custom_url_sum">策略组单独使用的连通性测速地址（留空使用全局默认）</string>
-     <string name="balancer_interval">探测间隔 (秒)</string>
-diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
---- a/app/src/main/res/values/strings.xml
-+++ b/app/src/main/res/values/strings.xml
-@@ -1105,6 +1147,10 @@
-     <string name="balancer_strategy_failover">Failover (failover)</string>
-     <string name="balancer_strategy_stable">Most Stable (stable)</string>
-     <string name="balancer_strategy_consistent_hash">Consistent Hash (consistentHash)</string>
-+    <string name="balancer_sticky_by_app">Keep one member per app</string>
-+    <string name="balancer_sticky_by_app_sum">Reuse this app’s last successfully connected member across domains; try other members if dialing fails. Errors after a connection is established cannot trigger a retry.</string>
-+    <string name="balancer_persist_sticky_by_app">Keep app member across restarts</string>
-+    <string name="balancer_persist_sticky_by_app_sum">For this strategy group, restore each app’s most recently successful member after a proxy service restart. Health checks and failure fallback still apply.</string>
-     <string name="balancer_custom_url">Custom Test URL</string>
-     <string name="balancer_custom_url_sum">Custom probe URL for this Strategy Group (leave blank to use global default)</string>
-     <string name="balancer_interval">Probe Interval (s)</string>

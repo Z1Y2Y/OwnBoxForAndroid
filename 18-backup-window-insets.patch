@@ -1,5 +1,5 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/BackupFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/BackupFragment.kt
-index a2c17c73..b839ace3 100644
+index a2c17c7..b839ace 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/BackupFragment.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/BackupFragment.kt
 @@ -10,6 +10,7 @@ import android.view.View

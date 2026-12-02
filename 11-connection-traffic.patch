@@ -1,7 +1,11 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionsFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionsFragment.kt
+index 893b498..0526a11 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionsFragment.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionsFragment.kt
-@@ -538,3 +567,39 @@ class ConnectionsFragment : ToolbarFragment(R.layout.layout_connections) {
+@@ -570,6 +570,42 @@ class ConnectionsFragment : ToolbarFragment(R.layout.layout_connections) {
+         appInfoCache[selected] = Triple(label, icon, info.uid)
+         return Triple(label, selected, icon)
+     }
 +
 +    // Traffic line: rate + cumulative, triangles only (▲ upload blue, ▼ download green).
 +    // formatShortFileSize needs API 26; .85 calls it unguarded, test3 falls back

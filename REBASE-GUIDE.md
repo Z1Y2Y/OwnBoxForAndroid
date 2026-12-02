@@ -3,46 +3,50 @@
 本手册讲：上游 OwnBox 出新版时，如何把 MyBox 的 15 项移植改动 + 12 项正式版修复
 贴到新底包上，不用从头重做。
 
-- 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.11.24**，commit `86b6c31a`
+- 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.12.1**，commit `1e1e4731`
+  （2026-12-02 由 v26.11.24 的 `86b6c31a` 换底包而来；旧版记录见本文件 git 历史）
 - .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
   commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
-- 正式版修复后状态：26.11.24.5，formal-26.11.24 分支 HEAD `bd6103c4`
-  （远程 `191caa18`；15、16、17、18、19 五块补丁，见第 0 节）
+- 正式版修复后状态：26.12.1 / 2678，formal 分支 HEAD `1eb1f01f`
+  （15、16、17、18、19、20 六块补丁，见第 0 节；另有 00b、00c 两个前置补丁）
 - 补丁目录：`~/workspace/ownbox/patches/`（本文件同目录）
-- 要求原文：`~/workspace/ownbox/REQUIREMENTS-26.11.24.md`
+- 要求原文：`~/workspace/ownbox/REQUIREMENTS-26.12.1.md`（15 项沿用 + 第 16 项）
 
 ## 0. 补丁一览与顺序
 
 按顺序贴（文件名即顺序）。00a 必须最先；00 是测试版身份，正式版见第 5 节；
-15、16、17、18、19 是正式版修复，必须在 14 之后、按 15 → 16 → 17 → 18 → 19 的顺序贴。
+15、16、17、18、19、20 是正式版修复，必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 的顺序贴。
 
 | 顺序 | 补丁 | 对应要求 | 说明 |
 |---|---|---|---|
 | 1 | 00a-strings-crlf-to-lf.patch | 前置 | strings.xml CRLF→LF；新底包若已是 LF 则跳过 |
-| 2 | 00-test-identity.patch | 测试版身份 | 包名 test1 / 应用名 MyBoxTest；正式版不贴，见第 5 节 |
-| 3 | 01-theme.patch | 1 主题 | 42 文件 |
-| 4 | 02-telegram-sidebar.patch | 2 删侧边栏 Telegram | 2 文件 |
-| 5 | 03-strategy-group.patch | 3 策略组 5 项 | 25 文件，最大一块 |
-| 6 | 04-strategy-retained.patch | 4 保留策略组功能 | 3 文件 |
-| 7 | 05-balance-switch.patch | 5 分配流量开关 | 1 文件 |
-| 8 | 06-dead-features.patch | 6 死功能修复 | 6 文件 |
-| 9 | 07-settings-title.patch | 7 标题改名 | 1 文件 |
-| 10 | 08-sticky-switches.patch | 8 粘性开关位置 | 3 文件 |
-| 11 | 09-connection-chain.patch | 9 代理链显示 | 11 文件 |
-| 12 | 10-connection-icons-layout.patch | 10 图标/布局 | 4 文件 |
-| 13 | 11-connection-traffic.patch | 11 流量显示 | 1 文件（仅核心函数，其余行随 10/09，见 README） |
-| 14 | 13-ipv6.patch | 13 IPv6 | 5 文件 |
-| 15 | 14-smart-routing.patch | 14 分应用智能分流 | 11 文件 |
-| 16 | 15-play-routing-fixes.patch | 正式版修复 26.11.24.1 | 6 文件：去内置 Play 路由规则、去 getRules() 整段、删“多选”图标 |
-| 17 | 16-blist-routing-fixes.patch | 正式版修复 26.11.24.2 | 15 文件：QUIC 全套删、DNS 隔离去 AdGuard + 补规则 7、reject 提前桶删、Telegram 补全删、下载分裂删、Play DNS 改 append |
-| 18 | 17-subscription-no-change-dialog.patch | 正式版修复 26.11.24.3 | 2 文件：订阅更新无变化时只弹 snackbar、不弹居中对话框（按 .85） |
-| 19 | 18-backup-window-insets.patch | 正式版修复 26.11.24.4 | 1 文件：工具页 BackupFragment 恢复 .85 的 ListListener 3 行，底部按钮不再被导航栏遮挡 |
-| 20 | 19-custom-icon-window-insets.patch | 正式版修复 26.11.24.5 | 1 文件：工具页 CustomIconFragment 照搬备份页做法加 ListListener 3 行，底部按钮不再被导航栏遮挡 |
+| 2 | 00b-versioncode-override.patch | 前置 | build.gradle.kts 加 `-PoverrideVersionCode` 支持（正式版 versionCode 不是 5 的倍数时必需；v26.12.1 换底包时丢过一次，CI 出 2800 报错） |
+| 3 | 00c-arm64-only-splits.patch | 前置 | Helpers.kt 只出 arm64-v8a（上游默认 4 个 ABI，多出的包会让工作流 ABI 校验失败；同 00b，换底包时丢过一次） |
+| 4 | 00-test-identity.patch | 测试版身份 | 包名 test1 / 应用名 MyBoxTest；正式版不贴，见第 5 节 |
+| 5 | 01-theme.patch | 1 主题 | 42 文件 |
+| 6 | 02-telegram-sidebar.patch | 2 删侧边栏 Telegram | 2 文件 |
+| 7 | 03-strategy-group.patch | 3 策略组 5 项 | 25 文件，最大一块（v26.12.1 版已去掉 2 个 forExport hunk，上游自己加了该参数） |
+| 8 | 04-strategy-retained.patch | 4 保留策略组功能 | 3 文件 |
+| 9 | 05-balance-switch.patch | 5 分配流量开关 | 1 文件 |
+| 10 | 06-dead-features.patch | 6 死功能修复 | 6 文件 |
+| 11 | 07-settings-title.patch | 7 标题改名 | 1 文件 |
+| 12 | 08-sticky-switches.patch | 8 粘性开关位置 | 3 文件 |
+| 13 | 09-connection-chain.patch | 9 代理链显示 | 11 文件（版本化 libcore 补丁目录名随 SINGBOX_VERSION：26.12.1 是 alpha.15） |
+| 14 | 10-connection-icons-layout.patch | 10 图标/布局 | 4 文件 |
+| 15 | 11-connection-traffic.patch | 11 流量显示 | 1 文件（仅核心函数，其余行随 10/09，见 README） |
+| 16 | 13-ipv6.patch | 13 IPv6 | 5 文件 |
+| 17 | 14-smart-routing.patch | 14 分应用智能分流 | 11 文件 |
+| 18 | 15-play-routing-fixes.patch | 正式版修复 26.11.24.1 | 6 文件：去内置 Play 路由规则、去 getRules() 整段；“多选”图标 hunk 在 v26.12.1 上游已修，不再含 |
+| 19 | 16-blist-routing-fixes.patch | 正式版修复 26.11.24.2 | 15 文件：QUIC 全套删、DNS 隔离去 AdGuard + 补规则 7、reject 提前桶删、Telegram 补全删、下载分裂删、Play DNS 改 append |
+| 20 | 17-subscription-no-change-dialog.patch | 正式版修复 26.11.24.3 | 2 文件：订阅更新无变化时只弹 snackbar、不弹居中对话框（按 .85） |
+| 21 | 18-backup-window-insets.patch | 正式版修复 26.11.24.4 | 1 文件：工具页 BackupFragment 恢复 .85 的 ListListener 3 行，底部按钮不再被导航栏遮挡 |
+| 22 | 19-custom-icon-window-insets.patch | 正式版修复 26.11.24.5 | 1 文件：工具页 CustomIconFragment 照搬备份页做法加 ListListener 3 行，底部按钮不再被导航栏遮挡 |
+| 23 | 20-strategy-group-save-restart.patch | 正式版新增 26.12.1（要求 16） | 1 文件：编辑当前在用的策略组并保存，代理正在运行时自动 reload 重启一次 |
 
 无 12 号补丁：要求 12（连接时间）底包→test6 净 diff 为 0（.24 自带，test6 恢复），
 换底包时无需操作。无 15 号补丁：要求 15（从连接中学习）已搁置，见 README。
-15、16、17、18、19 不是要求编号，是正式版修复补丁（26.11.24.1 / 26.11.24.2 / 26.11.24.3 / 26.11.24.4 / 26.11.24.5），
+15、16、17、18、19、20 不是要求编号，是正式版修复补丁（26.11.24.1 / 26.11.24.2 / 26.11.24.3 / 26.11.24.4 / 26.11.24.5 / 26.12.1），
 正式版身份（包名/应用名/版本号）不含在内，见第 5 节。
 
 ## 1. 拉新版上游
@@ -63,12 +67,14 @@ git log --oneline -3                               # 记下新底包 commit，�
 
 ```bash
 PATCHES=~/workspace/ownbox/patches
-for p in 00a-strings-crlf-to-lf 00-test-identity 01-theme 02-telegram-sidebar \
+for p in 00a-strings-crlf-to-lf 00b-versioncode-override 00c-arm64-only-splits \
+         00-test-identity 01-theme 02-telegram-sidebar \
          03-strategy-group 04-strategy-retained 05-balance-switch 06-dead-features \
          07-settings-title 08-sticky-switches 09-connection-chain \
          10-connection-icons-layout 11-connection-traffic 13-ipv6 14-smart-routing \
          15-play-routing-fixes 16-blist-routing-fixes 17-subscription-no-change-dialog \
-         18-backup-window-insets 19-custom-icon-window-insets; do
+         18-backup-window-insets 19-custom-icon-window-insets \
+         20-strategy-group-save-restart; do
   echo "== $p =="
   git apply --check "$PATCHES/$p.patch" || { echo "$p 贴不上，先停下处理冲突"; break; }
   git apply "$PATCHES/$p.patch"
@@ -80,6 +86,11 @@ git status --short | head -30
   （后面的块可能依赖前面的内容）。
 - 00a 若 `--check` 失败且新底包 strings.xml 已是 LF：跳过 00a，继续下一块。
 - 00 若做正式版：跳过 00，改按第 5 节做正式版身份。
+- **补丁文件若用 `git show` 重新生成，必须用二进制模式**：`git show --binary`，
+  或 Python 里用 bytes 而不用 text 模式——text 模式的通用换行会吃掉 CRLF 文件里的
+  `\r`，导致 00a 及所有含 CRLF 上下文的块贴不上；缺 `--binary` 时 01 里 10 个 PNG
+  删除的二进制内容会丢成 “Binary files differ”，同样贴不上（v26.12.1 换底包时
+  踩过这个坑）。
 
 ## 3. 有冲突只解决冲突处
 
@@ -106,6 +117,22 @@ git status --short | head -30
 - 解决完一块后，重新 `git apply --check` 该块，通过再继续下一块。
 - 冲突解决后，把改动 `git add` 并提交（一个补丁一个提交，提交信息写补丁名，
   如 `rebase: apply 03-strategy-group`，方便以后回查）。
+- **v26.12.1 换底包时的三处 CI 失败教训（正式版构建才暴露，贴补丁时看不出来）：**
+  1. **版本化 libcore 补丁目录名**：`buildScript/lib/core/patches/v1.15.0-alpha.13/`
+     是 09 号补丁建的；上游把 SINGBOX_VERSION 升到 alpha.15 后，目录必须同步改名
+     （`git mv`），否则 CI 的 `test_patches.sh` 报 `no versioned sing-box patch directory`。
+     目录名要跟 nb4a.properties 里的 SINGBOX_VERSION 对上。
+  2. **上游已有的参数不要重复加**：03 号补丁给 `ChainGraphContext` 加的 `forExport`
+     参数，上游 v26.12.1 自己已在参数表末尾加了；重复加会报 `Conflicting declarations`，
+     构建在 `compilePreviewReleaseKotlin` 失败。改编时先查上游有没有同名参数，
+     有就只留补丁里用它的地方（`forExport = true`、`!forExport` 条件），删掉声明与传参。
+  3. **只在 formal 分支上的构建配置会丢**：`-PoverrideVersionCode`（00b）与
+     arm64-only splits（00c）本来只存在于 formal 分支，不在编号补丁里；换底包后
+     CI 分别报 `Unexpected versionCode (2800); expected 2678` 与
+     `APK ABI is not arm64-v8a`。这两个配置现已收进 00b、00c 补丁，以后换底包
+     不再丢；下次换底包前，先把 formal 分支与底包的 `app/build.gradle.kts`、
+     `buildSrc/src/main/kotlin/Helpers.kt` 逐项对一遍，确认没有别的 formal-only
+     改动被漏掉。
 
 ## 4. 跑验包检查
 
@@ -115,9 +142,12 @@ git status --short | head -30
    是否都有对应改动（对照表见同目录 `README.md`），没有文件被漏贴、没有多余改动。
    可用 `git diff --stat <新底包> HEAD` 看改动规模是否与旧的底包→test6 规模
    （102 文件、+9089 / -3883）大致相当；明显偏小说明有块没贴上，明显偏大说明
-   混入了无关改动。贴了 15、16、17、18、19 五块后，规模应与底包→正式版 26.11.24.5
-   （116 文件、+9197 / -4206）大致相当；与正式版树对比时，仅 9 个正式版身份文件
+   混入了无关改动。贴了 15、16、17、18、19、20 六块后，规模应与底包→正式版 26.12.1
+   （114 文件、+9408 / -4419）大致相当；与正式版树对比时，仅 9 个正式版身份文件
    可以不同（见 README“校验结果”），其余文件必须一致。
+   **最严的校验**：把 22 块补丁按顺序贴到全新底包副本上，再与 rebase 工作树
+   `diff -r`——应当仅差 9 个正式版身份文件；多出任何差异都说明某块补丁文件
+   与实际改动不一致（v26.12.1 这次就是这么验出来的）。
 2. **DEX 检查**：构建出 APK 后跑 `~/workspace/adfinger/verify_dex.py`
   （用法见 `~/workspace/custom-skills/apk_build_verification/SKILL.md`），
    检查 invoke 参数个数、宽寄存器、寄存器越界——这是每次改 smali/DEX 相关
@@ -140,16 +170,16 @@ git push origin rebase-<新版本>     # 推送 rebase 分支
 - 去 GitHub Actions 找到 "Test1 Artifact Only"，手动 dispatch（workflow_dispatch），
   ref 选 `rebase-<新版本>`，等跑完下载 arm64-v8a APK。
 - **正式版**：不要贴 00-test-identity。正式版身份改动（包名改回
-  `com.ownbox.fork`、应用名 MyBox、版本 26.11.24/2667 风格的正式版号）按
+  `com.ownbox.fork`、应用名 MyBox、版本 26.12.1/2678 风格的正式版号）按
   formal-26.11.24 的做法单独做：改 `nb4a.properties`（PACKAGE_NAME /
   VERSION_NAME / VERSION_CODE）、两处 strings 的 MyBoxTest→MyBox、
   broadcast / widget / shortcuts 的 targetPackage → com.ownbox.fork。
-  最新正式版是 26.11.24.5 / 2676（12 项修复全含）。正式版构建前提醒用户先在
+  最新正式版是 26.12.1 / 2678（16 项全含）。正式版构建前提醒用户先在
   应用内备份订阅与设置（回退到旧版是降级，需卸载重装）。
 
 ## 6. 真机验收
 
-按 `REQUIREMENTS-26.11.24.md` 的 15 项逐项在真机上验收（每项一个检查点，
+按 `REQUIREMENTS-26.12.1.md` 的 16 项逐项在真机上验收（每项一个检查点，
 不要只看“能打开”）：
 
 1. 主题/颜色/图标/开关/文字亮度与 .85 一致；
@@ -191,6 +221,8 @@ git push origin rebase-<新版本>     # 推送 rebase 分支
 12. 工具页备份 tab 滚到底，最后一个按钮（从 WebDAV 恢复）完整露出在导航栏上方。
 13. 工具页自定义图标 tab 滚到底，最后一个按钮（应用此图标包）完整露出在导航栏上方；
     网络 tab 不动（有写死的 80dp paddingBottom）。
+14. 编辑当前在用的策略组并保存 → 代理自动重启一次，新配置立即生效；改没在用的组
+    → 代理不受影响；代理没运行时改组并保存 → 代理仍是停的，不会自动启动。
 
 ## 7. 常见问题
 
@@ -209,8 +241,16 @@ git push origin rebase-<新版本>     # 推送 rebase 分支
   18 只碰 BackupFragment.kt（15、16、17 未碰），贴在 17 之后即可；
   19 只碰 CustomIconFragment.kt（15、16、17、18 未碰），贴在 18 之后即可；
   若上游改了 GroupInterfaceAdapter 同一区域，按第 3 节逐 hunk 处理。
-- **贴完树对比多出 9 个身份文件差异**：正常。20 块贴完与正式版树对比，
+- **贴完树对比多出 9 个身份文件差异**：正常。22 块贴完与正式版树对比，
   仅 9 个正式版身份文件 + balancer_preferences.xml 1 行残留可以不同
   （见 README“校验结果”）；其余文件有差异说明有块没贴上或贴错了。
+- **CI 报 `Unexpected versionCode`**：见 00b——正式版 versionCode 不是 5 的倍数，
+  靠 `-PoverrideVersionCode` 指定；检查 00b 是否贴上、构建命令是否带了该参数。
+- **CI 报 `APK ABI is not arm64-v8a`**：见 00c——检查 splits 是否只含 arm64-v8a；
+  上游默认 4 个 ABI，多出的包会让校验失败。
+- **CI 报 `no versioned sing-box patch directory`**：版本化 libcore 补丁目录名
+  要跟 nb4a.properties 里的 SINGBOX_VERSION 对上（见第 3 节第 1 条）。
+- **CI 报 `Conflicting declarations`（如 forExport）**：补丁加的参数上游已有了，
+  删掉补丁里的声明与传参，只留使用处（见第 3 节第 2 条）。
 - **想补做第 15 项（从连接中学习）**：先实现功能（把被动学习包抽出来，接进
   loadbalance + urltest），再决定开关显隐；不要只把隐藏行贴回去当作“做了”。

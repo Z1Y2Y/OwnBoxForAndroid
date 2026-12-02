@@ -1,5 +1,5 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/group/GroupInterfaceAdapter.kt b/app/src/main/java/io/nekohasekai/sagernet/group/GroupInterfaceAdapter.kt
-index 4c7790b9..4de9b9bd 100644
+index 4c7790b..4de9b9b 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/group/GroupInterfaceAdapter.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/group/GroupInterfaceAdapter.kt
 @@ -77,22 +77,18 @@ class GroupInterfaceAdapter(val context: ThemedActivity) : GroupManager.Interfac
@@ -37,7 +37,7 @@ index 4c7790b9..4de9b9bd 100644
  
      }
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateDialogContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateDialogContractTest.kt
-index 51801749..883dbabb 100644
+index 5180174..883dbab 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateDialogContractTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateDialogContractTest.kt
 @@ -33,8 +33,11 @@ class SubscriptionUpdateDialogContractTest {

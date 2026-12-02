@@ -10,9 +10,45 @@
 见 15、16、17、18、19）。
 要求来源：`~/workspace/ownbox/REQUIREMENTS-26.11.24.md`（15 项）。
 
-应用顺序：`00a → 00 → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19`
-（无 12、无 15，见下）。20 块均已 `git apply --check` 通过；20 块全贴后与正式版
-26.11.24.5 树对比，仅差 9 个正式版身份文件 + 1 行残留（见“校验结果”）。
+## v26.12.1 换底包（2026-12-02）
+
+底包已换成上游 **v26.12.1**，commit `1e1e4731`（tag 对象 `2fff0119`，2026-12-01 发布；
+SINGBOX_VERSION v1.15.0-alpha.15）。正式版状态：**26.12.1 / 2678**，formal 分支
+`1eb1f01f`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f；APK SHA256
+`8bcc3996…21b59`，verify_dex.py 对 26.11.24.6 为 0 问题）。
+要求清单：`~/workspace/ownbox/REQUIREMENTS-26.12.1.md`（15 项沿用 + 第 16 项 = 补丁 20）。
+
+应用顺序（v26.12.1 底包）：
+`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20`
+（无 12、无 15，见下；00 是测试版身份，正式版不贴）。22 块均已 `git apply` 逐块贴上；
+全贴后与正式版 26.12.1 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
+
+改编情况（相对 26.11.24 版补丁文件）：
+
+| 情况 | 补丁 |
+|---|---|
+| 干净打上 | 04、07、08、10、11、13、17、18、19（9 块） |
+| 改编打上 | 00a、01、02、03、05、06、09、14、15、16（10 块） |
+| 上游已修 | 15 的“多选”菜单图标 hunk——v26.12.1 自己在纯文字菜单重构里删了那行，本补丁不再重复删，其余部分照改编打上 |
+| 新增 | 00b（versionCode override）、00c（arm64-only splits）、20（策略组保存重启） |
+
+改编要点（只列与旧版补丁文件的差异）：
+- **00a**：等效转换——上游改了 strings.xml 内容，旧补丁文件贴不上；按新底包重新生成（仍为整文件 CRLF→LF）。
+- **01**：4 处改编——refreshNavMenu 双参调用、ic_navigation_menu 上游双杠图标换回 .85 汉堡、nav_connections 图标/可见性、amoled 文字色。
+- **02**：2 处改编——nav_faq 已被上游删、diagnostics 从 misc 移到 about 组。
+- **03**：ConfigBuilder 3 处 + autoselect/loadbalance Go 侧随上游重构改编；**另删 2 个 hunk**：上游 v26.12.1 自己已在 `ChainGraphContext` 末尾加了 `forExport` 参数（补丁旧版又加了一份，构建报重复声明），补丁文件里已去掉 `private val forExport` 声明与 `forExport = forExport` 传参两处，保留 `forExport = true`（assembleChainGraphForTest）与 `!forExport` 条件。
+- **05**：容忍度行保留上游 v26.12.1 的优先级层级条件，另加 probeSettingsVisible()。
+- **06**：N3 处上游把 isGroupDisabled 参数改名为 ::isGroupDisabledCached。
+- **09**：35 个新字符串插到 connections_history_empty 之后（上游在其后加了行）；**版本化 libcore 补丁目录随 sing-box 版本改名**：`buildScript/lib/core/patches/v1.15.0-alpha.13/` → `v1.15.0-alpha.15/`（4 个文件，内容不变；SINGBOX_VERSION 升 alpha.15 后旧目录名会导致 CI 的 `test_patches.sh` 报错缺目录）。
+- **14**：smartAppPolicies 处上游新增 liveGraphRange/liveGraphSmooth 行。
+- **15**：除“多选”图标 hunk 上游已修外，其余照改编打上。
+- **16**：QUIC 删除等 hunk 上下文漂移，按新位置改编；其余不变。
+- **00b / 00c**：见下两节。**20**：见“20-strategy-group-save-restart.patch”一节。
+
+注意：补丁文件若用 `git show` 重新生成，必须用**二进制模式**（`git show --binary`，
+Python 里用 bytes 而不用 text 模式）——text 模式的通用换行会吃掉 CRLF 文件里的 `\r`，
+导致 00a 及所有含 CRLF 上下文的块贴不上；`--binary` 否则 01 里 10 个 PNG 删除的
+二进制内容会丢成 “Binary files differ”，同样贴不上。
 
 行数统计口径：`+` 新增行 / `-` 删除行（按补丁文件实测；`00a` 为整文件行尾改写，
 `+`/`-` 相等不代表无变化）。
@@ -27,6 +63,32 @@
 底包两个 strings.xml 是 CRLF，test6 是 LF（port(c) 三方合并时被统一）。本补丁只做
 整文件 CRLF→LF，不改任何内容，必须最先贴，否则所有 strings 内容 hunk 都贴不上。
 若新底包的 strings.xml 已是 LF，本补丁 `git apply --check` 会失败——属正常，直接跳过。
+v26.12.1 底包 strings.xml 仍是 CRLF，照贴（文件已按新底包重新生成）。
+
+## 00b-versioncode-override.patch（前置，v26.12.1 新增）
+
+1 个文件，+5 / -1。
+
+| 文件 | 说明 |
+|---|---|
+| app/build.gradle.kts | `versionCode = (project.findProperty("overrideVersionCode") as String?)?.toIntOrNull() ?: requireMetadata().getProperty("VERSION_CODE").toInt() * 5` |
+
+正式版 versionCode（如 2678）不是 5 的倍数，只能靠 `-PoverrideVersionCode=N` 指定；
+这个 override 本来只存在于 formal 分支的 build.gradle.kts 里，不在任何编号补丁里，
+v26.12.1 换底包时丢了，导致 CI 构建出 2800（560×5）与期望 2678 不符而失败。
+本补丁把它收进补丁集，以后换底包不再丢。测试版同样可用（test6 的 2666 就是这么来的）。
+
+## 00c-arm64-only-splits.patch（前置，v26.12.1 新增）
+
+1 个文件，+6 / -3。
+
+| 文件 | 说明 |
+|---|---|
+| buildSrc/src/main/kotlin/Helpers.kt | `splits.abi` 只含 `include("arm64-v8a")`（另 3 个 ABI 删除）+ defaultConfig 里的 arm64-only 注释（含“不要加 ndk.abiFilters”警告） |
+
+正式版只出 arm64-v8a 单包；上游默认 4 个 ABI 全出，多出的包会让工作流的 ABI 校验
+（`APK ABI is not arm64-v8a`）失败。同 00b 一样，这个配置本来只存在于 formal 分支，
+不在编号补丁里，换底包时丢了，本补丁把它收进补丁集。
 
 ## 00-test-identity.patch（测试版身份）
 
@@ -163,7 +225,7 @@
 | app/src/main/res/menu/connections.xml（新增） | 连接页菜单（刷新 + 全部关闭） |
 | app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionAddressFormatterTest.kt（新增） | 测试 |
 | libcore/box.go | ActiveOutbound 字段（链显示的 libcore 侧） |
-| buildScript/lib/core/patches/v1.15.0-alpha.13/active-outbound-runtime.patch 等 4 个（新增） | libcore 补丁：active-outbound、clashapi connections 测试、route outbound group handler、resolve_outbound 测试 |
+| buildScript/lib/core/patches/v1.15.0-alpha.15/active-outbound-runtime.patch 等 4 个（新增） | libcore 补丁：active-outbound、clashapi connections 测试、route outbound group handler、resolve_outbound 测试（目录名随 SINGBOX_VERSION：.24 底包是 alpha.13，26.12.1 底包是 alpha.15） |
 | app/src/main/res/values/strings.xml、values-zh-rCN/strings.xml | connections_* 通用键整块（各 +35，见“混合说明”） |
 
 ## 10-connection-icons-layout.patch（要求 10：应用图标准确、行距拉开、无截断）
@@ -242,7 +304,7 @@
 | app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt（+1 / -138） | getRules() 整段（首次创建播种 + auto-enrich）→ 一行 allRules()，回 .85 语义；删了就是删了，不再恢复 |
 | app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt（+0 / -2） | 删 rulesFirstCreate 字段（随 getRules 整段删除而无用） |
 | app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt（+0 / -1） | “重置路由”不再写 rulesFirstCreate = false |
-| app/src/main/res/menu/add_profile_menu.xml（+0 / -1） | “多选”删图标（solar_checklist_minimalistic_linear），与下方文字对齐 |
+| app/src/main/res/menu/add_profile_menu.xml（+0 / -1） | “多选”删图标（solar_checklist_minimalistic_linear），与下方文字对齐；**v26.12.1 底包上游已修**——上游在纯文字菜单重构里自己删了这行，本补丁不再含此 hunk |
 | app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt（+22 / -16） | 两个测试改名并按 .85 行为改断言（Play 路由规则不存在、DNS 规则仍在、下载管理器不注入） |
 
 注意：ProfileManager 的 auto-enrich 块里还含下载管理器路由剥离（B-list 第 5 项的
@@ -326,6 +388,26 @@ ConfigBuilder / ConfigBuilderRouteIssuesTest 三处与 15 同文件、顺序衔�
 bottom padding 会扩大滚动范围，让最后一个按钮（`btn_apply_pack`“应用此图标包”）
 滚到导航栏上方。布局改动无法在无真机环境里看效果，需用户安装后真机确认。
 网络 tab 有写死的 80dp paddingBottom，同样不动。
+
+---
+
+## 20-strategy-group-save-restart.patch（正式版新增 26.12.1：编辑策略组保存后重启代理）
+
+1 个文件，+12 / -1。来源：正式版 26.12.1（要求 16，见 REQUIREMENTS-26.12.1.md）。
+**必须在 19 之后贴**（15、16、17、18、19 未碰这个文件，顺序上只需在 19 之后）。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/profile/ProfileSettingsActivity.kt（+12 / -1） | `saveAndExit()` 里保存成功后：若被改的组是当前选中组、且代理正在运行（`DataStore.serviceState.canStop`），调 `SagerNet.reloadService()` 重启一次，让新配置立即生效；代理没运行时不启动，改的不是当前组时不碰服务 |
+
+根因：该行为三版都没有——.85、v26.12.1、26.11.24.6 保存当前在用的策略组后都只
+`SagerNet.stopService()`（停了、需手动再开），不是缺陷，是缺的功能。`reloadService()`
+是“配置改了、立即生效”的既定做法（GroupSettingsActivity、RouteFragment、
+RouteSettingsActivity 都这么用）；运行中时它是停后启、读新配置，等于一次完整重启，
+未运行时广播是 no-op。不要用“先停再启”两次广播（RELOAD 可能先重启、CLOSE 再停掉，
+竞态下会留停着），也不要全局把 `stopService()` 换成 `restartService()`（会连普通节点
+编辑也改行为，超出范围）。真机验收：改当前在用的组并保存 → 代理重启一次；
+改没在用的组 → 不受影响；代理没运行时改组 → 仍是停的。
 
 ---
 
@@ -418,3 +500,22 @@ bottom padding 会扩大滚动范围，让最后一个按钮（`btn_apply_pack`�
   同样的 10 个文件（9 个正式版身份文件 + `balancer_preferences.xml` 1 行残留）；
   其中 `Constants.kt` 与两个 `strings.xml` 的差异仍仅为 `ce11233b` 的身份 hunk，
   `nb4a.properties` 的差异仅为包名/版本号（test1 / 26.11.24-test6 vs fork / 26.11.24.5）。
+
+## 校验结果（v26.12.1 底包，2026-12-02）
+
+- 22 块补丁（00a、00b、00c、01–11、13、14、15、16、17、18、19、20；00-test-identity
+  不在内，正式版不贴）按顺序对全新 v26.12.1 底包逐块 `git apply` 全部成功，无 .rej。
+  （注意：第一次按 `git show` 文本模式重生成的补丁文件贴不上——CRLF 的 `\r` 被吃掉、
+  PNG 二进制内容丢失；改用 `git show --binary` 二进制模式重生成后全部通过。）
+- 22 块全贴后与正式版 26.12.1 树（formal `1eb1f01f`）对比：文件数相同（1362 / 1362），
+  差异仅 9 个正式版身份文件（`.github/workflows/test1-artifact-only.yml`、`Constants.kt`、
+  `OwnBoxWidgetProvider.kt`、`OwnBoxWidgets.kt`、`values/strings.xml`、
+  `values-zh-rCN/strings.xml`、`shortcuts.xml`、`DashboardManagerTest.kt`、
+  `nb4a.properties`）——`balancer_preferences.xml` 1 行残留仍在（第 15 项开关隐藏，有意排除）。
+- 底包→正式版 26.12.1 规模：114 文件、+9408 / -4419（对比 .24→26.11.24.5 的 116 文件、
+  +9197 / -4206，规模相当；多出的部分主要是上游 v26.12.1 自己的新功能）。
+- 成品 APK（CI run 46836623588）：包名 com.ownbox.fork、应用名 MyBox、versionName 26.12.1、
+  versionCode 2678、证书 a9094d2f、仅 lib/arm64-v8a/libgojni.so、SHA256
+  `8bcc3996…21b59`（与 CI sha256sums.txt 一致）；`verify_dex.py` 对 26.11.24.6 为 0 问题。
+- 26.11.24.6 的订阅卡片显示修复（layout_group_item + GroupFragment）是否在 .12.1
+  上游里已有等效实现，本次 rebase 未逐行核对；若 26.12.1 上订阅卡片显示异常，先查这一处。

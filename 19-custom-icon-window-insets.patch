@@ -1,5 +1,5 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/CustomIconFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/CustomIconFragment.kt
-index aacc9fe4..3f8b0fed 100644
+index aacc9fe..3f8b0fe 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/CustomIconFragment.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/CustomIconFragment.kt
 @@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts

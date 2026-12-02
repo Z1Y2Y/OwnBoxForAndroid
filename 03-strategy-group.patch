@@ -1,7 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+index 881e88e..703a382 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-@@ -500,6 +500,11 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+@@ -524,6 +524,11 @@ object DataStore : OnPreferenceDataStoreChangeListener {
      var balancerTargetGroup by profileCacheStore.stringToLong("balancerTargetGroup") { 0L }
      var balancerTargetGroups by profileCacheStore.string("balancerTargetGroups") { "" }
      var balancerStrategy by profileCacheStore.string("balancerStrategy") { "latency" }
@@ -14,9 +15,10 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/a
      var balancerTiers by profileCacheStore.string("balancerTiers") { "" }
      var balancerBalanceEnabled by profileCacheStore.boolean("balancerBalanceEnabled") { false }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+index c6cc629..80c217a 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-@@ -244,7 +244,13 @@ internal fun buildLoadBalanceOutbound(
+@@ -246,7 +246,13 @@ internal fun buildLoadBalanceOutbound(
      toleranceMs: Int? = null,
      idleTimeoutStr: String? = null,
      interruptExist: Boolean? = null,
@@ -31,7 +33,7 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/ap
  ) =
      Outbound_SelectorOptions().apply {
          type = "loadbalance"
-@@ -260,14 +266,123 @@ internal fun buildLoadBalanceOutbound(
+@@ -262,8 +268,116 @@ internal fun buildLoadBalanceOutbound(
          tolerance = toleranceMs?.takeIf { it >= 0 } ?: 50
          idle_timeout = idleTimeoutStr?.takeIf { it.isNotBlank() } ?: "${iv}s"
          interrupt_exist_connections = interruptExist ?: false
@@ -43,8 +45,8 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/ap
 +        if (stickyDiagnostic) _hack_config_map["sticky_diagnostic"] = true
 +        if (healthyTags.isNotEmpty()) _hack_config_map["healthy_outbounds"] = healthyTags
 +        if (unavailableTags.isNotEmpty()) _hack_config_map["unavailable_outbounds"] = unavailableTags
-     }
- 
++    }
++
 +// test3 (mybox-85, verbatim): urltest outbound with a forced minimum 30m
 +// idle_timeout. base/test1 had no buildUrlTestOutbound; this is the non-sticky
 +// leastPing path used by buildLeastPingBalancerOutbound.
@@ -93,8 +95,8 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/ap
 +        interrupt_exist_connections = false
 +        if (healthyTags.isNotEmpty()) _hack_config_map["healthy_outbounds"] = healthyTags
 +        if (unavailableTags.isNotEmpty()) _hack_config_map["unavailable_outbounds"] = unavailableTags
-+    }
-+
+     }
+ 
 +// test3 (mybox-85, verbatim): leastPing balancer — sticky goes to loadbalance
 +// (strategy leastPing, idle 30m), non-sticky goes to urltest.
 +internal fun buildLeastPingBalancerOutbound(
@@ -148,15 +150,16 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/ap
  internal fun buildAutoSelectOutbound(
      balancer: BalancerBean,
      memberEntities: List<ProxyEntity>,
-     memberTags: List<String>,
+@@ -271,6 +385,7 @@ internal fun buildAutoSelectOutbound(
      customTag: String? = null,
      defaultTestUrl: String? = null,
+     cacheKey: String = "",
 +    stickyStorePath: String? = null,
  ): Outbound_AutoSelectOptions = Outbound_AutoSelectOptions().apply {
      type = "autoselect"
      tag = customTag?.takeIf { it.isNotBlank() } ?: TAG_PROXY
-@@ -318,6 +433,19 @@ internal fun buildAutoSelectOutbound(
-         probe_timeout_ms = if (rawTimeoutMs >= 500L) rawTimeoutMs.coerceAtMost(30000L).toInt() else 3000
+@@ -321,6 +436,19 @@ internal fun buildAutoSelectOutbound(
+         probe_timeout_ms = 3000
      }
  
 +    // test3 (2bbd9787): app-sticky hack — sticky_by_app is emitted whenever the
@@ -175,7 +178,7 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/ap
      if (balancer.isPriorityMode() && !balancer.tiers.isNullOrEmpty() && memberEntities.size == memberTags.size) {
          val (tierMap, _) = BalancerMemberResolver.assignTierIndices(memberEntities, balancer.tiers)
          val tierCount = balancer.tiers.size
-@@ -352,6 +480,7 @@ internal fun assembleChainGraphForTest(
+@@ -355,6 +483,7 @@ internal fun assembleChainGraphForTest(
  ): ChainGraphTestResult {
      val ctx = ChainGraphContext(
          forTest = false,
@@ -183,16 +186,8 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/ap
          ipv6Mode = IPv6Mode.ENABLE,
          defaultServerDomainStrategy = "",
          outbounds = mutableListOf(),
-@@ -398,6 +527,7 @@ internal fun assembleChainGraphForTest(
- 
- internal class ChainGraphContext(
-     private val forTest: Boolean,
-+    private val forExport: Boolean = false,
-     private val ipv6Mode: Int,
-     private val defaultServerDomainStrategy: String,
-     val outbounds: MutableList<SingBoxOption>,
-@@ -567,12 +720,96 @@ internal class ChainGraphContext(
-             }.ifEmpty { listOf(TAG_DIRECT) }
+@@ -581,13 +711,97 @@ internal class ChainGraphContext(
+             }
  
              val balancerTag = readableTag(entity.displayName())
 -            val balancerOutbound = buildAutoSelectOutbound(
@@ -200,6 +195,7 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/ap
 -                memberEntities = memberEntities,
 -                memberTags = memberTags,
 -                customTag = balancerTag,
+-                cacheKey = "group_${entity.id}",
 -            )
 +            // test3 routing (A路 (A) direct passthrough — the legacy dropdown value
 +            // goes straight to loadbalance; NEVER derive it back from the .24
@@ -288,21 +284,15 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/ap
 +                    memberEntities = memberEntities,
 +                    memberTags = memberTags,
 +                    customTag = balancerTag,
++                    cacheKey = "group_${entity.id}",
 +                    stickyStorePath = stickyStorePath,
 +                )
 +            }
              outbounds.add(balancerOutbound)
              trafficMap[balancerTag] = listOf(entity)
              balancerMemberMap[entity.id] = memberEntities.map { it.id }
-@@ -1579,6 +1832,7 @@ fun buildConfig(
-         }
-         val chainCtx = ChainGraphContext(
-             forTest = forTest,
-+            forExport = forExport,
-             ipv6Mode = ipv6Mode,
-             defaultServerDomainStrategy = defaultServerDomainStrategy,
-             outbounds = outbounds,
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java
+index 3c60ec4..0d75977 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java
 @@ -54,6 +54,20 @@ public class BalancerBean extends InternalBean {
@@ -564,6 +554,7 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean
                  selectionMode = input.readString();
                  balanceEnabled = input.readBoolean();
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt
+index c85d117..daa481f 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt
 @@ -46,6 +46,30 @@ object BalancerMemberResolver {
@@ -598,9 +589,10 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemb
          entities: List<ProxyEntity>,
          tiers: List<BalancerBean.PriorityTier>,
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
+index 09f01d8..83217c9 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
-@@ -126,6 +132,20 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -126,6 +126,20 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          DataStore.balancerSelectionMode = normalizedSelectionMode
          DataStore.balancerStrategy = normalizedSelectionMode
  
@@ -621,7 +613,7 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettin
          DataStore.balancerBalanceEnabled = balanceEnabled
          DataStore.balancerBalanceMode = if (balanceMode == BalancerBean.BALANCE_PER_CONNECTION) {
              BalancerBean.BALANCE_PER_CONNECTION
-@@ -269,6 +338,8 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -269,6 +283,8 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          val groupPref = findPreference<Preference>("balancerTargetGroup")
          val explicitNodesPref = findPreference<Preference>("balancerExplicitNodes")
          val localNodeListPref = findPreference<Preference>("balancerNodeList")
@@ -630,7 +622,7 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettin
          val allGroups = runCatching { SagerDatabase.groupDao.allGroups() }.getOrDefault(emptyList())
          groupNameMap.clear()
          allGroups.filter { !it.ungrouped }.forEach { groupNameMap[it.id] = it.displayName() }
-@@ -650,6 +721,10 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -648,6 +664,10 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
              nameIncludePref?.isVisible = hasGroup
              nameExcludePref?.isVisible = hasGroup
              explicitNodesPref?.isVisible = hasList
@@ -641,7 +633,7 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettin
              syncNodeListUi(type, DataStore.balancerSelectionMode)
              refreshMatchSummary()
          }
-@@ -693,8 +768,9 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -691,8 +711,9 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          val catChain = findPreference<PreferenceCategory>("balancerCatChain")
          val advancedTogglePref = findPreference<Preference>("balancerAdvancedToggle")
  
@@ -652,7 +644,7 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettin
          val toleranceSummaryProvider = Preference.SummaryProvider<EditTextPreference> { current ->
              val parsed = current.text?.trim()?.toIntOrNull()
              val effective = if (parsed != null && parsed >= 0) parsed else 30
-@@ -735,6 +822,27 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -733,6 +754,27 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
              true
          }
  
@@ -680,7 +672,7 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettin
          fun updateSelectionAndBalanceUi(
              selectionOverride: String? = null,
              balanceEnabledOverride: Boolean? = null,
-@@ -780,32 +888,107 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -778,32 +820,107 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
              }
  
              applyCategoryVisibility(balanceOn && !isFallback)
@@ -708,14 +700,8 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettin
 +            DataStore.balancerStrategy = legacyBean.selectionMode
 +            DataStore.balancerBalanceEnabled = legacyBean.balanceEnabled
 +            DataStore.balancerBalanceMode = legacyBean.balanceMode
-         }
- 
--        selectionModePref?.setOnPreferenceChangeListener { _, newValue ->
--            val mode = (newValue as? String) ?: BalancerBean.SELECTION_LATENCY
--            DataStore.balancerSelectionMode = mode
--            DataStore.balancerStrategy = mode
--            updateSelectionAndBalanceUi(selectionOverride = mode)
--            refreshMatchSummary(PreviewOverrides(selectionMode = mode))
++        }
++
 +        // test3 (from 4a70a4b5): when the .24 fields change, re-derive the dropdown
 +        // value so it never shows a stale choice. Ambiguous combos (leastLoad /
 +        // random / roundRobin all map to latency + per-connection) derive to "".
@@ -744,8 +730,14 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettin
 +            val derived = bean.deriveLegacyStrategy()
 +            DataStore.balancerLegacyStrategy = derived ?: ""
 +            legacyPref?.value = derived ?: ""
-+        }
-+
+         }
+ 
+-        selectionModePref?.setOnPreferenceChangeListener { _, newValue ->
+-            val mode = (newValue as? String) ?: BalancerBean.SELECTION_LATENCY
+-            DataStore.balancerSelectionMode = mode
+-            DataStore.balancerStrategy = mode
+-            updateSelectionAndBalanceUi(selectionOverride = mode)
+-            refreshMatchSummary(PreviewOverrides(selectionMode = mode))
 +        legacyPref?.setOnPreferenceChangeListener { _, newValue ->
 +            val raw = newValue?.toString() ?: ""
 +            // test5 (N1): mark the real user pick — serialize() only trusts
@@ -797,7 +789,7 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettin
          testUrlPref?.summaryProvider = Preference.SummaryProvider<EditTextPreference> { pref ->
              val custom = pref.text?.trim().orEmpty()
              if (custom.isBlank()) {
-@@ -816,6 +999,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -814,6 +931,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          }
  
          updateSelectionAndBalanceUi()
@@ -805,10 +797,44 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettin
          updateTypeVisibility(DataStore.balancerType)
      }
  
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 9fbad7b..c934317 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -246,6 +246,7 @@
+     <string name="route_bypass">绕过</string>
+     <string name="route_block">屏蔽</string>
+     <string name="route_opt_bypass_lan">绕过局域网地址</string>
++    <string name="route_invalid_outbound_warning">路由规则引用了已不存在的节点或策略组：%1$s。相关规则已安全跳过或回退。</string>
+     <string name="route_opt_block_ads">屏蔽广告</string>
+     <string name="route_opt_block_quic">屏蔽 QUIC</string>
+     <string name="domain_strategy">域名解析策略</string>
+@@ -781,6 +782,9 @@
+     <string name="wireguard_persistent_keepalive">持久保活间隔</string>
+     <string name="connection_test_url_test">URL 测试本组</string>
+     <string name="connection_test_tcp_ping">TCP Ping 测试本组</string>
++    <string name="connection_test_url_single">URL测试</string>
++    <string name="connection_test_tcp_ping_single">TCP测试</string>
++    <string name="route_probe_failed_no_fallback">测试失败不会修改规则或替换节点；匹配流量仍会尝试此节点，不会自动回退到主节点。</string>
+     <string name="action_auto_lowest_latency">自动优选最低延迟节点 (URL-Test)</string>
+     <string name="route_preset_title">分流规则一键预设</string>
+     <string name="preset_bypass_cn_apps">预设：常用国内应用直连白名单 (微信/支付宝/淘宝/抖音等)</string>
+@@ -858,6 +862,10 @@
+     <string name="server_port_or_range">服务器端口 / 端口跳跃范围</string>
+     <string name="server_port_or_range_sum">单端口 (如 443) 或跳跃端口范围 (如 2080-3000)</string>
+     <string name="hop_interval_sum">每隔指定秒数随机切换到范围内的端口，默认 30 秒</string>
++    <string name="group_is_url_test">自动选优 (URLTest)</string>
++    <string name="group_is_url_test_sum">将本组作为 URLTest 出站，自动测速并走最低延迟节点</string>
++    <string name="group_is_load_balance">负载均衡 (Load Balance)</string>
++    <string name="group_is_load_balance_sum">将本组作为负载均衡出站，轮询分发连接至组内节点并自动故障转移</string>
+     <string name="group_toggle_disabled">启用 / 禁用此分组</string>
+     <string name="group_enable">启用分组</string>
+     <string name="group_disable">禁用分组</string>
 diff --git a/app/src/main/res/values/arrays.xml b/app/src/main/res/values/arrays.xml
+index b8a8867..03a11f1 100644
 --- a/app/src/main/res/values/arrays.xml
 +++ b/app/src/main/res/values/arrays.xml
-@@ -770,6 +770,22 @@
+@@ -808,6 +808,22 @@
          <item>fallback</item>
      </string-array>
  
@@ -831,10 +857,44 @@ diff --git a/app/src/main/res/values/arrays.xml b/app/src/main/res/values/arrays
      <string-array name="balancer_balance_mode_entries">
          <item>@string/balancer_balance_mode_timed</item>
          <item>@string/balancer_balance_mode_per_conn</item>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 0353309..11dbf7d 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -267,6 +267,7 @@
+     <string name="route_block">Block</string>
+     <string name="route_profile">Select Profile…</string>
+     <string name="empty_route">Empty Route</string>
++    <string name="route_invalid_outbound_warning">Routing references unavailable outbound(s): %1$s. Affected rules were skipped or safely redirected.</string>
+     <string name="empty_route_notice">Set some rules before saving</string>
+     <string name="route_bypass_domain">Domain rule for %s</string>
+     <string name="route_play_store">Play store rule for %s</string>
+@@ -475,6 +476,9 @@
+     <string name="connection_test_clear_results">Clear test results</string>
+     <string name="connection_test_url_test">URL test this group</string>
+     <string name="connection_test_tcp_ping">TCP Ping this group</string>
++    <string name="connection_test_url_single">URL test</string>
++    <string name="connection_test_tcp_ping_single">TCP test</string>
++    <string name="route_probe_failed_no_fallback">A failed test does not change the rule or replace this node; matching traffic will still try this node and will not fall back to the main node.</string>
+     <string name="action_auto_lowest_latency">Auto-select lowest latency (URL-Test)</string>
+     <string name="route_preset_title">Routing rule presets</string>
+     <string name="preset_bypass_cn_apps">Preset: Bypass common domestic apps</string>
+@@ -951,6 +955,10 @@
+     <string name="server_port_or_range">Server Port / Port Hopping Range</string>
+     <string name="server_port_or_range_sum">Single port (e.g. 443) or range (e.g. 2080-3000)</string>
+     <string name="hop_interval_sum">Randomly hop between ports in the range, default 30s</string>
++    <string name="group_is_url_test">Auto-select (URLTest)</string>
++    <string name="group_is_url_test_sum">Use urltest outbound to auto-pick the lowest latency node</string>
++    <string name="group_is_load_balance">Load Balance</string>
++    <string name="group_is_load_balance_sum">Distribute connections across all nodes in the group via round-robin</string>
+     <string name="group_toggle_disabled">Toggle Enable/Disable</string>
+     <string name="group_enable">Enable Group</string>
+     <string name="group_disable">Disable Group</string>
 diff --git a/app/src/main/res/xml/balancer_preferences.xml b/app/src/main/res/xml/balancer_preferences.xml
+index fad9c7d..0c4e158 100644
 --- a/app/src/main/res/xml/balancer_preferences.xml
 +++ b/app/src/main/res/xml/balancer_preferences.xml
-@@ -39,12 +59,32 @@
+@@ -39,12 +39,32 @@
          app:key="balancerNameInclude"
          app:title="@string/balancer_name_include" />
  
@@ -867,7 +927,7 @@ diff --git a/app/src/main/res/xml/balancer_preferences.xml b/app/src/main/res/xm
          app:key="balancerSelectionMode"
          app:title="@string/balancer_selection_mode" />
  
-@@ -204,6 +245,20 @@
+@@ -204,6 +224,20 @@
              app:title="@string/landing_proxy"
              app:useSimpleSummaryProvider="true" />
  
@@ -889,6 +949,7 @@ diff --git a/app/src/main/res/xml/balancer_preferences.xml b/app/src/main/res/xm
  
  </PreferenceScreen>
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt
+index 0ac8af3..d6ee4f8 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt
 @@ -251,6 +251,310 @@ class BalancerBeanMigrationTest {
@@ -1203,6 +1264,7 @@ diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigration
      fun `legacy v6 and v7 binary blobs deserialize safely and upgrade cleanly to v8`() {
          val v6Blob = buildLegacyBlob(
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolverTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolverTest.kt
+index 45356d0..aef5a81 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolverTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolverTest.kt
 @@ -103,7 +103,9 @@ class BalancerMemberResolverTest {
@@ -1299,6 +1361,7 @@ diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolve
 +    }
  }
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
+index 4579d93..cc86514 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
 @@ -153,6 +153,159 @@ class ConfigBuilderAutoSelectTest {
@@ -1462,6 +1525,7 @@ diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSele
      fun chainWithMiddleBalancerBuildsValidDetourTopologyAndPreservesPriorityOrder() {
          val front = socksEntity(1L, "Front-Relay")
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBalanceTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBalanceTest.kt
+index 0379bf9..ac2e1e7 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBalanceTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBalanceTest.kt
 @@ -77,15 +77,115 @@ class ConfigBuilderLoadBalanceTest {
@@ -1583,6 +1647,7 @@ diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBala
  
      @Test
 diff --git a/buildScript/lib/core/get_source.sh b/buildScript/lib/core/get_source.sh
+index 2f6ffaf..b8b2098 100755
 --- a/buildScript/lib/core/get_source.sh
 +++ b/buildScript/lib/core/get_source.sh
 @@ -3,6 +3,7 @@ set -e
@@ -1634,6 +1699,7 @@ diff --git a/buildScript/lib/core/get_source.sh b/buildScript/lib/core/get_sourc
  popd
 diff --git a/buildScript/lib/core/test_patches.sh b/buildScript/lib/core/test_patches.sh
 new file mode 100755
+index 0000000..66b8459
 --- /dev/null
 +++ b/buildScript/lib/core/test_patches.sh
 @@ -0,0 +1,56 @@
@@ -1695,6 +1761,7 @@ new file mode 100755
 +(cd "$source_tree" && go test ./adapter ./experimental/clashapi ./route)
 diff --git a/libcore/protocol/appsticky/store.go b/libcore/protocol/appsticky/store.go
 new file mode 100644
+index 0000000..1ec208e
 --- /dev/null
 +++ b/libcore/protocol/appsticky/store.go
 @@ -0,0 +1,163 @@
@@ -1863,6 +1930,7 @@ new file mode 100644
 +}
 diff --git a/libcore/protocol/appsticky/store_test.go b/libcore/protocol/appsticky/store_test.go
 new file mode 100644
+index 0000000..7d2e57a
 --- /dev/null
 +++ b/libcore/protocol/appsticky/store_test.go
 @@ -0,0 +1,173 @@
@@ -2040,6 +2108,7 @@ new file mode 100644
 +	}
 +}
 diff --git a/libcore/protocol/autoselect/options.go b/libcore/protocol/autoselect/options.go
+index 3ce618b..8d529f4 100644
 --- a/libcore/protocol/autoselect/options.go
 +++ b/libcore/protocol/autoselect/options.go
 @@ -40,6 +40,9 @@ type AutoSelectOptions struct {
@@ -2049,10 +2118,10 @@ diff --git a/libcore/protocol/autoselect/options.go b/libcore/protocol/autoselec
 +	StickyByApp               bool               `json:"sticky_by_app,omitempty"`
 +	StickyStorePath           string             `json:"sticky_store_path,omitempty"`
 +	PersistStickyByApp        bool               `json:"persist_sticky_by_app,omitempty"`
+ 	CacheKey                  string             `json:"cache_key,omitempty"`
  }
  
- type normalizedConfig struct {
-@@ -56,6 +59,7 @@ type normalizedConfig struct {
+@@ -58,6 +61,7 @@ type normalizedConfig struct {
  	fallbackAutoRevert   bool
  	fallbackMaxFails     int
  	probeTimeout         time.Duration
@@ -2060,7 +2129,7 @@ diff --git a/libcore/protocol/autoselect/options.go b/libcore/protocol/autoselec
  }
  
  func (o AutoSelectOptions) normalized() normalizedConfig {
-@@ -146,5 +150,6 @@ func (o AutoSelectOptions) normalized() normalizedConfig {
+@@ -149,5 +153,6 @@ func (o AutoSelectOptions) normalized() normalizedConfig {
  		fallbackAutoRevert:   fallbackAutoRevert,
  		fallbackMaxFails:     fallbackMaxFails,
  		probeTimeout:         pTimeout,
@@ -2068,14 +2137,15 @@ diff --git a/libcore/protocol/autoselect/options.go b/libcore/protocol/autoselec
  	}
  }
 diff --git a/libcore/protocol/autoselect/outbound.go b/libcore/protocol/autoselect/outbound.go
+index 338bac9..9dbc968 100644
 --- a/libcore/protocol/autoselect/outbound.go
 +++ b/libcore/protocol/autoselect/outbound.go
-@@ -4,10 +4,13 @@ import (
+@@ -4,11 +4,13 @@ import (
  	"context"
  	"errors"
  	"net"
 +	"sort"
-+	"strings"
+ 	"strings"
  	"sync"
  	"sync/atomic"
  	"time"
@@ -2084,17 +2154,17 @@ diff --git a/libcore/protocol/autoselect/outbound.go b/libcore/protocol/autosele
  	customUrltest "libcore/protocol/urltest"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -58,6 +61,9 @@ type AutoSelect struct {
+@@ -64,6 +66,9 @@ type AutoSelect struct {
  	interruptGroup *interrupt.Group
  	dialFailMu     sync.Mutex
- 	dialFails      map[string]int
+ 	dialFails      map[string]dialFailState
 +	appStickyMu    sync.RWMutex
 +	appSticky      map[string]string
 +	appStickyStore *appsticky.Store
  	nowFn          func() time.Time
  	started        atomic.Bool
  }
-@@ -76,6 +82,10 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
+@@ -82,6 +87,10 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
  	}
  
  	cfg := options.normalized()
@@ -2105,14 +2175,15 @@ diff --git a/libcore/protocol/autoselect/outbound.go b/libcore/protocol/autosele
  	var passive *passiveTracker
  	if cfg.learnFromConnections {
  		passive = newPassiveTracker(defaultSiteStickyTTL)
-@@ -95,8 +105,17 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
+@@ -101,9 +110,19 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
  		history:        history,
  		interruptGroup: interrupt.NewGroup(),
- 		dialFails:      make(map[string]int),
+ 		dialFails:      make(map[string]dialFailState),
 +		appSticky:      make(map[string]string),
 +		appStickyStore: stickyStore,
  		nowFn:          time.Now,
  	}
+ 
 +	if cfg.stickyByApp {
 +		for key, entry := range stickyStore.Snapshot(g.now(), 0) {
 +			if containsTag(g.tags, entry.Tag) {
@@ -2120,10 +2191,11 @@ diff --git a/libcore/protocol/autoselect/outbound.go b/libcore/protocol/autosele
 +			}
 +		}
 +	}
- 
++
  	g.resolveOutboundsLocked()
- 	if len(options.InitialDelays) > 0 {
-@@ -276,6 +295,94 @@ func (g *AutoSelect) siteHostFromContext(ctx context.Context, destination M.Sock
+ 	now := g.now()
+ 	validMembers := make(map[string]bool, len(options.Outbounds))
+@@ -365,6 +384,94 @@ func (g *AutoSelect) siteHostFromContext(ctx context.Context, destination M.Sock
  	return ""
  }
  
@@ -2215,43 +2287,44 @@ diff --git a/libcore/protocol/autoselect/outbound.go b/libcore/protocol/autosele
 +	return false
 +}
 +
- func (g *AutoSelect) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
- 	g.Touch()
- 	if ctx == nil {
-@@ -284,6 +391,7 @@ func (g *AutoSelect) DialContext(ctx context.Context, network string, destinatio
- 	now := g.now()
- 	siteHost := g.siteHostFromContext(ctx, destination)
- 	candidates := g.scorer.candidateOrder(normalizeSiteKey(siteHost), now, g.passive)
+ func withAttemptTimeout(ctx context.Context, apply bool) (context.Context, context.CancelFunc) {
+ 	if !apply {
+ 		return ctx, nil
+@@ -547,6 +654,7 @@ func (g *AutoSelect) DialContext(ctx context.Context, network string, destinatio
+ 	candidates, allRecentlyFailed := g.scorer.candidateOrderWithFailures(normalizeSiteKey(siteHost), now, g.passive, func(tag string) bool {
+ 		return g.isDialRecentlyFailed(tag, now, threshold)
+ 	})
 +	appKey, candidates := g.appStickyCandidates(ctx, candidates)
- 	maxAttempts := 1 + defaultMaxDialRetries
- 	if g.PinnedOutbound() != "" {
- 		maxAttempts = 1
-@@ -320,6 +428,7 @@ func (g *AutoSelect) DialContext(ctx context.Context, network string, destinatio
+ 	maxAttempts := len(candidates)
+ 	if maxAttempts > 6 {
+ 		maxAttempts = 6
+@@ -624,6 +732,7 @@ func (g *AutoSelect) DialContext(ctx context.Context, network string, destinatio
  			cancel()
  		}
  		if err == nil {
 +			g.bindAppStickyMember(appKey, tag)
- 			g.resetDialFail(tag)
- 			if g.cfg.learnFromConnections && g.passive != nil {
- 				nodeTag := tag
-@@ -356,6 +465,7 @@ func (g *AutoSelect) ListenPacket(ctx context.Context, destination M.Socksaddr)
- 	now := g.now()
- 	siteHost := g.siteHostFromContext(ctx, destination)
- 	candidates := g.scorer.candidateOrder(normalizeSiteKey(siteHost), now, g.passive)
-+	appKey, candidates := g.appStickyCandidates(ctx, candidates)
- 	maxAttempts := 1 + defaultMaxDialRetries
- 	if g.PinnedOutbound() != "" {
- 		maxAttempts = 1
-@@ -381,6 +491,7 @@ func (g *AutoSelect) ListenPacket(ctx context.Context, destination M.Socksaddr)
+ 			return g.wrapDialConn(ctx, conn, tag, siteHost), nil
+ 		}
  
- 		pConn, err := ob.ListenPacket(ctx, destination)
+@@ -652,6 +761,7 @@ func (g *AutoSelect) ListenPacket(ctx context.Context, destination M.Socksaddr)
+ 	candidates, allRecentlyFailed := g.scorer.candidateOrderWithFailures(normalizeSiteKey(siteHost), now, g.passive, func(tag string) bool {
+ 		return g.isDialRecentlyFailed(tag, now, threshold)
+ 	})
++	appKey, candidates := g.appStickyCandidates(ctx, candidates)
+ 	maxAttempts := len(candidates)
+ 	if maxAttempts > 6 {
+ 		maxAttempts = 6
+@@ -690,6 +800,7 @@ func (g *AutoSelect) ListenPacket(ctx context.Context, destination M.Socksaddr)
+ 			cancel()
+ 		}
  		if err == nil {
 +			g.bindAppStickyMember(appKey, tag)
- 			g.resetDialFail(tag)
- 			if g.cfg.learnFromConnections && g.passive != nil {
- 				nodeTag := tag
+ 			return g.wrapDialPacketConn(ctx, pConn, tag, siteHost), nil
+ 		}
+ 
 diff --git a/libcore/protocol/autoselect/sticky_by_app_test.go b/libcore/protocol/autoselect/sticky_by_app_test.go
 new file mode 100644
+index 0000000..7909866
 --- /dev/null
 +++ b/libcore/protocol/autoselect/sticky_by_app_test.go
 @@ -0,0 +1,134 @@
@@ -2391,6 +2464,7 @@ new file mode 100644
 +}
 diff --git a/libcore/protocol/loadbalance/dial_retry_test.go b/libcore/protocol/loadbalance/dial_retry_test.go
 new file mode 100644
+index 0000000..af3bfa3
 --- /dev/null
 +++ b/libcore/protocol/loadbalance/dial_retry_test.go
 @@ -0,0 +1,131 @@
@@ -2526,6 +2600,7 @@ new file mode 100644
 +	}
 +}
 diff --git a/libcore/protocol/loadbalance/outbound.go b/libcore/protocol/loadbalance/outbound.go
+index 173dc67..e4ee747 100644
 --- a/libcore/protocol/loadbalance/outbound.go
 +++ b/libcore/protocol/loadbalance/outbound.go
 @@ -16,6 +16,7 @@ import (
@@ -2675,8 +2750,8 @@ diff --git a/libcore/protocol/loadbalance/outbound.go b/libcore/protocol/loadbal
 +	_ = s.stickyStore.Set(key, s.tags[nodeIdx], time.Now())
 +}
 +
- func (s *LoadBalance) References() []string {
- 	return s.tags
+ func (s *LoadBalance) References() ([]string, []string) {
+ 	return s.tags, nil
  }
 @@ -392,6 +460,8 @@ func (s *LoadBalance) URLTest(ctx context.Context) (map[string]uint16, error) {
  			if i < len(s.stats) && s.stats[i] != nil {
@@ -2965,9 +3040,9 @@ diff --git a/libcore/protocol/loadbalance/outbound.go b/libcore/protocol/loadbal
  			}
  		}
  	}
-@@ -1012,6 +1279,25 @@ func (c *trackedConn) SyscallConn() (syscall.RawConn, error) {
- 
+@@ -1013,6 +1280,25 @@ func (c *trackedConn) SyscallConn() (syscall.RawConn, error) {
  func (s *LoadBalance) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+ 	destination = urltestPkg.RewriteSniffedDestination(ctx, destination)
  	s.Touch()
 +	// test3: app-sticky singleflight — serialise same-app dials before
 +	// candidate selection so concurrent dials share one bound member.
@@ -2991,7 +3066,7 @@ diff --git a/libcore/protocol/loadbalance/outbound.go b/libcore/protocol/loadbal
  	pinnedIdx := s.pinnedIndex()
  	var indices []int
  	if pinnedIdx >= 0 {
-@@ -1060,14 +1346,24 @@ func (s *LoadBalance) DialContext(ctx context.Context, network string, destinati
+@@ -1061,14 +1347,24 @@ func (s *LoadBalance) DialContext(ctx context.Context, network string, destinati
  			conn, err = candidate.DialContext(ctx, network, destination)
  		}
  		if err == nil {
@@ -3020,11 +3095,14 @@ diff --git a/libcore/protocol/loadbalance/outbound.go b/libcore/protocol/loadbal
  				}
  			}
  			if (s.strategy == "leastLoad" || s.strategy == "least_load") && idx < len(s.activeConns) && s.activeConns[idx] != nil {
-@@ -1132,6 +1428,22 @@ func (c *trackedPacketConn) SyscallConn() (syscall.RawConn, error) {
- 
- func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+@@ -1135,6 +1431,25 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
+ 	origDest := destination
+ 	destination = urltestPkg.RewriteSniffedDestination(ctx, destination)
  	s.Touch()
-+	// test3: same app-sticky singleflight as DialContext (see above).
++	// test3: app-sticky singleflight — serialise same-app dials before
++	// candidate selection so concurrent dials share one bound member.
++	// (mybox-85 begins the flight here too; the deferred release with -1
++	// is a no-op after a successful finishStickyDial with the bound index.)
 +	var stickyKey string
 +	var stickyFlight *stickyFlight
 +	if s.stickyByApp {
@@ -3043,8 +3121,8 @@ diff --git a/libcore/protocol/loadbalance/outbound.go b/libcore/protocol/loadbal
  	pinnedIdx := s.pinnedIndex()
  	var indices []int
  	if pinnedIdx >= 0 {
-@@ -1180,14 +1492,24 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
- 			conn, err = candidate.ListenPacket(ctx, destination)
+@@ -1189,14 +1504,24 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
+ 			}
  		}
  		if err == nil {
 +			// See DialContext: a cancelled sticky leader must not return a
@@ -3074,6 +3152,7 @@ diff --git a/libcore/protocol/loadbalance/outbound.go b/libcore/protocol/loadbal
  			if (s.strategy == "leastLoad" || s.strategy == "least_load") && idx < len(s.activeConns) && s.activeConns[idx] != nil {
 diff --git a/libcore/protocol/loadbalance/sticky_by_app_test.go b/libcore/protocol/loadbalance/sticky_by_app_test.go
 new file mode 100644
+index 0000000..eb9f669
 --- /dev/null
 +++ b/libcore/protocol/loadbalance/sticky_by_app_test.go
 @@ -0,0 +1,271 @@
@@ -3350,6 +3429,7 @@ new file mode 100644
 +}
 diff --git a/libcore/protocol/loadbalance/sticky_singleflight_test.go b/libcore/protocol/loadbalance/sticky_singleflight_test.go
 new file mode 100644
+index 0000000..6d15d53
 --- /dev/null
 +++ b/libcore/protocol/loadbalance/sticky_singleflight_test.go
 @@ -0,0 +1,500 @@
@@ -3854,9 +3934,10 @@ new file mode 100644
 +	}
 +}
 diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/outbound.go
+index 7090a32..42690f4 100644
 --- a/libcore/protocol/urltest/outbound.go
 +++ b/libcore/protocol/urltest/outbound.go
-@@ -30,6 +30,8 @@ import (
+@@ -31,6 +31,8 @@ import (
  
  type URLTestOptions struct {
  	Outbounds                 []string           `json:"outbounds" reference:"outbound"`
@@ -3865,7 +3946,7 @@ diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/out
  	URL                       string             `json:"url,omitempty"`
  	Interval                  badoption.Duration `json:"interval,omitempty"`
  	Tolerance                 *uint16            `json:"tolerance,omitempty"`
-@@ -55,6 +57,8 @@ type URLTest struct {
+@@ -56,6 +58,8 @@ type URLTest struct {
  	connection                   adapter.ConnectionManager
  	logger                       log.ContextLogger
  	tags                         []string
@@ -3874,7 +3955,7 @@ diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/out
  	link                         string
  	interval                     time.Duration
  	tolerance                    uint16
-@@ -85,6 +89,8 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
+@@ -86,6 +90,8 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
  		connection:                   service.FromContext[adapter.ConnectionManager](ctx),
  		logger:                       logger,
  		tags:                         options.Outbounds,
@@ -3883,7 +3964,7 @@ diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/out
  		link:                         options.URL,
  		interval:                     interval,
  		tolerance:                    tolerance,
-@@ -108,7 +114,7 @@ func (s *URLTest) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+@@ -109,7 +115,7 @@ func (s *URLTest) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  			}
  			outbounds = append(outbounds, detour)
  		}
@@ -3892,7 +3973,7 @@ diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/out
  		if err != nil {
  			return err
  		}
-@@ -451,9 +457,19 @@ type URLTestGroup struct {
+@@ -463,9 +469,19 @@ type URLTestGroup struct {
  	close                        chan struct{}
  	started                      atomic.Bool
  	lastActive                   common.TypedValue[time.Time]
@@ -3913,7 +3994,7 @@ diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/out
  	if interval == 0 {
  		interval = C.DefaultURLTestInterval
  	}
-@@ -467,7 +483,7 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -479,7 +495,7 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  	if history == nil {
  		return nil, E.New("missing URL test history storage")
  	}
@@ -3922,7 +4003,7 @@ diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/out
  		ctx:                          ctx,
  		outbound:                     outboundManager,
  		logger:                       logger,
-@@ -481,7 +497,37 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -493,7 +509,37 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  		pause:                        service.FromContext[pause.Manager](ctx),
  		interruptGroup:               interrupt.NewGroup(),
  		interruptExternalConnections: interruptExternalConnections,
@@ -3961,7 +4042,7 @@ diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/out
  }
  
  func (g *URLTestGroup) PostStart() {
-@@ -833,10 +879,23 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -845,10 +891,23 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  	// 阶段一：在所有候选节点中找出客观测量绝对最低延迟节点（无先手偏见）
  	var bestOutbound adapter.Outbound
  	var bestDelay uint16
@@ -3985,7 +4066,7 @@ diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/out
  		history := g.history.LoadURLTestHistory(group.RealTag(detour, network))
  		if history == nil || history.Delay == 0 {
  			continue
-@@ -846,6 +905,12 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -858,6 +917,12 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  			bestOutbound = detour
  		}
  	}
@@ -3998,7 +4079,7 @@ diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/out
  
  	// 阶段二：平滑防抖决策
  	if bestOutbound != nil {
-@@ -866,11 +931,11 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -878,11 +943,11 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  	}
  
  	// 阶段三：Fallback（若所有节点均无测速，返回首个支持该网络的节点作为临时占位）
@@ -4012,7 +4093,7 @@ diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/out
  			return detour, false
  		}
  	}
-@@ -1012,6 +1077,10 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval
+@@ -1024,6 +1089,10 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval
  				case <-testCtx.Done():
  					testResult.err = testCtx.Err()
  				}
@@ -4023,67 +4104,3 @@ diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/out
  				checkedAt := time.Now()
  				if testResult.err != nil {
  					if b.logger != nil {
-diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
---- a/app/src/main/res/values-zh-rCN/strings.xml
-+++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -243,6 +276,7 @@
-     <string name="route_bypass">绕过</string>
-     <string name="route_block">屏蔽</string>
-     <string name="route_opt_bypass_lan">绕过局域网地址</string>
-+    <string name="route_invalid_outbound_warning">路由规则引用了已不存在的节点或策略组：%1$s。相关规则已安全跳过或回退。</string>
-     <string name="route_opt_block_ads">屏蔽广告</string>
-     <string name="route_opt_block_quic">屏蔽 QUIC</string>
-     <string name="domain_strategy">域名解析策略</string>
-@@ -760,6 +794,9 @@
-     <string name="wireguard_persistent_keepalive">持久保活间隔</string>
-     <string name="connection_test_url_test">URL 测试本组</string>
-     <string name="connection_test_tcp_ping">TCP Ping 测试本组</string>
-+    <string name="connection_test_url_single">URL测试</string>
-+    <string name="connection_test_tcp_ping_single">TCP测试</string>
-+    <string name="route_probe_failed_no_fallback">测试失败不会修改规则或替换节点；匹配流量仍会尝试此节点，不会自动回退到主节点。</string>
-     <string name="action_auto_lowest_latency">自动优选最低延迟节点 (URL-Test)</string>
-     <string name="route_preset_title">分流规则一键预设</string>
-     <string name="preset_bypass_cn_apps">预设：常用国内应用直连白名单 (微信/支付宝/淘宝/抖音等)</string>
-@@ -837,6 +874,10 @@
-     <string name="server_port_or_range">服务器端口 / 端口跳跃范围</string>
-     <string name="server_port_or_range_sum">单端口 (如 443) 或跳跃端口范围 (如 2080-3000)</string>
-     <string name="hop_interval_sum">每隔指定秒数随机切换到范围内的端口，默认 30 秒</string>
-+    <string name="group_is_url_test">自动选优 (URLTest)</string>
-+    <string name="group_is_url_test_sum">将本组作为 URLTest 出站，自动测速并走最低延迟节点</string>
-+    <string name="group_is_load_balance">负载均衡 (Load Balance)</string>
-+    <string name="group_is_load_balance_sum">将本组作为负载均衡出站，轮询分发连接至组内节点并自动故障转移</string>
-     <string name="group_toggle_disabled">启用 / 禁用此分组</string>
-     <string name="group_enable">启用分组</string>
-     <string name="group_disable">禁用分组</string>
-diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
---- a/app/src/main/res/values/strings.xml
-+++ b/app/src/main/res/values/strings.xml
-@@ -264,6 +288,7 @@
-     <string name="route_block">Block</string>
-     <string name="route_profile">Select Profile…</string>
-     <string name="empty_route">Empty Route</string>
-+    <string name="route_invalid_outbound_warning">Routing references unavailable outbound(s): %1$s. Affected rules were skipped or safely redirected.</string>
-     <string name="empty_route_notice">Set some rules before saving</string>
-     <string name="route_bypass_domain">Domain rule for %s</string>
-     <string name="route_play_store">Play store rule for %s</string>
-@@ -472,6 +507,9 @@
-     <string name="connection_test_clear_results">Clear test results</string>
-     <string name="connection_test_url_test">URL test this group</string>
-     <string name="connection_test_tcp_ping">TCP Ping this group</string>
-+    <string name="connection_test_url_single">URL test</string>
-+    <string name="connection_test_tcp_ping_single">TCP test</string>
-+    <string name="route_probe_failed_no_fallback">A failed test does not change the rule or replace this node; matching traffic will still try this node and will not fall back to the main node.</string>
-     <string name="action_auto_lowest_latency">Auto-select lowest latency (URL-Test)</string>
-     <string name="route_preset_title">Routing rule presets</string>
-     <string name="preset_bypass_cn_apps">Preset: Bypass common domestic apps</string>
-@@ -930,6 +968,10 @@
-     <string name="server_port_or_range">Server Port / Port Hopping Range</string>
-     <string name="server_port_or_range_sum">Single port (e.g. 443) or range (e.g. 2080-3000)</string>
-     <string name="hop_interval_sum">Randomly hop between ports in the range, default 30s</string>
-+    <string name="group_is_url_test">Auto-select (URLTest)</string>
-+    <string name="group_is_url_test_sum">Use urltest outbound to auto-pick the lowest latency node</string>
-+    <string name="group_is_load_balance">Load Balance</string>
-+    <string name="group_is_load_balance_sum">Distribute connections across all nodes in the group via round-robin</string>
-     <string name="group_toggle_disabled">Toggle Enable/Disable</string>
-     <string name="group_enable">Enable Group</string>
-     <string name="group_disable">Disable Group</string>

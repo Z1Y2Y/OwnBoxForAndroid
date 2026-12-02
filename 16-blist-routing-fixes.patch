@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
-index cc62a89e..c343f26e 100644
+index ea7b4d6..4107744 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
-@@ -243,7 +243,6 @@ object Key {
+@@ -246,7 +246,6 @@ object Key {
      const val SMART_MODE = "smartMode"
      const val SMART_ROUTE_COUNTRY = "smartRouteCountry"
      const val SMART_APP_POLICIES = "smartAppPolicies"
@@ -11,10 +11,10 @@ index cc62a89e..c343f26e 100644
      const val SMART_AUTO_STOP_NETWORKS = "smartAutoStopNetworks"
  }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt
-index e37e850c..6378ef72 100644
+index 540ad43..a62f5d7 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt
-@@ -241,17 +241,6 @@ class VpnService : BaseVpnService(),
+@@ -245,17 +245,6 @@ class VpnService : BaseVpnService(),
                  individual.addAll(adjusted)
              }
  
@@ -33,22 +33,22 @@ index e37e850c..6378ef72 100644
  
              individual.apply {
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-index 34045b76..4042212f 100644
+index 3cd6271..311a582 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-@@ -145,7 +145,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+@@ -149,7 +149,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
      var serviceMode by configurationStore.string(Key.SERVICE_MODE) { Key.MODE_VPN }
  
      var trafficSniffing by configurationStore.stringToInt(Key.TRAFFIC_SNIFFING) { 1 }
 -    var blockQuic by configurationStore.boolean(Key.BLOCK_QUIC) { true }
      var resolveDestination by configurationStore.boolean(Key.RESOLVE_DESTINATION)
  
-     var mtu by configurationStore.stringToInt(Key.MTU) { 1360 }
+     var mtu by configurationStore.stringToInt(Key.MTU) { 1400 }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-index 2106aaac..cc903770 100644
+index d218be7..18adf94 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-@@ -1480,7 +1480,6 @@ fun buildConfig(
+@@ -1503,7 +1503,6 @@ fun buildConfig(
                      "cloudflare-dns.com",
                      "one.one.one.one",
                      "dns.quad9.net",
@@ -56,7 +56,7 @@ index 2106aaac..cc903770 100644
                      "dns.opendns.com"
                  )
              )
-@@ -1489,7 +1488,6 @@ fun buildConfig(
+@@ -1512,7 +1511,6 @@ fun buildConfig(
                      "8.8.8.8", "8.8.4.4",
                      "1.1.1.1", "1.0.0.1",
                      "9.9.9.9", "149.112.112.112",
@@ -64,7 +64,7 @@ index 2106aaac..cc903770 100644
                      "208.67.222.222", "208.67.220.220",
                      "2001:4860:4860::8888", "2001:4860:4860::8844",
                      "2606:4700:4700::1111", "2606:4700:4700::1001",
-@@ -1935,7 +1933,6 @@ fun buildConfig(
+@@ -1964,7 +1962,6 @@ fun buildConfig(
              }
          }
  
@@ -72,7 +72,7 @@ index 2106aaac..cc903770 100644
          val invalidRuleNames = linkedSetOf<String>()
          val userRulesStartIndex = route.rules.size
  
-@@ -1961,14 +1958,6 @@ fun buildConfig(
+@@ -1990,14 +1987,6 @@ fun buildConfig(
                      PackageCache.awaitLoadSync()
                  }
                  val effectivePackages = rule.packages.toMutableSet()
@@ -87,7 +87,7 @@ index 2106aaac..cc903770 100644
                  if (!isVPN && effectivePackages.isNotEmpty() && shouldWarnPackageRuleNeedsVpn(rule)) {
                      runOnMainDispatcher {
                          Toast.makeText(
-@@ -2235,14 +2224,9 @@ fun buildConfig(
+@@ -2264,14 +2253,9 @@ fun buildConfig(
                      if (!fallbackRule.checkEmpty()) generatedSubRules.add(fallbackRule)
                  }
  
@@ -103,7 +103,7 @@ index 2106aaac..cc903770 100644
                      route.rule_set.addAll(ruleSets)
                      continue
                  }
-@@ -2250,7 +2234,7 @@ fun buildConfig(
+@@ -2279,7 +2263,7 @@ fun buildConfig(
                      if (subRule.action !in setOf("reject", "sniff", "resolve", "hijack-dns", "route-options") && subRule.outbound.isNullOrBlank()) {
                          invalidRuleNames += rule.displayName()
                      } else {
@@ -112,7 +112,7 @@ index 2106aaac..cc903770 100644
                          route.rule_set.addAll(ruleSets)
                          Logs.d("[ConfigBuilder] Route rule '${rule.displayName()}' condition added -> ${subRule.outbound ?: subRule.action}")
                      }
-@@ -2456,19 +2440,13 @@ fun buildConfig(
+@@ -2485,19 +2469,13 @@ fun buildConfig(
          } else {
              // Google Play 商店与核心海外服务防误杀 DNS 专线规则：
              // 使用后缀匹配（覆盖 services.googleapis.cn / dl.google.com 等下载域名），
@@ -135,7 +135,7 @@ index 2106aaac..cc903770 100644
  
              // 未开 DNS 路由时，用户直连规则的 AAAA 拒绝也需补上（MyBox 语义；两条分支都 addAll，
              // 相对 Google Play 规则的位置与 MyBox 一致：拒绝规则在 Play 专线规则之后）。
-@@ -2504,18 +2482,6 @@ fun buildConfig(
+@@ -2533,18 +2511,6 @@ fun buildConfig(
                  action = "hijack-dns"
              })
  
@@ -153,8 +153,8 @@ index 2106aaac..cc903770 100644
 -
              // Telegram 官方数据中心（DC 1~5）及核心媒体 CDN 纯 IP 段
              val telegramDcIps = listOf(
-                 "91.108.4.0/22",
-@@ -2590,10 +2556,15 @@ fun buildConfig(
+                 "91.105.192.0/23",
+@@ -2624,10 +2590,15 @@ fun buildConfig(
                  })
              }
  
@@ -175,10 +175,10 @@ index 2106aaac..cc903770 100644
              // 9. 智能分流模式下本国主流服务静态直连兜底规则（置于所有用户/智能分流规则之后）
              if (isSmartRouting) {
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt b/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
-index 4e85079c..27e0787b 100644
+index 14555e4..3735d10 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
-@@ -59,15 +59,6 @@ object SmartRouteRules {
+@@ -72,15 +72,6 @@ object SmartRouteRules {
          "com.android.systemui",
          "com.android.settings",
          "com.android.providers.telephony",
@@ -195,7 +195,7 @@ index 4e85079c..27e0787b 100644
          "com.android.nfc",
          "com.android.bluetooth",
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/DocsCatalog.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/DocsCatalog.kt
-index 4f3750ff..a088bbec 100644
+index bf6b47b..f42cdf8 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/DocsCatalog.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/DocsCatalog.kt
 @@ -57,13 +57,13 @@ object DocsCatalog {
@@ -256,7 +256,7 @@ index 4f3750ff..a088bbec 100644
          DocEntry(
              id = "core_ipv6_mode",
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/CoreSettingsFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/CoreSettingsFragment.kt
-index fb19c1e5..87f271ca 100644
+index fb19c1e..87f271c 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/CoreSettingsFragment.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/CoreSettingsFragment.kt
 @@ -22,7 +22,6 @@ class CoreSettingsFragment : BaseSettingsPreferenceFragment() {
@@ -268,7 +268,7 @@ index fb19c1e5..87f271ca 100644
          findPreference<Preference>(Key.IPV6_MODE)?.setOnPreferenceChangeListener { pref, newValue ->
              if ((newValue as? String)?.toIntOrNull() == IPv6Mode.ONLY &&
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/utils/BackupCodec.kt b/app/src/main/java/io/nekohasekai/sagernet/utils/BackupCodec.kt
-index c17b7f36..8039521a 100644
+index 78104ca..720c355 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/utils/BackupCodec.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/utils/BackupCodec.kt
 @@ -115,7 +115,6 @@ object BackupCodec {
@@ -280,10 +280,10 @@ index c17b7f36..8039521a 100644
          Key.RESOLVE_DESTINATION to DataStore.resolveDestination,
          Key.BYPASS_LAN to DataStore.bypassLan,
 diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
-index 5d926ced..1a1f185d 100644
+index 051440d..b79eb81 100644
 --- a/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -1385,8 +1385,6 @@
+@@ -1416,8 +1416,6 @@
      <string name="rule_set_add_url_batch_hint">支持单条或多条链接（每行一条或逗号分隔），全面兼容 .srs 与 .json 格式。</string>
      <string name="rule_set_added_count">已成功添加 %d 条规则集</string>
      <string name="app_proxy_updated_restart">分应用代理已更新并重启连接…</string>
@@ -293,10 +293,10 @@ index 5d926ced..1a1f185d 100644
      <string name="route_outbound_missing">节点不存在（已失效）</string>
      <string name="route_invalid_outbound_toast">规则“%s”指向的节点已失效或被删除，已安全处理</string>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index d9451121..b7f4f222 100644
+index 276034e..98fbe12 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1465,8 +1465,6 @@
+@@ -1496,8 +1496,6 @@
      <string name="rule_set_add_url_batch_hint">Supports single or multiple URLs (one per line or comma separated). Compatible with .srs and .json formats.</string>
      <string name="rule_set_added_count">Successfully added %d rule-set(s)</string>
      <string name="app_proxy_updated_restart">Per-app proxy updated, restarting connection…</string>
@@ -306,7 +306,7 @@ index d9451121..b7f4f222 100644
      <string name="route_outbound_missing">Profile missing (invalid)</string>
      <string name="route_invalid_outbound_toast">Rule \"%s\" references a missing node and was handled safely</string>
 diff --git a/app/src/main/res/xml/settings_core.xml b/app/src/main/res/xml/settings_core.xml
-index 8f8c74d8..3c044d87 100644
+index 8f8c74d..3c044d8 100644
 --- a/app/src/main/res/xml/settings_core.xml
 +++ b/app/src/main/res/xml/settings_core.xml
 @@ -22,13 +22,6 @@
@@ -324,7 +324,7 @@ index 8f8c74d8..3c044d87 100644
              app:icon="@drawable/baseline_wrap_text_24"
              app:key="resolveDestination"
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt
-index a26179dc..dd9213d9 100644
+index a26179d..dd9213d 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt
 @@ -21,7 +21,7 @@ class ConfigBuilderRouteIssuesTest {
@@ -415,7 +415,7 @@ index a26179dc..dd9213d9 100644
          )
      }
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/GoogleRouteRuleTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/GoogleRouteRuleTest.kt
-index 74401ee5..8bfc8025 100644
+index 74401ee..8bfc802 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/fmt/GoogleRouteRuleTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/GoogleRouteRuleTest.kt
 @@ -51,11 +51,12 @@ class GoogleRouteRuleTest {
@@ -436,7 +436,7 @@ index 74401ee5..8bfc8025 100644
      }
  }
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/route/SmartRouteRulesTest.kt b/app/src/test/java/io/nekohasekai/sagernet/route/SmartRouteRulesTest.kt
-index d0371cc6..2a62b80b 100644
+index 4a2230b..6d93157 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/route/SmartRouteRulesTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/route/SmartRouteRulesTest.kt
 @@ -101,17 +101,20 @@ class SmartRouteRulesTest {
@@ -471,7 +471,7 @@ index d0371cc6..2a62b80b 100644
          val (domestic, foreign) = SmartRouteRules.classifyApps(
              country = "cn",
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/utils/BackupCompatibilityTest.kt b/app/src/test/java/io/nekohasekai/sagernet/utils/BackupCompatibilityTest.kt
-index 3002fb35..1396eaa0 100644
+index 3002fb3..1396eaa 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/utils/BackupCompatibilityTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/utils/BackupCompatibilityTest.kt
 @@ -92,11 +92,9 @@ class BackupCompatibilityTest {

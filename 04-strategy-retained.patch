@@ -1,7 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
+index 83217c9..5f73d72 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
-@@ -891,12 +1075,21 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -1007,12 +1007,21 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          val base = if (res.matchedCandidateCount <= 0) {
              getString(R.string.balancer_match_summary_empty)
          } else {
@@ -25,9 +26,10 @@ diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettin
          return if (res.hasRegexError) {
              getString(R.string.balancer_match_summary_regex_error, base)
 diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index c934317..019b846 100644
 --- a/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -1026,6 +1071,7 @@
+@@ -1065,6 +1065,7 @@
      <string name="balancer_use_front_proxy_overridden_sum">已配置下方的自定义前置代理，将优先使用自定义前置代理。</string>
      <string name="balancer_use_landing_proxy">沿用成员所在分组的落地代理</string>
      <string name="balancer_use_landing_proxy_sum">默认关闭：忽略成员各自所属分组的落地代理；开启后将沿用。</string>
@@ -35,7 +37,7 @@ diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/value
      <string name="balancer_name_exclude">节点名称排除 (正则)</string>
      <string name="balancer_name_include">节点名称包含 (正则)</string>
  
-@@ -1410,6 +1432,7 @@
+@@ -1454,6 +1455,7 @@
      <string name="balancer_preview_summary">所选分组 %1$d 个配置中有 %2$d 个可用；已全部纳入 %3$d 个。</string>
      <string name="balancer_preview_summary_list">已选列表 %1$d 个配置中有 %2$d 个可用；已全部纳入 %3$d 个。</string>
      <string name="balancer_preview_summary_mixed">混搭池 %1$d 个配置中有 %2$d 个可用；已全部纳入 %3$d 个。</string>
@@ -44,9 +46,10 @@ diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/value
      <string name="balancer_advanced_show">显示高级选项</string>
      <string name="balancer_advanced_hide">隐藏高级选项</string>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 11dbf7d..e1d1499 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1119,6 +1165,7 @@
+@@ -1158,6 +1158,7 @@
      <string name="balancer_use_front_proxy_overridden_sum">Overridden because a custom Front Proxy is selected below.</string>
      <string name="balancer_use_landing_proxy">Follow Member Group Landing Proxy</string>
      <string name="balancer_use_landing_proxy_sum">Off by default: ignores member group landing proxies. Turn on to keep each member group\'s landing proxy.</string>
@@ -54,7 +57,7 @@ diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strin
      <string name="balancer_name_exclude">Name Exclusion (Regex)</string>
      <string name="balancer_name_include">Name Inclusion (Regex)</string>
      <string name="selected_count">Selected %d items</string>
-@@ -1489,6 +1512,7 @@
+@@ -1533,6 +1534,7 @@
      <string name="balancer_preview_summary">%2$d of %1$d profiles in group available; all %3$d will be included.</string>
      <string name="balancer_preview_summary_list">%2$d of %1$d selected profiles available; all %3$d will be included.</string>
      <string name="balancer_preview_summary_mixed">%2$d of %1$d mixed profiles available; all %3$d will be included.</string>

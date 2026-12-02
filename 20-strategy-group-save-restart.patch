@@ -1,0 +1,34 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/ProfileSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/ProfileSettingsActivity.kt
+index a0bd77c..48b2dbc 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/ProfileSettingsActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/ProfileSettingsActivity.kt
+@@ -36,6 +36,7 @@ import io.nekohasekai.sagernet.*
+ import io.nekohasekai.sagernet.database.DataStore
+ import io.nekohasekai.sagernet.database.GroupManager
+ import io.nekohasekai.sagernet.database.ProfileManager
++import io.nekohasekai.sagernet.database.ProxyEntity
+ import io.nekohasekai.sagernet.database.SagerDatabase
+ import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
+ import io.nekohasekai.sagernet.databinding.LayoutGroupItemBinding
+@@ -166,10 +167,20 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
+                     onMainDispatcher { finish() }
+                     return
+                 }
+-                if (proxyEntity!!.id == DataStore.selectedProxy) {
++                // 补丁 20：编辑策略组并保存后重启代理——只针对当前在用的策略组，
++                // 且代理正在运行时。原逻辑先 stopService() 再写库，代理被停掉得手动
++                // 再开；这里先写库，再 reloadService()，runner 带着新配置重启。
++                // 代理没运行不启动；改的组没被选中不碰服务。
++                val shouldRestart = proxyEntity!!.type == ProxyEntity.TYPE_BALANCER &&
++                    proxyEntity!!.id == DataStore.selectedProxy &&
++                    DataStore.serviceState.canStop
++                if (proxyEntity!!.id == DataStore.selectedProxy && !shouldRestart) {
+                     SagerNet.stopService()
+                 }
+                 ProfileManager.updateProfile(proxyEntity!!.apply { (requireBean() as T).serialize() })
++                if (shouldRestart) {
++                    SagerNet.reloadService()
++                }
+             }
+             onMainDispatcher {
+                 finish()
