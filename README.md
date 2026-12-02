@@ -13,15 +13,15 @@
 ## v26.12.1 换底包（2026-12-02）
 
 底包已换成上游 **v26.12.1**，commit `1e1e4731`（tag 对象 `2fff0119`，2026-12-01 发布；
-SINGBOX_VERSION v1.15.0-alpha.15）。正式版状态：**26.12.1 / 2678**，formal 分支
-`1eb1f01f`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f；APK SHA256
-`8bcc3996…21b59`，verify_dex.py 对 26.11.24.6 为 0 问题）。
-要求清单：`~/workspace/ownbox/REQUIREMENTS-26.12.1.md`（15 项沿用 + 第 16 项 = 补丁 20）。
+SINGBOX_VERSION v1.15.0-alpha.15）。正式版状态：**26.12.1.1 / 2679**，formal 分支
+`b3687bc6`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f）。
+要求清单：`~/workspace/ownbox/REQUIREMENTS-26.12.1.md`（15 项沿用 + 第 16 项 = 补丁 20
++ 第 17 项 = 补丁 21）。
 
 应用顺序（v26.12.1 底包）：
-`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20`
-（无 12、无 15，见下；00 是测试版身份，正式版不贴）。22 块均已 `git apply` 逐块贴上；
-全贴后与正式版 26.12.1 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
+`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21`
+（无 12、无 15，见下；00 是测试版身份，正式版不贴）。23 块均已 `git apply` 逐块贴上；
+全贴后与正式版 26.12.1.1 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
 
 改编情况（相对 26.11.24 版补丁文件）：
 
@@ -30,7 +30,7 @@ SINGBOX_VERSION v1.15.0-alpha.15）。正式版状态：**26.12.1 / 2678**，for
 | 干净打上 | 04、07、08、10、11、13、17、18、19（9 块） |
 | 改编打上 | 00a、01、02、03、05、06、09、14、15、16（10 块） |
 | 上游已修 | 15 的“多选”菜单图标 hunk——v26.12.1 自己在纯文字菜单重构里删了那行，本补丁不再重复删，其余部分照改编打上 |
-| 新增 | 00b（versionCode override）、00c（arm64-only splits）、20（策略组保存重启） |
+| 新增 | 00b（versionCode override）、00c（arm64-only splits）、20（策略组保存重启）、21（订阅卡片恢复，.6 修复补进补丁集） |
 
 改编要点（只列与旧版补丁文件的差异）：
 - **00a**：等效转换——上游改了 strings.xml 内容，旧补丁文件贴不上；按新底包重新生成（仍为整文件 CRLF→LF）。
@@ -43,7 +43,7 @@ SINGBOX_VERSION v1.15.0-alpha.15）。正式版状态：**26.12.1 / 2678**，for
 - **14**：smartAppPolicies 处上游新增 liveGraphRange/liveGraphSmooth 行。
 - **15**：除“多选”图标 hunk 上游已修外，其余照改编打上。
 - **16**：QUIC 删除等 hunk 上下文漂移，按新位置改编；其余不变。
-- **00b / 00c**：见下两节。**20**：见“20-strategy-group-save-restart.patch”一节。
+- **00b / 00c**：见下两节。**20**：见“20-strategy-group-save-restart.patch”一节。**21**：见“21-subscription-card-restore.patch”一节。
 
 注意：补丁文件若用 `git show` 重新生成，必须用**二进制模式**（`git show --binary`，
 Python 里用 bytes 而不用 text 模式）——text 模式的通用换行会吃掉 CRLF 文件里的 `\r`，
@@ -411,6 +411,35 @@ RouteSettingsActivity 都这么用）；运行中时它是停后启、读新配�
 
 ---
 
+## 21-subscription-card-restore.patch（正式版修复 26.12.1.1：订阅卡片恢复到 .85）
+
+2 个文件。来源：正式版 26.11.24.6 的提交 `8d015032`（当时只提交到 formal 分支，
+没写成补丁文件，26.12.1 换底包时丢了；2026-12-02 由用户指出后补成补丁 21）。
+**必须在 20 之后贴**（与 15、16、17、18、19、20 均不碰同一文件，顺序上只需在 20 之后）。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt | 删 `renderSubscriptionInfo`、`formatRelativeTime` 及 `groupTrafficProgress` 相关绑定/引用（`SimpleDateFormat`、`Color` 两个 import 也随之删），恢复 .85 式卡片绑定 |
+| app/src/main/res/layout/layout_group_item.xml | 删流量进度条等新版卡片元素，恢复 .85 式布局 |
+
+适配情况（v26.12.1 底包）：.6 的两文件 diff 原样打上，`git apply --check` 与实际
+应用都是 exit 0，无 rejects，不用适配。layout_group_item.xml 上游 .24→.12.1 一行
+没动，逐字重贴；GroupFragment.kt 上游只动了 4 处（两个 import、SmoothMotion 上拉、
+删除组重构、弹窗菜单加 gravity），没有一处在卡片渲染区，没有新增卡片逻辑会被误删。
+恢复的 .85 代码的依赖在 .12.1 里全有（Util.timeStamp2Text、7 个 R.string、
+LinearLayout、app ktx import、Formatter/GroupType/java.util.*）；没有别的文件引用
+groupTrafficProgress / group_traffic_progress。
+
+已知后果（和 .6 本身一样，不是新问题）：`DataStore.compactGroupCards` 在 bind 里的
+唯一使用被删掉，只剩 onResume 里的变化追踪——“紧凑卡片”开关对卡片渲染不再起作用，
+无编译问题。真机验收：订阅卡片显示与 .85 一致（无流量进度条、无“到期时间”新样式）。
+
+教训：**直接提交到 formal 分支的修复，必须立刻写成补丁文件**——.6 的修复只在
+formal 提交里、没进补丁集，换底包时就被静默丢掉，26.12.1 成品出厂就不带它。
+00b、00c 是同一个教训的前例（构建配置 formal-only，换底包时丢过）。
+
+---
+
 ## 拆分说明（成功拆分的 hunk）
 
 - **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
@@ -503,19 +532,22 @@ RouteSettingsActivity 都这么用）；运行中时它是停后启、读新配�
 
 ## 校验结果（v26.12.1 底包，2026-12-02）
 
-- 22 块补丁（00a、00b、00c、01–11、13、14、15、16、17、18、19、20；00-test-identity
+- 23 块补丁（00a、00b、00c、01–11、13、14、15、16、17、18、19、20、21；00-test-identity
   不在内，正式版不贴）按顺序对全新 v26.12.1 底包逐块 `git apply` 全部成功，无 .rej。
   （注意：第一次按 `git show` 文本模式重生成的补丁文件贴不上——CRLF 的 `\r` 被吃掉、
   PNG 二进制内容丢失；改用 `git show --binary` 二进制模式重生成后全部通过。）
-- 22 块全贴后与正式版 26.12.1 树（formal `1eb1f01f`）对比：文件数相同（1362 / 1362），
+- 23 块全贴后与正式版 26.12.1.1 树（formal `b3687bc6`）对比：文件数相同（1362 / 1362），
   差异仅 9 个正式版身份文件（`.github/workflows/test1-artifact-only.yml`、`Constants.kt`、
   `OwnBoxWidgetProvider.kt`、`OwnBoxWidgets.kt`、`values/strings.xml`、
   `values-zh-rCN/strings.xml`、`shortcuts.xml`、`DashboardManagerTest.kt`、
   `nb4a.properties`）——`balancer_preferences.xml` 1 行残留仍在（第 15 项开关隐藏，有意排除）。
-- 底包→正式版 26.12.1 规模：114 文件、+9408 / -4419（对比 .24→26.11.24.5 的 116 文件、
-  +9197 / -4206，规模相当；多出的部分主要是上游 v26.12.1 自己的新功能）。
-- 成品 APK（CI run 46836623588）：包名 com.ownbox.fork、应用名 MyBox、versionName 26.12.1、
-  versionCode 2678、证书 a9094d2f、仅 lib/arm64-v8a/libgojni.so、SHA256
-  `8bcc3996…21b59`（与 CI sha256sums.txt 一致）；`verify_dex.py` 对 26.11.24.6 为 0 问题。
-- 26.11.24.6 的订阅卡片显示修复（layout_group_item + GroupFragment）是否在 .12.1
-  上游里已有等效实现，本次 rebase 未逐行核对；若 26.12.1 上订阅卡片显示异常，先查这一处。
+- 底包→正式版 26.12.1.1 规模：118 文件、+9568 / -4693（26.12.1 是 114 文件、+9408 / -4419；
+  多出的 4 文件、+160 / -274 即补丁 21 的两文件代码改动 + workflow/nb4a 版本号）。
+- 成品 APK（CI run 46867997933）：包名 com.ownbox.fork、应用名 MyBox、versionName 26.12.1.1、
+  versionCode 2679、证书 a9094d2f、仅 lib/arm64-v8a/libgojni.so、SHA256
+  `3aaa74d8…ef69`（与 CI sha256sums.txt 一致）；`verify_dex.py` 对 26.12.1 为 0 问题
+  （305 个改动方法）。修复本身已验证：成品 DEX 里 `renderSubscriptionInfo` /
+  `groupTrafficProgress` / `group_traffic_progress` 均为 0 处（对照 26.12.1 成品为 3 / 1 / 1 处），
+  恢复的 .85 绑定 `timeStamp2Text` 在位。
+- 26.12.1 曾漏掉的 26.11.24.6 订阅卡片修复已由补丁 21 补回（见“21”一节）；上游 .12.1
+  底包里仍是新版卡片，不是上游修了。

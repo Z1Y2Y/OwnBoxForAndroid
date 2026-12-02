@@ -1,0 +1,549 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt
+index f2e05cb..a383262 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt
+@@ -36,9 +36,7 @@ import kotlinx.coroutines.supervisorScope
+ import moe.matsuri.nb4a.utils.Util
+ import moe.matsuri.nb4a.utils.toBytesString
+ import java.lang.NumberFormatException
+-import java.text.SimpleDateFormat
+ import java.util.*
+-import android.graphics.Color
+ 
+ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+     Toolbar.OnMenuItemClickListener {
+@@ -423,7 +421,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+         val groupName = binding.groupName
+         val groupStatus = binding.groupStatus
+         val groupTraffic = binding.groupTraffic
+-        val groupTrafficProgress = binding.groupTrafficProgress
+         val groupUser = binding.groupUser
+         val editButton = binding.edit
+         val optionsButton = binding.options
+@@ -503,91 +500,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+             return true
+         }
+ 
+-        private fun formatRelativeTime(seconds: Long): String {
+-            if (seconds <= 0L) return getString(R.string.group_status_empty_subscription)
+-            val diffSec = (System.currentTimeMillis() / 1000L) - seconds
+-            return when {
+-                diffSec < 60L -> "刚刚"
+-                diffSec < 3600L -> "${diffSec / 60} 分钟前"
+-                diffSec < 86400L -> "${diffSec / 3600} 小时前"
+-                diffSec < 30L * 86400L -> "${diffSec / 86400} 天前"
+-                else -> SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(seconds * 1000L))
+-            }
+-        }
+-
+-        private fun renderSubscriptionInfo(
+-            expireMillis: Long,
+-            usedBytes: Long,
+-            totalBytes: Long,
+-            lastUpdatedSec: Long,
+-            fallbackTrafficStr: String? = null,
+-            fallbackUsedStr: String? = null
+-        ) {
+-            val secondaryColor = itemView.context.getColorAttr(android.R.attr.textColorSecondary)
+-            val isExpired = expireMillis > 0L && System.currentTimeMillis() > expireMillis
+-
+-            if (expireMillis > 0L) {
+-                val dateStr = SimpleDateFormat("yyyy年M月d日", Locale.getDefault()).format(Date(expireMillis))
+-                if (isExpired) {
+-                    groupUser.text = "· 已过期（到期时间：$dateStr）"
+-                    groupUser.setTextColor(Color.parseColor("#E53935"))
+-                } else {
+-                    groupUser.text = "· 到期时间：$dateStr"
+-                    groupUser.setTextColor(secondaryColor)
+-                }
+-            } else {
+-                groupUser.text = "· 到期时间：长期有效"
+-                groupUser.setTextColor(secondaryColor)
+-            }
+-
+-            if (totalBytes > 0L) {
+-                groupTrafficProgress.isVisible = true
+-                val percent = ((usedBytes.toDouble() / totalBytes.toDouble()) * 100).toInt().coerceIn(0, 100)
+-                groupTrafficProgress.progress = percent
+-                if (isExpired || percent >= 90) {
+-                    groupTrafficProgress.setIndicatorColor(Color.parseColor("#E53935"))
+-                } else {
+-                    groupTrafficProgress.setIndicatorColor(itemView.context.getColorAttr(R.attr.colorPrimary))
+-                }
+-            } else {
+-                groupTrafficProgress.isGone = true
+-            }
+-
+-            val usageStr = if (totalBytes > 0L) {
+-                "${usedBytes.toBytesString()} / ${totalBytes.toBytesString()}"
+-            } else if (usedBytes > 0L) {
+-                "${usedBytes.toBytesString()} / 不限量"
+-            } else if (fallbackTrafficStr != null) {
+-                if (fallbackUsedStr != null) "$fallbackUsedStr / $fallbackTrafficStr" else fallbackTrafficStr
+-            } else {
+-                "不限量"
+-            }
+-
+-            val timeStr = if (lastUpdatedSec > 0L) {
+-                formatRelativeTime(lastUpdatedSec)
+-            } else {
+-                getString(R.string.group_status_empty_subscription)
+-            }
+-
+-            groupStatus.text = if (totalBytes > 0L || usedBytes > 0L || fallbackTrafficStr != null || lastUpdatedSec > 0L) {
+-                "$usageStr · $timeStr"
+-            } else {
+-                getString(R.string.group_status_empty_subscription)
+-            }
+-        }
+-
+-        private fun renderBasicInfo(size: Long) {
+-            val secondaryColor = itemView.context.getColorAttr(android.R.attr.textColorSecondary)
+-            groupUser.text = "· 本地配置"
+-            groupUser.setTextColor(secondaryColor)
+-            groupTrafficProgress.isGone = true
+-            groupStatus.text = if (size == 0L) {
+-                getString(R.string.group_status_empty)
+-            } else {
+-                getString(R.string.group_status_proxies, size)
+-            }
+-        }
+-
+         fun bind(group: ProxyGroup) {
+             proxyGroup = group
+ 
+@@ -633,6 +545,10 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+             }
+ 
+             if (proxyGroup.id in GroupUpdater.updating) {
++                (groupName.parent as LinearLayout).apply {
++                    setPadding(paddingLeft, dp2px(11), paddingRight, paddingBottom)
++                }
++
+                 subscriptionUpdateProgress.isVisible = true
+ 
+                 if (!GroupUpdater.progress.containsKey(proxyGroup.id)) {
+@@ -648,122 +564,115 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+                 updateButton.isInvisible = true
+                 editButton.isGone = true
+             } else {
++                (groupName.parent as LinearLayout).apply {
++                    setPadding(paddingLeft, dp2px(15), paddingRight, paddingBottom)
++                }
++
+                 subscriptionUpdateProgress.isVisible = false
+                 updateButton.isInvisible = proxyGroup.type != GroupType.SUBSCRIPTION
+                 editButton.isVisible = true
+             }
+ 
+-            if (proxyGroup.type == GroupType.SUBSCRIPTION) {
+-                if (!DataStore.compactGroupCards) {
+-                    groupTrafficProgress.isGone = true
+-                    val subscription = proxyGroup.subscription
+-                    groupUser.text = subscription?.link.orEmpty()
+-                    groupUser.setTextColor(itemView.context.getColorAttr(android.R.attr.textColorSecondary))
+-                    runOnDefaultDispatcher {
+-                        val size = SagerDatabase.proxyDao.countByGroup(group.id)
+-                        val timeStr = if (subscription?.lastUpdated != null && subscription.lastUpdated > 0) {
+-                            formatRelativeTime(subscription.lastUpdated.toLong())
+-                        } else ""
+-                        val countStr = getString(R.string.group_status_proxies, size)
+-                        onMainDispatcher {
+-                            groupStatus.text = if (timeStr.isNotEmpty()) "$countStr · $timeStr" else countStr
+-                        }
+-                    }
+-                    return
++            val subscription = proxyGroup.subscription
++            if (subscription != null && subscription.bytesUsed > 0L) { // SIP008 & Open Online Config
++                groupTraffic.isVisible = true
++                groupTraffic.text = if (subscription.bytesRemaining > 0L) {
++                    app.getString(
++                        R.string.subscription_traffic, Formatter.formatFileSize(
++                            app, subscription.bytesUsed
++                        ), Formatter.formatFileSize(
++                            app, subscription.bytesRemaining
++                        )
++                    )
++                } else {
++                    app.getString(
++                        R.string.subscription_used, Formatter.formatFileSize(
++                            app, subscription.bytesUsed
++                        )
++                    )
++                }
++                groupStatus.setPadding(0)
++            } else if (subscription != null && !subscription.subscriptionUserinfo.isNullOrBlank()) { // Raw
++                var text = ""
++
++                fun get(regex: String): String? {
++                    return Regex(regex, RegexOption.IGNORE_CASE).findAll(subscription.subscriptionUserinfo).mapNotNull {
++                        if (it.groupValues.size > 1) it.groupValues[1] else null
++                    }.firstOrNull()
+                 }
+ 
+-                val subscription = proxyGroup.subscription
+-                var usedBytes = 0L
+-                var totalBytes = 0L
+-                var expireMillis = 0L
+-                val lastUpdatedSec = subscription?.lastUpdated?.toLong() ?: 0L
+-
+-                if (subscription != null) {
+-                    if (!subscription.subscriptionUserinfo.isNullOrBlank()) {
+-                        val info = subscription.subscriptionUserinfo
+-                        fun extract(pattern: String): Long {
+-                            return Regex(pattern, RegexOption.IGNORE_CASE).find(info)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+-                        }
+-                        val up = extract("upload=([0-9]+)")
+-                        val down = extract("download=([0-9]+)")
+-                        usedBytes = up + down
+-                        totalBytes = extract("total=([0-9]+)")
+-                        val exp = extract("expire=([0-9]+)")
+-                        if (exp > 0L) {
+-                            expireMillis = if (exp > 100_000_000_000L) exp else exp * 1000L
+-                        }
+-                    } else if (subscription.bytesUsed != null || subscription.bytesRemaining != null) {
+-                        usedBytes = subscription.bytesUsed ?: 0L
+-                        totalBytes = (subscription.bytesUsed ?: 0L) + (subscription.bytesRemaining ?: 0L)
+-                        if (subscription.expiryDate != null && subscription.expiryDate > 0) {
+-                            val exp = subscription.expiryDate.toLong()
+-                            expireMillis = if (exp > 100_000_000_000L) exp else exp * 1000L
++                try {
++                    var used: Long = 0
++                    get("upload=([0-9]+)")?.apply {
++                        used += toLong()
++                    }
++                    get("download=([0-9]+)")?.apply {
++                        used += toLong()
++                    }
++                    val total = get("total=([0-9]+)")?.toLong() ?: 0
++                    val remain = total - used
++                    if (used > 0 || total > 0) {
++                        text += if (remain > 0) {
++                            getString(
++                                R.string.subscription_traffic,
++                                used.toBytesString(),
++                                remain.toBytesString()
++                            )
++                        } else {
++                            getString(R.string.subscription_used, used.toBytesString())
+                         }
+                     }
++                    get("expire=([0-9]+)")?.apply {
++                        text += "\n"
++                        text += getString(
++                            R.string.subscription_expire,
++                            Util.timeStamp2Text(this.toLong() * 1000)
++                        )
++                    }
++                } catch (_: NumberFormatException) {
++                    // ignore
+                 }
+ 
+-                renderSubscriptionInfo(expireMillis, usedBytes, totalBytes, lastUpdatedSec)
++                if (text.isNotEmpty()) {
++                    groupTraffic.isVisible = true
++                    groupTraffic.text = text
++                    groupStatus.setPadding(0)
++                }
++            } else {
++                groupTraffic.isVisible = false
++                groupStatus.setPadding(0, 0, 0, dp2px(4))
++            }
+ 
+-                runOnDefaultDispatcher {
+-                    val size = SagerDatabase.proxyDao.countByGroup(group.id)
+-                    var fallbackExpireMillis = expireMillis
+-                    var fallbackTrafficStr: String? = null
+-                    var fallbackUsedStr: String? = null
+-
+-                    if (usedBytes == 0L && totalBytes == 0L && expireMillis <= 0L && size > 0L) {
+-                        val expireRegex = Regex(".*(?:套餐到期|到期时间|过期时间|到期)[：:]\\s*([0-9]{4}[-/][0-9]{2}[-/][0-9]{2})", RegexOption.IGNORE_CASE)
+-                        val trafficRegex = Regex(".*(?:剩余流量|可用流量|剩余)[：:]\\s*([0-9.]+\\s*[KMGT]?B|无限|不限|不限量)", RegexOption.IGNORE_CASE)
+-                        val usedRegex = Regex(".*(?:已用流量|已用|已使用)[：:]\\s*([0-9.]+\\s*[KMGT]?B)", RegexOption.IGNORE_CASE)
+-                        val allGroupProfiles = SagerDatabase.proxyDao.getByGroup(group.id)
+-                        for (p in allGroupProfiles) {
+-                            val name = p.displayName()
+-                            if (fallbackExpireMillis <= 0L) {
+-                                val m = expireRegex.find(name)
+-                                if (m != null) {
+-                                    try {
+-                                        val dateStr = m.groupValues[1].replace('/', '-')
+-                                        fallbackExpireMillis = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).parse(dateStr)?.time ?: 0L
+-                                    } catch (_: Throwable) {}
+-                                }
+-                            }
+-                            if (fallbackTrafficStr == null) {
+-                                val m = trafficRegex.find(name)
+-                                if (m != null) {
+-                                    fallbackTrafficStr = m.groupValues[1].trim()
+-                                }
+-                            }
+-                            if (fallbackUsedStr == null) {
+-                                val m = usedRegex.find(name)
+-                                if (m != null) {
+-                                    fallbackUsedStr = m.groupValues[1].trim()
+-                                }
++            groupUser.text = subscription?.username ?: ""
++
++            runOnDefaultDispatcher {
++                val size = SagerDatabase.proxyDao.countByGroup(group.id)
++                onMainDispatcher {
++                    @Suppress("DEPRECATION") when (group.type) {
++                        GroupType.BASIC -> {
++                            if (size == 0L) {
++                                groupStatus.setText(R.string.group_status_empty)
++                            } else {
++                                groupStatus.text = getString(R.string.group_status_proxies, size)
+                             }
+                         }
+-                    }
+ 
+-                    if (fallbackExpireMillis != expireMillis || fallbackTrafficStr != null || fallbackUsedStr != null) {
+-                        onMainDispatcher {
+-                            if (proxyGroup.id != group.id) return@onMainDispatcher
+-                            renderSubscriptionInfo(
+-                                fallbackExpireMillis,
+-                                usedBytes,
+-                                totalBytes,
+-                                lastUpdatedSec,
+-                                fallbackTrafficStr,
+-                                fallbackUsedStr
+-                            )
++                        GroupType.SUBSCRIPTION -> {
++                            groupStatus.text = if (size == 0L) {
++                                getString(R.string.group_status_empty_subscription)
++                            } else {
++                                val date = Date(group.subscription!!.lastUpdated * 1000L)
++                                getString(
++                                    R.string.group_status_proxies_subscription,
++                                    size,
++                                    "${date.month + 1} - ${date.date}"
++                                )
++                            }
++
+                         }
+                     }
+                 }
+-            } else {
+-                renderBasicInfo(0L)
+-                runOnDefaultDispatcher {
+-                    val size = SagerDatabase.proxyDao.countByGroup(group.id)
+-                    onMainDispatcher {
+-                        if (proxyGroup.id != group.id) return@onMainDispatcher
+-                        renderBasicInfo(size)
+-                    }
+-                }
++
+             }
+ 
+         }
+diff --git a/app/src/main/res/layout/layout_group_item.xml b/app/src/main/res/layout/layout_group_item.xml
+index ff61eb0..7be4db0 100644
+--- a/app/src/main/res/layout/layout_group_item.xml
++++ b/app/src/main/res/layout/layout_group_item.xml
+@@ -6,19 +6,12 @@
+     style="@style/Widget.SagerNet.CardView.Elevated"
+     android:layout_width="match_parent"
+     android:layout_height="wrap_content"
+-    android:layout_marginStart="8dp"
+-    android:layout_marginEnd="8dp"
+-    android:layout_marginTop="5dp"
+-    android:layout_marginBottom="5dp"
+-    app:cardCornerRadius="@dimen/profile_card_corner_radius"
+-    app:cardElevation="0dp"
+-    app:strokeWidth="@dimen/card_stroke_width"
+-    app:strokeColor="@color/card_stroke"
+-    app:cardBackgroundColor="?attr/colorSurface">
++    android:layout_margin="4dp">
+ 
+     <LinearLayout
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
++        android:gravity="bottom"
+         android:orientation="vertical">
+ 
+         <com.google.android.material.progressindicator.LinearProgressIndicator
+@@ -29,130 +22,109 @@
+             android:visibility="gone"
+             app:indicatorColor="?colorPrimary" />
+ 
+-        <!-- Row 1: Group Name + Expiration Date · Edit Button · Options Button -->
+         <LinearLayout
+             android:layout_width="match_parent"
+             android:layout_height="wrap_content"
+-            android:gravity="center_vertical"
+-            android:orientation="horizontal"
+-            android:paddingStart="16dp"
+-            android:paddingTop="12dp"
+-            android:paddingEnd="6dp"
+-            android:paddingBottom="2dp">
++            android:orientation="horizontal">
+ 
+             <LinearLayout
+                 android:layout_width="0dp"
+                 android:layout_height="wrap_content"
+                 android:layout_weight="1"
+                 android:gravity="center_vertical"
+-                android:orientation="horizontal">
++                android:paddingStart="15dp"
++                android:paddingTop="15dp"
++                android:paddingEnd="8dp"
++                android:paddingBottom="12dp">
+ 
+                 <TextView
+                     android:id="@+id/group_name"
+                     android:layout_width="wrap_content"
+                     android:layout_height="wrap_content"
+-                    android:ellipsize="end"
+-                    android:maxLines="1"
++                    android:layout_marginEnd="8dp"
+                     android:textAppearance="?android:attr/textAppearanceMedium"
+                     android:textColor="?android:attr/textColorPrimary"
+-                    android:textSize="15sp"
+                     android:textStyle="bold"
+-                    tools:text="Kitty Network" />
++                    tools:text="@string/group_name" />
+ 
+                 <TextView
+                     android:id="@+id/group_user"
+                     android:layout_width="wrap_content"
+                     android:layout_height="wrap_content"
+-                    android:layout_marginStart="6dp"
+-                    android:ellipsize="end"
+-                    android:maxLines="1"
+                     android:textAppearance="?android:attr/textAppearanceSmall"
+                     android:textColor="?android:attr/textColorSecondary"
+-                    android:textSize="12sp"
+-                    tools:text="· 到期时间：2027年5月16日" />
+-
++                    tools:text="user name" />
+             </LinearLayout>
+ 
+             <androidx.appcompat.widget.AppCompatImageView
+                 android:id="@+id/edit"
+-                android:layout_width="40dp"
+-                android:layout_height="40dp"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_gravity="top"
+                 android:background="?attr/selectableItemBackgroundBorderless"
+                 android:contentDescription="@string/edit"
+                 android:focusable="true"
+-                android:padding="10dp"
+-                app:srcCompat="@drawable/ic_image_edit"
+-                app:tint="?android:attr/textColorSecondary" />
++                android:padding="12dp"
++                app:srcCompat="@drawable/ic_image_edit" />
+ 
+             <androidx.appcompat.widget.AppCompatImageView
+                 android:id="@+id/options"
+-                android:layout_width="40dp"
+-                android:layout_height="40dp"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_gravity="top"
+                 android:background="?attr/selectableItemBackgroundBorderless"
+                 android:focusable="true"
+-                android:padding="10dp"
+-                app:srcCompat="@drawable/ic_baseline_more_vert_24"
+-                app:tint="?android:attr/textColorSecondary" />
++                android:nextFocusLeft="@+id/container"
++                android:padding="12dp"
++                app:srcCompat="@drawable/ic_baseline_more_vert_24" />
+ 
+         </LinearLayout>
+ 
+-        <!-- Row 2: Traffic Quota Progress Bar -->
+-        <com.google.android.material.progressindicator.LinearProgressIndicator
+-            android:id="@+id/group_traffic_progress"
+-            android:layout_width="match_parent"
+-            android:layout_height="wrap_content"
+-            android:layout_marginStart="16dp"
+-            android:layout_marginEnd="16dp"
+-            android:layout_marginTop="6dp"
+-            android:layout_marginBottom="6dp"
+-            android:max="100"
+-            android:visibility="gone"
+-            app:trackCornerRadius="3dp"
+-            app:trackThickness="5dp"
+-            tools:progress="35"
+-            tools:visibility="visible" />
+-
+-        <!-- Row 3: Usage / Time Details & Update Button -->
+         <LinearLayout
+             android:layout_width="match_parent"
+-            android:layout_height="wrap_content"
+-            android:gravity="center_vertical"
+-            android:orientation="horizontal"
+-            android:paddingStart="16dp"
+-            android:paddingEnd="12dp"
+-            android:paddingBottom="12dp">
+-
+-            <TextView
+-                android:id="@+id/group_status"
++            android:layout_height="match_parent"
++            android:layout_marginLeft="4dp"
++            android:layout_marginRight="4dp"
++            android:layout_marginBottom="4dp"
++            android:gravity="bottom">
++
++            <LinearLayout
+                 android:layout_width="0dp"
+                 android:layout_height="wrap_content"
++                android:layout_marginBottom="8dp"
+                 android:layout_weight="1"
+-                android:ellipsize="end"
+-                android:maxLines="1"
+-                android:textAppearance="?android:attr/textAppearanceSmall"
+-                android:textColor="?android:attr/textColorSecondary"
+-                android:textSize="12sp"
+-                tools:text="57.80 GB / 1024.00 GB · 刚刚" />
+-
+-            <TextView
+-                android:id="@+id/group_traffic"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:visibility="gone" />
++                android:gravity="bottom"
++                android:orientation="vertical"
++                android:paddingStart="12.5dp"
++                android:paddingTop="8dp">
++
++                <TextView
++                    android:id="@+id/group_traffic"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:textAppearance="?android:attr/textAppearanceSmall"
++                    android:textColor="?android:textColorSecondary"
++                    android:visibility="gone"
++                    tools:text="@string/subscription_traffic" />
++
++                <TextView
++                    android:id="@+id/group_status"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:textAppearance="?android:attr/textAppearanceSmall"
++                    android:textColor="?android:textColorSecondary"
++                    tools:text="@string/group_status_empty" />
++
++            </LinearLayout>
+ 
+             <com.google.android.material.button.MaterialButton
+                 android:id="@+id/group_update"
+                 style="?attr/borderlessButtonStyle"
+                 android:layout_width="wrap_content"
+-                android:layout_height="36dp"
+-                android:minWidth="0dp"
+-                android:minHeight="0dp"
+-                android:paddingStart="12dp"
+-                android:paddingEnd="12dp"
++                android:layout_height="wrap_content"
++                android:layout_marginEnd="8dp"
+                 android:text="@string/group_update"
+-                android:textColor="?android:attr/textColorSecondary"
+-                android:textSize="13sp" />
+-
++                android:textColor="?android:textColorSecondary" />
+         </LinearLayout>
+ 
+     </LinearLayout>
