@@ -330,8 +330,8 @@ func (s *LoadBalance) persistAppStickyBinding(key string, nodeIdx int) {
 	_ = s.stickyStore.Set(key, s.tags[nodeIdx], time.Now())
 }
 
-func (s *LoadBalance) References() []string {
-	return s.tags
+func (s *LoadBalance) References() ([]string, []string) {
+	return s.tags, nil
 }
 
 func (s *LoadBalance) All() []string {
@@ -1278,6 +1278,7 @@ func (c *trackedConn) SyscallConn() (syscall.RawConn, error) {
 }
 
 func (s *LoadBalance) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	destination = urltestPkg.RewriteSniffedDestination(ctx, destination)
 	s.Touch()
 	// test3: app-sticky singleflight — serialise same-app dials before
 	// candidate selection so concurrent dials share one bound member.
@@ -1427,8 +1428,13 @@ func (c *trackedPacketConn) SyscallConn() (syscall.RawConn, error) {
 }
 
 func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+	origDest := destination
+	destination = urltestPkg.RewriteSniffedDestination(ctx, destination)
 	s.Touch()
-	// test3: same app-sticky singleflight as DialContext (see above).
+	// test3: app-sticky singleflight — serialise same-app dials before
+	// candidate selection so concurrent dials share one bound member.
+	// (mybox-85 begins the flight here too; the deferred release with -1
+	// is a no-op after a successful finishStickyDial with the bound index.)
 	var stickyKey string
 	var stickyFlight *stickyFlight
 	if s.stickyByApp {
@@ -1487,9 +1493,15 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
 			}
 			candidateCtx, cancel := context.WithTimeout(ctx, timeout)
 			conn, err = candidate.ListenPacket(candidateCtx, destination)
+			if err != nil && destination != origDest && strings.Contains(err.Error(), "domain destination is not supported") {
+				conn, err = candidate.ListenPacket(candidateCtx, origDest)
+			}
 			cancel()
 		} else {
 			conn, err = candidate.ListenPacket(ctx, destination)
+			if err != nil && destination != origDest && strings.Contains(err.Error(), "domain destination is not supported") {
+				conn, err = candidate.ListenPacket(ctx, origDest)
+			}
 		}
 		if err == nil {
 			// See DialContext: a cancelled sticky leader must not return a

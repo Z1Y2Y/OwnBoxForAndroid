@@ -10,12 +10,14 @@ import io.nekohasekai.sagernet.fmt.http.HttpBean
 import io.nekohasekai.sagernet.fmt.hysteria.HysteriaBean
 import io.nekohasekai.sagernet.fmt.hysteria.parseHysteria1Json
 import io.nekohasekai.sagernet.fmt.juicity.JuicityBean
+import io.nekohasekai.sagernet.fmt.mieru.MieruBean
 import io.nekohasekai.sagernet.fmt.shadowsocks.ShadowsocksBean
 import io.nekohasekai.sagernet.fmt.shadowsocks.parseShadowsocks
 import io.nekohasekai.sagernet.fmt.shadowsocksr.ShadowsocksRBean
 import io.nekohasekai.sagernet.fmt.shadowsocksr.parseShadowsocksR
 import io.nekohasekai.sagernet.fmt.snell.parseClashSnell
 import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
+import io.nekohasekai.sagernet.fmt.ssh.SSHBean
 import io.nekohasekai.sagernet.fmt.trojan.TrojanBean
 import io.nekohasekai.sagernet.fmt.trojan_go.parseTrojanGo
 import io.nekohasekai.sagernet.fmt.tuic.TuicBean
@@ -84,11 +86,11 @@ object RawUpdater : GroupUpdater() {
             val preferredUa = subscription.customUserAgent?.takeIf { it.isNotBlank() }
                 ?: DataStore.defaultSubscriptionUserAgent
 
-            // Fallback UA candidates in order: user preferred UA -> NekoBox ClashMeta -> ClashMetaForAndroid -> clash-meta -> v2rayNG -> v2rayN -> sing-box -> Browser
+            // Fallback UA candidates in order: user preferred UA -> ClashMetaForAndroid -> NekoBox ClashMeta -> clash-meta -> v2rayNG -> v2rayN -> sing-box -> Browser
             val candidateUas = linkedSetOf(
                 preferredUa,
-                "NekoBox/Android/1.4.2 (Prefer ClashMeta Format)",
                 "ClashMetaForAndroid/2.11.5.Meta",
+                "NekoBox/Android/1.4.2 (Prefer ClashMeta Format)",
                 "clash-meta",
                 "v2rayNG/1.9.39",
                 "v2rayN/7.8.2",
@@ -106,6 +108,8 @@ object RawUpdater : GroupUpdater() {
                 val client = Libcore.newHttpClient().apply {
                     if (useProxy) {
                         tryProxyOutbound()
+                    } else {
+                        forceDirect()
                     }
                     when (DataStore.appTLSVersion) {
                         "1.3" -> restrictedTLS()
@@ -128,6 +132,11 @@ object RawUpdater : GroupUpdater() {
                 } finally {
                     client.close()
                 }
+            }
+
+            fun isHttpStatusRejection(err: Throwable): Boolean {
+                val msg = err.message.orEmpty()
+                return msg.startsWith("HTTP ") || msg.contains(": HTTP ")
             }
 
             suspend fun processResponse(response: libcore.HTTPResponse): Boolean {
@@ -175,25 +184,34 @@ object RawUpdater : GroupUpdater() {
                 return false
             }
 
-            val shouldTryProxy = DataStore.serviceState.connected ||
-                DataStore.serviceState.started ||
-                (!DataStore.mixedInboundDisabled && DataStore.currentProfile > 0L)
+            val connMode = DataStore.subscriptionUpdateConnectionMode
+            val proxyConnected = io.nekohasekai.sagernet.bg.SubscriptionUpdater.isServiceConnectedAcrossProcesses()
+            if (connMode == 1 && !proxyConnected) {
+                throw IllegalStateException(app.getString(R.string.subscription_proxy_only_not_connected))
+            }
 
             for (ua in candidateUas) {
                 try {
-                    val found = if (shouldTryProxy) {
-                        try {
-                            executeRequest(ua, useProxy = true, consume = ::processResponse)
-                        } catch (proxyError: Throwable) {
-                            if (proxyError is HwidRejectedException) throw proxyError
-                            detectHwidErrorFromMessage(proxyError.message, DataStore.subscriptionSendHwidHeaders)?.let {
-                                throw HwidRejectedException(it)
+                    val found = when (connMode) {
+                        1 -> executeRequest(ua, useProxy = true, consume = ::processResponse)
+                        2 -> executeRequest(ua, useProxy = false, consume = ::processResponse)
+                        else -> if (proxyConnected) {
+                            try {
+                                executeRequest(ua, useProxy = true, consume = ::processResponse)
+                            } catch (proxyError: Throwable) {
+                                if (proxyError is HwidRejectedException) throw proxyError
+                                detectHwidErrorFromMessage(proxyError.message, DataStore.subscriptionSendHwidHeaders)?.let {
+                                    throw HwidRejectedException(it)
+                                }
+                                if (subscription.updateWhenConnectedOnly == true) {
+                                    throw proxyError
+                                }
+                                Logs.w("Subscription proxy fetch failed for UA $ua (${proxyError.readableMessage}), falling back to direct network...")
+                                executeRequest(ua, useProxy = false, consume = ::processResponse)
                             }
-                            Logs.w("Subscription proxy fetch failed for UA $ua (${proxyError.readableMessage}), falling back to direct network...")
+                        } else {
                             executeRequest(ua, useProxy = false, consume = ::processResponse)
                         }
-                    } else {
-                        executeRequest(ua, useProxy = false, consume = ::processResponse)
                     }
 
                     if (found) {
@@ -209,6 +227,9 @@ object RawUpdater : GroupUpdater() {
                     }
                     Logs.w("Subscription download failed with UA: $ua: ${e.readableMessage}")
                     lastException = e
+                    if (!isHttpStatusRejection(e)) {
+                        break
+                    }
                 }
             }
 
@@ -1109,6 +1130,68 @@ object RawUpdater : GroupUpdater() {
                             }
                             proxies.add(bean)
                         }
+
+                        "mieru" -> {
+                            val bean = MieruBean()
+                            var hasSinglePort = false
+                            for (opt in proxy) {
+                                if (opt.value == null) continue
+                                when (opt.key.replace("_", "-")) {
+                                    "name" -> bean.name = opt.value.toString()
+                                    "server" -> bean.serverAddress = opt.value.toString()
+                                    "port" -> {
+                                        opt.value.toString().toIntOrNull()?.let {
+                                            bean.serverPort = it
+                                            hasSinglePort = true
+                                        }
+                                    }
+                                    "port-range", "ports" -> bean.portRange = opt.value.toString().trim().replace(':', '-')
+                                    "transport" -> bean.protocol = if (opt.value.toString().equals("UDP", ignoreCase = true)) "UDP" else "TCP"
+                                    "username" -> bean.username = opt.value.toString()
+                                    "password" -> bean.password = opt.value.toString()
+                                    "mtu" -> opt.value.toString().toIntOrNull()?.let { bean.mtu = it }
+                                    "multiplexing" -> bean.multiplexing = opt.value.toString()
+                                    "handshake-mode" -> bean.handshakeMode = opt.value.toString()
+                                    "traffic-pattern" -> bean.trafficPattern = opt.value.toString()
+                                }
+                            }
+                            if (!hasSinglePort && !bean.portRange.isNullOrBlank()) {
+                                bean.serverPort = bean.portRange.substringBefore('-').trim().toIntOrNull() ?: 443
+                            }
+                            proxies.add(bean)
+                        }
+
+                        "ssh" -> {
+                            val bean = SSHBean()
+                            var privKey = ""
+                            var pwd = ""
+                            for (opt in proxy) {
+                                if (opt.value == null) continue
+                                when (opt.key.replace("_", "-")) {
+                                    "name" -> bean.name = opt.value.toString()
+                                    "server" -> bean.serverAddress = opt.value.toString()
+                                    "port" -> bean.serverPort = opt.value.toString().toIntOrNull() ?: 22
+                                    "username", "user" -> bean.username = opt.value.toString()
+                                    "password" -> pwd = opt.value.toString()
+                                    "private-key" -> privKey = opt.value.toString()
+                                    "private-key-passphrase" -> bean.privateKeyPassphrase = opt.value.toString()
+                                    "host-key" -> bean.publicKey = (opt.value as? List<*>)?.joinToString("\n") { it?.toString().orEmpty() }
+                                        ?: opt.value.toString()
+                                }
+                            }
+                            when {
+                                privKey.isNotBlank() -> {
+                                    bean.authType = SSHBean.AUTH_TYPE_PRIVATE_KEY
+                                    bean.privateKey = privKey
+                                }
+                                pwd.isNotBlank() -> {
+                                    bean.authType = SSHBean.AUTH_TYPE_PASSWORD
+                                    bean.password = pwd
+                                }
+                                else -> bean.authType = SSHBean.AUTH_TYPE_NONE
+                            }
+                            proxies.add(bean)
+                        }
                     }
                 } catch (e: Throwable) {
                     Logs.w(e)
@@ -1269,7 +1352,8 @@ object RawUpdater : GroupUpdater() {
                         }.getOrDefault(emptyList()))
                 }
 
-                (json.has("server") || json.has("address")) && (json.has("server_port") || json.has("port")) -> {
+                (json.has("server") || json.has("address")) &&
+                    (json.has("server_port") || json.has("port") || json.has("port_range") || json.has("server_ports")) -> {
                     return listOf(
                         runCatching { parseSingBoxOutbound(json) }.getOrNull()
                             ?: ConfigBean().applyDefaultValues().apply {

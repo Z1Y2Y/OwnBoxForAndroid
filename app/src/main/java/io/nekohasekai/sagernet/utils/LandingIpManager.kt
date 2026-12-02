@@ -1,20 +1,33 @@
 package io.nekohasekai.sagernet.utils
 
+import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.ktx.USER_AGENT
 import io.nekohasekai.sagernet.ktx.isIpAddress
-import io.nekohasekai.sagernet.ktx.tryProxyOutbound
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import libcore.Libcore
-import moe.matsuri.nb4a.utils.Util
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Credentials
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
+import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.resume
 
 data class ConnectionIpGeo(
     val ip: String,
@@ -87,6 +100,7 @@ data class LandingIpInfo(
 object LandingIpManager {
 
     const val CACHE_TTL_MS = 60_000L
+    private const val AUTO_FAILURE_BACKOFF_MS = 8_000L
 
     @Volatile
     private var currentCache: LandingIpInfo? = null
@@ -101,7 +115,11 @@ object LandingIpManager {
     @Volatile
     private var activeQueryProfileId: Long = -1L
 
+    @Volatile
+    private var lastFailureTimeMs: Long = 0L
+
     private val queryGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private val activeCall = AtomicReference<Call?>(null)
     private val ipGeoCache = ConcurrentHashMap<String, ConnectionIpGeo>()
 
     private fun isPrivateOrLocalIp(ip: String): Boolean {
@@ -173,12 +191,16 @@ object LandingIpManager {
         }
     }
 
-    fun clearCache() {
+    fun clearCache(resetBackoff: Boolean = false) {
         queryGeneration.incrementAndGet()
+        activeCall.getAndSet(null)?.cancel()
         currentCache = null
         cachedProfileId = -1L
         activeQueryProfileId = -1L
         isQuerying = false
+        if (resetBackoff) {
+            lastFailureTimeMs = 0L
+        }
     }
 
     fun getCachedInfo(): LandingIpInfo? = currentCache
@@ -271,94 +293,157 @@ object LandingIpManager {
         return "$flag $region (点击重试)"
     }
 
-    private fun createHttpClient(): libcore.HTTPClient {
-        return Libcore.newHttpClient().apply {
-            modernTLS()
-            tryProxyOutbound()
+    private val strictBaseClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(3500L, TimeUnit.MILLISECONDS)
+            .readTimeout(3500L, TimeUnit.MILLISECONDS)
+            .writeTimeout(3500L, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private fun buildStrictProxyOkHttpClient(): OkHttpClient? {
+        if (!DataStore.serviceState.connected) return null
+        val builder = strictBaseClient.newBuilder()
+        if (!DataStore.mixedInboundDisabled) {
+            val mixedPort = DataStore.mixedPort
+            if (mixedPort <= 0) return null
+            if (DataStore.mixedInboundNeedsAuth) {
+                val credential = Credentials.basic(DataStore.mixedUsername, DataStore.mixedPassword)
+                builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", mixedPort)))
+                builder.proxyAuthenticator { _, response ->
+                    if (response.request.header("Proxy-Authorization") != null) {
+                        null
+                    } else {
+                        response.request.newBuilder()
+                            .header("Proxy-Authorization", credential)
+                            .build()
+                    }
+                }
+            } else {
+                builder.proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", mixedPort)))
+            }
+        } else if (DataStore.serviceMode != Key.MODE_VPN) {
+            return null
+        }
+        return builder.build()
+    }
+
+    private suspend fun executeStrictGet(url: String, ua: String, myGen: Long? = null): String? {
+        coroutineContext.ensureActive()
+        if (myGen != null && queryGeneration.get() != myGen) return null
+        val client = buildStrictProxyOkHttpClient() ?: return null
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", ua)
+            .build()
+        val call = client.newCall(req)
+        if (myGen != null) {
+            activeCall.getAndSet(call)?.cancel()
+        }
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                call.cancel()
+                if (myGen != null) {
+                    activeCall.compareAndSet(call, null)
+                }
+            }
+            if (myGen != null && queryGeneration.get() != myGen) {
+                call.cancel()
+                activeCall.compareAndSet(call, null)
+                if (cont.isActive) cont.resume(null)
+                return@suspendCancellableCoroutine
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (myGen != null) {
+                        activeCall.compareAndSet(call, null)
+                    }
+                    if (cont.isActive) cont.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (myGen != null) {
+                        activeCall.compareAndSet(call, null)
+                    }
+                    val body = try {
+                        response.use { resp ->
+                            if (!resp.isSuccessful) null else resp.body?.string()
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (cont.isActive) cont.resume(body)
+                }
+            })
         }
     }
 
     // 第一步：快速解析真实出口 IP 地址（多源快速嗅探）
-    private fun fetchRawEgressIp(ua: String): Pair<String, String>? {
+    private suspend fun fetchRawEgressIp(ua: String, myGen: Long? = null): Pair<String, String>? {
+        val stillValid = { myGen == null || queryGeneration.get() == myGen }
+
         // 1. 优先尝试 Cloudflare Anycast trace（全球边缘节点，100ms 极速响应）
-        var client: libcore.HTTPClient? = null
+        coroutineContext.ensureActive()
+        if (!stillValid()) return null
         try {
-            client = createHttpClient()
-            val req = client.newRequest().apply {
-                setURL("https://cloudflare.com/cdn-cgi/trace")
-                setUserAgent(ua)
+            val body = executeStrictGet("https://cloudflare.com/cdn-cgi/trace", ua, myGen)
+            if (!body.isNullOrBlank()) {
+                var ip = ""
+                var loc = ""
+                for (line in body.lines()) {
+                    val trimmed = line.trim()
+                    if (trimmed.startsWith("ip=")) ip = trimmed.substring(3).trim()
+                    else if (trimmed.startsWith("loc=")) loc = trimmed.substring(4).trim().uppercase()
+                }
+                if (ip.isNotBlank()) {
+                    return Pair(ip, loc)
+                }
             }
-            val resp = req.execute()
-            val body = Util.getStringBox(resp.contentString)
-            var ip = ""
-            var loc = ""
-            for (line in body.lines()) {
-                val trimmed = line.trim()
-                if (trimmed.startsWith("ip=")) ip = trimmed.substring(3).trim()
-                else if (trimmed.startsWith("loc=")) loc = trimmed.substring(4).trim().uppercase()
-            }
-            if (ip.isNotBlank()) {
-                return Pair(ip, loc)
-            }
-        } catch (_: Throwable) {
-        } finally {
-            runCatching { client?.close() }
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
         }
 
         // 2. 备选尝试 ip.sb
+        coroutineContext.ensureActive()
+        if (!stillValid()) return null
         try {
-            client = createHttpClient()
-            val req = client.newRequest().apply {
-                setURL("https://api.ip.sb/geoip")
-                setUserAgent(ua)
+            val body = executeStrictGet("https://api.ip.sb/geoip", ua, myGen)
+            if (!body.isNullOrBlank()) {
+                val json = JSONObject(body)
+                val ip = json.optString("ip").trim()
+                if (ip.isNotBlank()) {
+                    val cc = json.optString("country_code").uppercase()
+                    return Pair(ip, cc)
+                }
             }
-            val resp = req.execute()
-            val body = Util.getStringBox(resp.contentString)
-            val json = JSONObject(body)
-            val ip = json.optString("ip").trim()
-            if (ip.isNotBlank()) {
-                val cc = json.optString("country_code").uppercase()
-                return Pair(ip, cc)
-            }
-        } catch (_: Throwable) {
-        } finally {
-            runCatching { client?.close() }
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
         }
 
         // 3. 备选尝试 ident.me (JSON)
+        coroutineContext.ensureActive()
+        if (!stillValid()) return null
         try {
-            client = createHttpClient()
-            val req = client.newRequest().apply {
-                setURL("https://ident.me/json")
-                setUserAgent(ua)
+            val body = executeStrictGet("https://ident.me/json", ua, myGen)
+            if (!body.isNullOrBlank()) {
+                val json = JSONObject(body)
+                val ip = json.optString("ip").trim()
+                if (ip.isNotBlank()) {
+                    val cc = json.optString("country_code", json.optString("cc")).uppercase()
+                    return Pair(ip, cc)
+                }
             }
-            val resp = req.execute()
-            val body = Util.getStringBox(resp.contentString)
-            val json = JSONObject(body)
-            val ip = json.optString("ip").trim()
-            if (ip.isNotBlank()) {
-                val cc = json.optString("country_code", json.optString("cc")).uppercase()
-                return Pair(ip, cc)
-            }
-        } catch (_: Throwable) {
-        } finally {
-            runCatching { client?.close() }
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
         }
 
         return null
     }
 
     // 第二步：向 iplocate.io 查询 IP 质量与详细信息（对齐 FlClash _fromIpLocate）
-    private fun fetchFromIpLocate(rawIp: String, fallbackCc: String, ua: String, startTime: Long): LandingIpInfo? {
-        var client: libcore.HTTPClient? = null
+    private suspend fun fetchFromIpLocate(rawIp: String, fallbackCc: String, ua: String, startTime: Long, myGen: Long? = null): LandingIpInfo? {
         try {
-            client = createHttpClient()
-            val req = client.newRequest().apply {
-                setURL("https://iplocate.io/api/lookup/$rawIp")
-                setUserAgent(ua)
-            }
-            val resp = req.execute()
-            val body = Util.getStringBox(resp.contentString)
+            val body = executeStrictGet("https://iplocate.io/api/lookup/$rawIp", ua, myGen) ?: return null
             val json = JSONObject(body)
             val ip = json.optString("ip", rawIp).trim()
             if (ip.isBlank()) return null
@@ -441,24 +526,20 @@ object LandingIpManager {
                 isTor = isTor,
                 isHosting = (typeLabel == "机房"),
             )
-        } catch (_: Throwable) {
-        } finally {
-            runCatching { client?.close() }
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
         }
         return null
     }
 
     // 备选第二步：向 ip-api.com 查询 IP 质量与归属（对齐 FlClash _fromIpApiCom）
-    private fun fetchFromIpApiCom(rawIp: String, fallbackCc: String, ua: String, startTime: Long): LandingIpInfo? {
-        var client: libcore.HTTPClient? = null
+    private suspend fun fetchFromIpApiCom(rawIp: String, fallbackCc: String, ua: String, startTime: Long, myGen: Long? = null): LandingIpInfo? {
         try {
-            client = createHttpClient()
-            val req = client.newRequest().apply {
-                setURL("http://ip-api.com/json/$rawIp?fields=status,country,countryCode,regionName,city,isp,org,as,mobile,proxy,hosting")
-                setUserAgent(ua)
-            }
-            val resp = req.execute()
-            val body = Util.getStringBox(resp.contentString)
+            val body = executeStrictGet(
+                "http://ip-api.com/json/$rawIp?fields=status,country,countryCode,regionName,city,isp,org,as,mobile,proxy,hosting",
+                ua,
+                myGen
+            ) ?: return null
             val json = JSONObject(body)
             if (json.optString("status") == "success") {
                 val isHosting = json.optBoolean("hosting", false)
@@ -524,24 +605,16 @@ object LandingIpManager {
                     isHosting = isHosting,
                 )
             }
-        } catch (_: Throwable) {
-        } finally {
-            runCatching { client?.close() }
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
         }
         return null
     }
 
     // 备选第三步：向 api.ipquery.io 查询 IP 质量与归属（对齐 FlClash _fromIpQuery）
-    private fun fetchFromIpQueryIo(rawIp: String, fallbackCc: String, ua: String, startTime: Long): LandingIpInfo? {
-        var client: libcore.HTTPClient? = null
+    private suspend fun fetchFromIpQueryIo(rawIp: String, fallbackCc: String, ua: String, startTime: Long, myGen: Long? = null): LandingIpInfo? {
         try {
-            client = createHttpClient()
-            val req = client.newRequest().apply {
-                setURL("https://api.ipquery.io/$rawIp?format=json")
-                setUserAgent(ua)
-            }
-            val resp = req.execute()
-            val body = Util.getStringBox(resp.contentString)
+            val body = executeStrictGet("https://api.ipquery.io/$rawIp?format=json", ua, myGen) ?: return null
             val json = JSONObject(body)
             val ip = json.optString("ip", rawIp).trim()
             if (ip.isBlank()) return null
@@ -615,9 +688,8 @@ object LandingIpManager {
                 isTor = isTor,
                 isHosting = isDatacenter,
             )
-        } catch (_: Throwable) {
-        } finally {
-            runCatching { client?.close() }
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
         }
         return null
     }
@@ -625,6 +697,7 @@ object LandingIpManager {
     suspend fun queryLandingIp(
         profileId: Long,
         forceRefresh: Boolean = false,
+        isAutoRefresh: Boolean = false,
         onUpdate: ((LandingIpInfo) -> Unit)? = null,
     ): Result<LandingIpInfo> = withContext(Dispatchers.IO) {
         if (!DataStore.serviceState.connected) {
@@ -632,8 +705,18 @@ object LandingIpManager {
         }
 
         val now = System.currentTimeMillis()
+        if (isAutoRefresh) {
+            val prevFail = lastFailureTimeMs
+            if (prevFail > 0L && now - prevFail in 0 until AUTO_FAILURE_BACKOFF_MS) {
+                return@withContext Result.failure(IllegalStateException("Landing IP auto-refresh in backoff"))
+            }
+        } else {
+            lastFailureTimeMs = 0L
+        }
+
         if (forceRefresh) {
             queryGeneration.incrementAndGet()
+            activeCall.getAndSet(null)?.cancel()
             currentCache = null
             cachedProfileId = -1L
         } else {
@@ -647,6 +730,7 @@ object LandingIpManager {
         }
 
         val myGen = queryGeneration.incrementAndGet()
+        activeCall.getAndSet(null)?.cancel()
         activeQueryProfileId = profileId
         isQuerying = true
         val startTime = System.currentTimeMillis()
@@ -655,7 +739,7 @@ object LandingIpManager {
 
         try {
             // 第一步：先快速拿到真实出口 IP 字符串与国家（优先 Anycast 毫秒响应）
-            val ipPair = withTimeoutOrNull(3500L) { fetchRawEgressIp(ua) }
+            val ipPair = withTimeoutOrNull(3500L) { fetchRawEgressIp(ua, myGen) }
             if (!isActive || queryGeneration.get() != myGen) {
                 return@withContext Result.failure(IllegalStateException("Landing IP query superseded"))
             }
@@ -663,18 +747,19 @@ object LandingIpManager {
             val rawCc = ipPair?.second.orEmpty()
 
             if (rawIp.isBlank()) {
+                lastFailureTimeMs = System.currentTimeMillis()
                 return@withContext Result.failure(Exception("无法连接或获取出口 IP"))
             }
 
             // 第二步：使用真实 IP 执行多梯队质量查询（优先 iplocate.io 对齐 FlClash，超时快速切入 ip-api.com）
-            var info = withTimeoutOrNull(2000L) { fetchFromIpLocate(rawIp, rawCc, ua, startTime) }
+            var info = withTimeoutOrNull(2000L) { fetchFromIpLocate(rawIp, rawCc, ua, startTime, myGen) }
             if (!isActive || queryGeneration.get() != myGen) {
                 return@withContext Result.failure(IllegalStateException("Landing IP query superseded"))
             }
 
             // 备用第二梯队：ip-api.com（毫秒级极速通道）
             if (info == null) {
-                info = withTimeoutOrNull(2000L) { fetchFromIpApiCom(rawIp, rawCc, ua, startTime) }
+                info = withTimeoutOrNull(2000L) { fetchFromIpApiCom(rawIp, rawCc, ua, startTime, myGen) }
                 if (!isActive || queryGeneration.get() != myGen) {
                     return@withContext Result.failure(IllegalStateException("Landing IP query superseded"))
                 }
@@ -682,7 +767,7 @@ object LandingIpManager {
 
             // 备用第三梯队：api.ipquery.io
             if (info == null) {
-                info = withTimeoutOrNull(2000L) { fetchFromIpQueryIo(rawIp, rawCc, ua, startTime) }
+                info = withTimeoutOrNull(2000L) { fetchFromIpQueryIo(rawIp, rawCc, ua, startTime, myGen) }
             }
 
             // 终极保护：如果所有第三方智库均因网络受阻，绝不硬编码假数据（如 Cloudflare, Inc.），仅返回已知真实 IP
@@ -715,15 +800,20 @@ object LandingIpManager {
             if (!isActive || queryGeneration.get() != myGen) {
                 return@withContext Result.failure(IllegalStateException("Landing IP query superseded"))
             }
+            lastFailureTimeMs = 0L
             currentCache = info
             cachedProfileId = profileId
             onUpdate?.invoke(info)
             Result.success(info)
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
+            if (queryGeneration.get() == myGen) {
+                lastFailureTimeMs = System.currentTimeMillis()
+            }
             Result.failure(e)
         } finally {
             if (queryGeneration.get() == myGen) {
+                activeCall.getAndSet(null)?.cancel()
                 isQuerying = false
                 activeQueryProfileId = -1L
             }

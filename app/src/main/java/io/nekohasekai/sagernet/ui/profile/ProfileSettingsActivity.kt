@@ -14,6 +14,7 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Toast
+import androidx.activity.addCallback
 import androidx.activity.result.component1
 import androidx.activity.result.component2
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +36,7 @@ import io.nekohasekai.sagernet.*
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.GroupManager
 import io.nekohasekai.sagernet.database.ProfileManager
+import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
 import io.nekohasekai.sagernet.databinding.LayoutGroupItemBinding
@@ -100,6 +102,14 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
             setDisplayHomeAsUpEnabled(true)
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
         }
+        onBackPressedDispatcher.addCallback(this) {
+            if (DataStore.dirty) {
+                UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
+            } else {
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+            }
+        }
 
         if (savedInstanceState == null) {
             val editingId = intent.getLongExtra(EXTRA_PROFILE_ID, 0L)
@@ -157,10 +167,20 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
                     onMainDispatcher { finish() }
                     return
                 }
-                if (proxyEntity!!.id == DataStore.selectedProxy) {
+                // 补丁 20：编辑策略组并保存后重启代理——只针对当前在用的策略组，
+                // 且代理正在运行时。原逻辑先 stopService() 再写库，代理被停掉得手动
+                // 再开；这里先写库，再 reloadService()，runner 带着新配置重启。
+                // 代理没运行不启动；改的组没被选中不碰服务。
+                val shouldRestart = proxyEntity!!.type == ProxyEntity.TYPE_BALANCER &&
+                    proxyEntity!!.id == DataStore.selectedProxy &&
+                    DataStore.serviceState.canStop
+                if (proxyEntity!!.id == DataStore.selectedProxy && !shouldRestart) {
                     SagerNet.stopService()
                 }
                 ProfileManager.updateProfile(proxyEntity!!.apply { (requireBean() as T).serialize() })
+                if (shouldRestart) {
+                    SagerNet.reloadService()
+                }
             }
             onMainDispatcher {
                 finish()
@@ -200,11 +220,6 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
     }
 
     override fun onOptionsItemSelected(item: MenuItem) = child.onOptionsItemSelected(item)
-
-    override fun onBackPressed() {
-        if (DataStore.dirty) UnsavedChangesDialogFragment().apply { key() }
-            .show(supportFragmentManager, null) else super.onBackPressed()
-    }
 
     override fun onSupportNavigateUp(): Boolean {
         if (!super.onSupportNavigateUp()) finish()

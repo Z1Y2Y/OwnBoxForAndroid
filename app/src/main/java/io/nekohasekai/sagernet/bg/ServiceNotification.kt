@@ -7,6 +7,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
+import android.content.res.Configuration
+import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.text.format.Formatter
@@ -14,6 +20,8 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import io.nekohasekai.sagernet.Action
+import io.nekohasekai.sagernet.AppIcon
+import io.nekohasekai.sagernet.AppIconManager
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
@@ -28,6 +36,8 @@ import io.nekohasekai.sagernet.ktx.runOnMainDispatcher
 import io.nekohasekai.sagernet.ui.SwitchActivity
 import io.nekohasekai.sagernet.utils.LandingIpManager
 import io.nekohasekai.sagernet.utils.Theme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -93,6 +103,53 @@ class ServiceNotification(
     @Volatile
     private var lastShowCapsule: Boolean? = null
     private val egressProbeGeneration = AtomicLong(0L)
+    @Volatile
+    private var egressProbeJob: Job? = null
+
+    private fun resolveActiveAppIcon(ctx: Context): AppIcon =
+        AppIcon.fromName(DataStore.selectedAppIcon) ?: AppIconManager.current(ctx)
+
+    private fun resolveLiveUpdateDarkMode(ctx: Context): Boolean {
+        return when (resolveActiveAppIcon(ctx)) {
+            AppIcon.LIGHT_MODE, AppIcon.CAT_LIGHT -> false
+            AppIcon.DARK_MODE, AppIcon.CAT_DARK, AppIcon.PHANTOM_CAT, AppIcon.TEXT -> true
+            else -> {
+                val uiMode = runCatching { Resources.getSystem().configuration.uiMode }
+                    .getOrDefault(ctx.resources.configuration.uiMode)
+                (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            }
+        }
+    }
+
+    private fun resolveLiveUpdateIconRes(ctx: Context): Int {
+        val active = resolveActiveAppIcon(ctx)
+        return if (active == AppIcon.NEKOBOX_PLUS) {
+            if (resolveLiveUpdateDarkMode(ctx)) R.drawable.ic_live_update_dark else R.drawable.ic_live_update_light
+        } else {
+            active.islandIconRes
+        }
+    }
+
+    private fun resolveNotificationAccentColor(ctx: Context): Int {
+        val active = resolveActiveAppIcon(ctx)
+        return if (active == AppIcon.NEKOBOX_PLUS) {
+            if (resolveLiveUpdateDarkMode(ctx)) Color.parseColor("#3B82F6") else Color.parseColor("#2563EB")
+        } else {
+            active.accentColor
+        }
+    }
+
+    private fun resolveSmallIconRes(ctx: Context): Int {
+        val active = resolveActiveAppIcon(ctx)
+        return active.tileIconRes
+    }
+
+    private fun applyNotificationBranding(target: NotificationCompat.Builder) {
+        val ctx = service as Context
+        target.setSmallIcon(resolveSmallIconRes(ctx))
+        target.setColor(resolveNotificationAccentColor(ctx))
+        target.setLargeIcon(null as Bitmap?)
+    }
 
     private fun applyLiveUpdateProperties(
         builder: NotificationCompat.Builder,
@@ -103,6 +160,7 @@ class ServiceNotification(
         subText: String?
     ) {
         builder.setOngoing(true)
+        applyNotificationBranding(builder)
         val extras = builder.extras
         if (showCapsule) {
             builder.setCategory(NotificationCompat.CATEGORY_STATUS)
@@ -116,19 +174,42 @@ class ServiceNotification(
             extras.putBoolean("android.requestPromotedOngoing", true)
             extras.putCharSequence("android.shortCriticalText", collapsedTitle)
             extras.putString("capsule_text", collapsedTitle)
+            val liveIconRes = resolveLiveUpdateIconRes(service as Context)
             try {
+                val baseInfo = JSONObject().apply {
+                    put("title", collapsedTitle)
+                    put("content", contentText)
+                    if (!subText.isNullOrEmpty()) {
+                        put("subTitle", subText)
+                    }
+                }
                 val focusParam = JSONObject().apply {
                     put("type", 1)
-                    put("baseInfo", JSONObject().apply {
-                        put("title", collapsedTitle)
-                        put("content", contentText)
-                        if (!subText.isNullOrEmpty()) {
-                            put("subTitle", subText)
-                        }
+                    put("baseInfo", baseInfo)
+                    put("param_v2", JSONObject().apply {
+                        put("baseInfo", baseInfo)
+                        put("smallIsland", JSONObject().apply {
+                            put("picInfo", JSONObject().apply {
+                                put("type", 1)
+                                put("pic", "miui.focus.pic_app")
+                            })
+                        })
+                        put("bigIsland", JSONObject())
                     })
                 }
                 extras.putString("miui.focus.param", focusParam.toString())
             } catch (_: Throwable) {}
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    val pics = Bundle().apply {
+                        putParcelable(
+                            "miui.focus.pic_app",
+                            Icon.createWithResource(service as Context, liveIconRes)
+                        )
+                    }
+                    extras.putBundle("miui.focus.pics", pics)
+                } catch (_: Throwable) {}
+            }
         } else {
             builder.setCategory(NotificationCompat.CATEGORY_SERVICE)
             builder.priority = NotificationCompat.PRIORITY_LOW
@@ -142,6 +223,7 @@ class ServiceNotification(
             extras.remove("capsule_text")
             extras.remove("android.shortCriticalText")
             extras.remove("miui.focus.param")
+            extras.remove("miui.focus.pics")
             try {
                 val focusParam = JSONObject().apply {
                     put("type", 0)
@@ -195,6 +277,7 @@ class ServiceNotification(
             it.extras.remove("capsule_text")
             it.extras.remove("android.shortCriticalText")
             it.extras.remove("miui.focus.param")
+            it.extras.remove("miui.focus.pics")
         }
         update()
     }
@@ -349,7 +432,7 @@ class ServiceNotification(
             NotificationManagerCompat.from(service as Service).notify(notificationId, target.build())
         }
         if (DataStore.liveUpdateEnabled) {
-            probeEgress(forceRefresh = true)
+            probeEgress(forceRefresh = true, debounceMs = 350L, isAutoRefresh = true)
         }
     }
 
@@ -367,7 +450,7 @@ class ServiceNotification(
         useBuilder { it.priority = NotificationCompat.PRIORITY_LOW }
         update()
         if (DataStore.liveUpdateEnabled) {
-            probeEgress()
+            probeEgress(forceRefresh = false, debounceMs = 0L, isAutoRefresh = true)
         }
     }
 
@@ -380,12 +463,20 @@ class ServiceNotification(
         update()
     }
 
-    private fun probeEgress(forceRefresh: Boolean = false) {
+    private fun probeEgress(
+        forceRefresh: Boolean = false,
+        debounceMs: Long = 0L,
+        isAutoRefresh: Boolean = true,
+    ) {
         if (!DataStore.liveUpdateEnabled || service.data.state == BaseService.State.Suspended || service.data.isSmartStopped) return
         val templates = LiveUpdateFormatter.getTemplates()
         if (!LiveUpdateFormatter.requiresEgressProbe(templates)) return
         val generation = egressProbeGeneration.incrementAndGet()
-        runOnDefaultDispatcher {
+        egressProbeJob?.cancel()
+        egressProbeJob = runOnDefaultDispatcher {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
             if (egressProbeGeneration.get() != generation) return@runOnDefaultDispatcher
             val profile = service.data.proxy?.profile
                 ?: runCatching { SagerDatabase.proxyDao.getById(DataStore.selectedProxy) }.getOrNull()
@@ -401,7 +492,11 @@ class ServiceNotification(
                 }
                 postNotificationSpeedUpdate(lastStats)
             } else if (service.data.state == BaseService.State.Connected) {
-                LandingIpManager.queryLandingIp(effectiveProfileId, forceRefresh = forceRefresh) { info ->
+                LandingIpManager.queryLandingIp(
+                    profileId = effectiveProfileId,
+                    forceRefresh = forceRefresh,
+                    isAutoRefresh = isAutoRefresh,
+                ) { info ->
                     if (egressProbeGeneration.get() != generation) return@queryLandingIp
                     val latestProfile = service.data.proxy?.profile
                         ?: runCatching { SagerDatabase.proxyDao.getById(DataStore.selectedProxy) }.getOrNull()
@@ -439,11 +534,11 @@ class ServiceNotification(
             .setContentTitle(baseTitle)
             .setOnlyAlertOnce(true)
             .setContentIntent(SagerNet.configureIntent(service))
-            .setSmallIcon(R.drawable.ic_throne_tile)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(if (isVisible) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MIN)
             .setOngoing(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .apply { applyNotificationBranding(this) }
     }
 
     private fun rebuildBuilderLocked(baseTitle: String): NotificationCompat.Builder {
@@ -567,11 +662,15 @@ class ServiceNotification(
                 runOnMainDispatcher {
                     Theme.apply(app)
                     Theme.apply(service as Context)
-                    updateActions()
-                    useBuilder {
-                        it.setSmallIcon(R.drawable.ic_throne_tile)
+                    if (DataStore.liveUpdateEnabled) {
+                        refreshLiveUpdate()
+                    } else {
+                        updateActions()
+                        useBuilder {
+                            applyNotificationBranding(it)
+                        }
+                        update()
                     }
-                    update()
                 }
             }
         }
@@ -605,6 +704,8 @@ class ServiceNotification(
     fun detachWithoutCancel() {
         listenPostSpeed = false
         egressProbeGeneration.incrementAndGet()
+        egressProbeJob?.cancel()
+        egressProbeJob = null
         try {
             (service as Context).unregisterReceiver(this)
         } catch (_: Throwable) {
@@ -614,6 +715,8 @@ class ServiceNotification(
     fun destroy() {
         listenPostSpeed = false
         egressProbeGeneration.incrementAndGet()
+        egressProbeJob?.cancel()
+        egressProbeJob = null
         val s = service as? Service
         if (s != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {

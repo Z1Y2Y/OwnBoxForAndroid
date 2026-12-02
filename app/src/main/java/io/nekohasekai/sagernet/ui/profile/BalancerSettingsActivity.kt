@@ -397,7 +397,11 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
         }
 
         explicitNodesPref?.setOnPreferenceClickListener {
-            launchMultiSelectNodes()
+            if (proxyList.isEmpty()) {
+                launchMultiSelectNodes()
+            } else {
+                launchNodeListManager()
+            }
             true
         }
 
@@ -454,7 +458,11 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
             screen.isOrderingAsAdded = false
             tierPrefs.forEach { screen.removePreference(it) }
             tierPrefs.clear()
-            val isPriority = DataStore.balancerSelectionMode == BalancerBean.SELECTION_PRIORITY
+            val mode = DataStore.balancerSelectionMode
+            val isFallback = mode == BalancerBean.SELECTION_FALLBACK
+            val isPriority = mode == BalancerBean.SELECTION_PRIORITY
+            findPreference<EditTextPreference>("balancerTolerance")?.isVisible =
+                !isFallback && (!isPriority || tiersList.isNotEmpty())
             addTierPref?.isVisible = isPriority
             if (!isPriority) return
 
@@ -700,17 +708,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
         refreshNodeListFn = { syncNodeListUi() }
 
         localNodeListPref?.setOnPreferenceClickListener {
-            val excludeIds = buildExcludeIds()
-            editNodeOrderLauncher.launch(
-                Intent(this@BalancerSettingsActivity, BalancerNodeOrderActivity::class.java).apply {
-                    putExtra(BalancerNodeOrderActivity.EXTRA_NODE_IDS, proxyList.map { it.id }.toLongArray())
-                    putExtra(BalancerNodeOrderActivity.EXTRA_TIERS_JSON, BalancerBean.tiersToJson(tiersList))
-                    putExtra(BalancerNodeOrderActivity.EXTRA_EDITING_ID, DataStore.editingId)
-                    if (excludeIds.isNotEmpty()) {
-                        putExtra(BalancerNodeOrderActivity.EXTRA_EXCLUDE_IDS, excludeIds)
-                    }
-                },
-            )
+            launchNodeListManager()
             true
         }
 
@@ -864,7 +862,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
             fallbackMaxFailsPref?.isVisible = isFallback
             balanceSwitchPref?.isVisible = !isFallback && noLegacyChoice()
 
-            tolerancePref?.isVisible = !isFallback && probeSettingsVisible()
+            tolerancePref?.isVisible = !isFallback && probeSettingsVisible() && (!isPriority || tiersList.isNotEmpty())
             tolerancePref?.setTitle(R.string.balancer_tolerance_title)
             tolerancePref?.summaryProvider = toleranceSummaryProvider
 
@@ -1096,6 +1094,22 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
         } else {
             base
         }
+    }
+
+    private fun launchNodeListManager() {
+        val excludeIds = buildExcludeIds()
+        val allowReorder = DataStore.balancerSelectionMode != BalancerBean.SELECTION_LATENCY
+        editNodeOrderLauncher.launch(
+            Intent(this@BalancerSettingsActivity, BalancerNodeOrderActivity::class.java).apply {
+                putExtra(BalancerNodeOrderActivity.EXTRA_NODE_IDS, proxyList.map { it.id }.toLongArray())
+                putExtra(BalancerNodeOrderActivity.EXTRA_TIERS_JSON, BalancerBean.tiersToJson(tiersList))
+                putExtra(BalancerNodeOrderActivity.EXTRA_EDITING_ID, DataStore.editingId)
+                putExtra(BalancerNodeOrderActivity.EXTRA_ALLOW_REORDER, allowReorder)
+                if (excludeIds.isNotEmpty()) {
+                    putExtra(BalancerNodeOrderActivity.EXTRA_EXCLUDE_IDS, excludeIds)
+                }
+            },
+        )
     }
 
     private fun launchMultiSelectNodes() {

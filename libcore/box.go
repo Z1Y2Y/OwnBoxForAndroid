@@ -10,6 +10,7 @@ import (
 	"libcore/device"
 	"libcore/protocol/juicity"
 	"libcore/protocol/loadbalance"
+	"libcore/protocol/mieru"
 	"libcore/protocol/urltest"
 	"log"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"sort"
 	"strings"
 	"sync"
@@ -151,6 +153,20 @@ func sanitizeOutbounds(outbounds []option.Outbound) {
 					jOpt.TLS.Enabled = true
 				}
 			}
+		case mieru.TypeMieru:
+			if mOpt, ok := ob.Options.(*mieru.MieruOutboundOptions); ok {
+				mOpt.Transport = strings.ToUpper(strings.TrimSpace(mOpt.Transport))
+				if mOpt.Transport == "" {
+					mOpt.Transport = "TCP"
+				}
+				if mOpt.Transport == "UDP" &&
+					mOpt.NetworkStrategy == nil && len(mOpt.NetworkType) == 0 && len(mOpt.FallbackNetworkType) == 0 &&
+					mOpt.BindInterface == "" && mOpt.Inet4BindAddress == nil && mOpt.Inet6BindAddress == nil {
+					mOpt.TCPFastOpen = false
+					defaultStrategy := option.NetworkStrategy(constant.NetworkStrategyDefault)
+					mOpt.NetworkStrategy = &defaultStrategy
+				}
+			}
 		case "hysteria2":
 			if hy2Opt, ok := ob.Options.(*option.Hysteria2OutboundOptions); ok {
 				if hy2Opt.Obfs != nil {
@@ -224,6 +240,129 @@ func sanitizeOutbounds(outbounds []option.Outbound) {
 					naiveOpt.TLS.Reality = nil
 				}
 			}
+		}
+	}
+}
+
+func ruleActionRefs(action option.RuleAction) (outboundTag, serverTag string) {
+	switch action.Action {
+	case "", constant.RuleActionTypeRoute:
+		outboundTag = action.RouteOptions.Outbound
+	case constant.RuleActionTypeBypass:
+		outboundTag = action.BypassOptions.Outbound
+	case constant.RuleActionTypeResolve:
+		serverTag = action.ResolveOptions.Server
+	}
+	return outboundTag, serverTag
+}
+
+func dnsRuleActionServerTag(action option.DNSRuleAction) string {
+	switch action.Action {
+	case "", constant.RuleActionTypeRoute:
+		return action.RouteOptions.Server
+	case constant.RuleActionTypeEvaluate:
+		return action.EvaluateOptions.Server
+	}
+	return ""
+}
+
+// sanitizeConfigOptions clears deprecated TUN stack settings and prunes stale
+// outbound/DNS server references so v1.15.0-alpha.14 startup validation does not abort.
+func sanitizeConfigOptions(options *option.Options) {
+	if options == nil {
+		return
+	}
+	for i := range options.Inbounds {
+		if tunOpt, ok := options.Inbounds[i].Options.(*option.TunInboundOptions); ok && tunOpt != nil {
+			tunOpt.Stack = ""
+		}
+	}
+
+	validOutbounds := make(map[string]bool, len(options.Outbounds)+len(options.Endpoints)+1)
+	for i, ep := range options.Endpoints {
+		tag := ep.Tag
+		if tag == "" {
+			tag = F.ToString(i)
+		}
+		validOutbounds[tag] = true
+	}
+	for i, ob := range options.Outbounds {
+		tag := ob.Tag
+		if tag == "" {
+			tag = F.ToString(i)
+		}
+		validOutbounds[tag] = true
+	}
+	if len(options.Outbounds) == 0 && len(options.Endpoints) == 0 {
+		validOutbounds["direct"] = true
+	}
+
+	validDNSServers := make(map[string]bool)
+	if options.DNS != nil && len(options.DNS.Servers) > 0 {
+		for i, srv := range options.DNS.Servers {
+			tag := srv.Tag
+			if tag == "" {
+				tag = F.ToString(i)
+			}
+			validDNSServers[tag] = true
+		}
+	} else {
+		validDNSServers["local"] = true
+	}
+
+	if options.DNS != nil {
+		if options.DNS.Final != "" && !validDNSServers[options.DNS.Final] {
+			log.Printf("sanitizeConfigOptions: clear missing dns.final=%q", options.DNS.Final)
+			options.DNS.Final = ""
+		}
+		if len(options.DNS.Rules) > 0 {
+			keptDNSRules := options.DNS.Rules[:0]
+			for i, rule := range options.DNS.Rules {
+				var action option.DNSRuleAction
+				switch rule.Type {
+				case "", constant.RuleTypeDefault:
+					action = rule.DefaultOptions.DNSRuleAction
+				case constant.RuleTypeLogical:
+					action = rule.LogicalOptions.DNSRuleAction
+				}
+				server := dnsRuleActionServerTag(action)
+				if server != "" && !validDNSServers[server] {
+					log.Printf("sanitizeConfigOptions: drop dns.rules[%d] referencing missing server=%q", i, server)
+					continue
+				}
+				keptDNSRules = append(keptDNSRules, rule)
+			}
+			options.DNS.Rules = keptDNSRules
+		}
+	}
+
+	if options.Route != nil {
+		if options.Route.Final != "" && !validOutbounds[options.Route.Final] {
+			log.Printf("sanitizeConfigOptions: clear missing route.final=%q", options.Route.Final)
+			options.Route.Final = ""
+		}
+		if len(options.Route.Rules) > 0 {
+			keptRouteRules := options.Route.Rules[:0]
+			for i, rule := range options.Route.Rules {
+				var action option.RuleAction
+				switch rule.Type {
+				case "", constant.RuleTypeDefault:
+					action = rule.DefaultOptions.RuleAction
+				case constant.RuleTypeLogical:
+					action = rule.LogicalOptions.RuleAction
+				}
+				outboundTag, serverTag := ruleActionRefs(action)
+				if outboundTag != "" && !validOutbounds[outboundTag] {
+					log.Printf("sanitizeConfigOptions: drop route.rules[%d] referencing missing outbound=%q", i, outboundTag)
+					continue
+				}
+				if serverTag != "" && !validDNSServers[serverTag] {
+					log.Printf("sanitizeConfigOptions: drop route.rules[%d] referencing missing dns server=%q", i, serverTag)
+					continue
+				}
+				keptRouteRules = append(keptRouteRules, rule)
+			}
+			options.Route.Rules = keptRouteRules
 		}
 	}
 }
@@ -319,6 +458,10 @@ type BoxInstance struct {
 	diagnosticID  uint64
 	diagnosticTag string
 	isURLTest     bool
+
+	appTrafficMu sync.Mutex
+	appConnSeen  map[uuid.UUID]appConnTrafficMark
+	appPending   map[appTrafficKey]*appTrafficDeltaItem
 }
 
 func (b *BoxInstance) urlTestTrace(stage string, format string, args ...any) {
@@ -360,7 +503,7 @@ func newSingBoxInstance(config string, localTransport LocalDNSTransport, platfor
 	// create box context
 	ctx, cancel := context.WithCancel(context.Background())
 	ctx = box.Context(ctx,
-		nekoboxAndroidInboundRegistry(), nekoboxAndroidOutboundRegistry(), nekoboxAndroidEndpointRegistry(),
+		nekoboxAndroidInboundRegistry(), wrapOutboundRegistry(nekoboxAndroidOutboundRegistry()), nekoboxAndroidEndpointRegistry(),
 		nekoboxAndroidDNSTransportRegistry(localTransport), nekoboxAndroidServiceRegistry(),
 		nekoboxAndroidCertificateProviderRegistry(),
 	)
@@ -401,6 +544,10 @@ func newSingBoxInstance(config string, localTransport LocalDNSTransport, platfor
 	// Hysteria2 空密码 obfs、TUIC stream/relay 冲突、WireGuard detour/listen_port 冲突、Snell 缺失版本等），
 	// 无论上层配置或自定义 JSON 如何输入，彻底杜绝内核出站初始化阶段产生致命异常中断服务。
 	sanitizeOutbounds(options.Outbounds)
+	sanitizeConfigOptions(&options)
+	if platformLog {
+		urltest.SetSniffOverrideEnabled(configHasSniffRule(&options))
+	}
 
 	// 官方内核不支持 fork 私有的 "geoip:xxx"/"geosite:xxx" 伪路径 local rule-set，
 	// 这里预处理：从 geoip.db/geosite.db 生成 .srs 缓存并改写为真实路径。
@@ -521,6 +668,9 @@ func (b *BoxInstance) Start() (err error) {
 			}
 			b.urlTestTrace("box-start", "ok elapsed=%s", time.Since(started))
 			b.lifecycleTrace("start", "success state=%s elapsed=%s", b.state, time.Since(started))
+			if !b.isURLTest {
+				go b.warmUpMainTunnel()
+			}
 		}
 	}()
 	defer device.DeferPanicToError("box.Start", func(err_ error) { err = err_ })
@@ -598,6 +748,28 @@ func (b *BoxInstance) Sleep() {
 		b.pauseManager.DevicePause()
 	}
 	// _ = b.Box.Router().ResetNetwork()
+}
+
+func (b *BoxInstance) warmUpMainTunnel() {
+	if b == nil || b.Box == nil {
+		return
+	}
+	if b.dnsRouter == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
+	defer cancel()
+	// Concurrently pre-warm DoH & remote proxy tunnel (without polling UI) so first browser/app request hits a warm TLS/H2 session.
+	var wg sync.WaitGroup
+	for _, host := range []string{"www.gstatic.com", "cp.cloudflare.com"} {
+		domain := host
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = b.dnsRouter.Lookup(ctx, domain, adapter.DNSQueryOptions{})
+		}()
+	}
+	wg.Wait()
 }
 
 func (b *BoxInstance) Wake() {
@@ -1018,7 +1190,203 @@ func (b *BoxInstance) ClearClosedConnections() {
 	if b == nil || b.trafficManager == nil {
 		return
 	}
+	b.appTrafficMu.Lock()
+	b.collectAppTrafficDeltasLocked()
+	b.appTrafficMu.Unlock()
 	b.trafficManager.Clear()
+}
+
+type appConnTrafficMark struct {
+	up   int64
+	down int64
+}
+
+type appTrafficKey struct {
+	pkg string
+	uid int32
+}
+
+type appTrafficDeltaItem struct {
+	PackageName string `json:"packageName"`
+	Uid         int32  `json:"uid"`
+	ProxyDown   int64  `json:"proxyDown"`
+	ProxyUp     int64  `json:"proxyUp"`
+	DirectDown  int64  `json:"directDown"`
+	DirectUp    int64  `json:"directUp"`
+}
+
+func (b *BoxInstance) GetCoreMemoryBytes() int64 {
+	samples := [2]metrics.Sample{
+		{Name: "/memory/classes/total:bytes"},
+		{Name: "/memory/classes/heap/released:bytes"},
+	}
+	metrics.Read(samples[:])
+	if samples[0].Value.Kind() == metrics.KindUint64 {
+		total := samples[0].Value.Uint64()
+		var released uint64
+		if samples[1].Value.Kind() == metrics.KindUint64 {
+			released = samples[1].Value.Uint64()
+		}
+		if total > released {
+			return int64(total - released)
+		}
+	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	if ms.Sys > ms.HeapReleased {
+		return int64(ms.Sys - ms.HeapReleased)
+	}
+	return int64(ms.HeapInuse + ms.StackInuse)
+}
+
+func (b *BoxInstance) GetActiveConnectionCount() int32 {
+	if b == nil || b.trafficManager == nil {
+		return 0
+	}
+	b.appTrafficMu.Lock()
+	b.collectAppTrafficDeltasLocked()
+	b.appTrafficMu.Unlock()
+
+	var count int32
+	for _, m := range b.trafficManager.Connections() {
+		if m == nil || m.OutboundType == constant.TypeDNS {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
+func (b *BoxInstance) collectAppTrafficDeltasLocked() {
+	if b == nil || b.trafficManager == nil {
+		return
+	}
+	conns := b.trafficManager.Connections()
+	closedConns := b.trafficManager.ClosedConnections()
+
+	if b.appConnSeen == nil {
+		b.appConnSeen = make(map[uuid.UUID]appConnTrafficMark)
+	}
+	if b.appPending == nil {
+		b.appPending = make(map[appTrafficKey]*appTrafficDeltaItem)
+	}
+
+	seenNow := make(map[uuid.UUID]struct{}, len(conns)+len(closedConns))
+
+	processConn := func(m *trafficcontrol.TrackerMetadata) {
+		if m == nil || m.OutboundType == constant.TypeDNS {
+			return
+		}
+		if _, dup := seenNow[m.ID]; dup {
+			return
+		}
+		seenNow[m.ID] = struct{}{}
+
+		var up, down int64
+		if m.Upload != nil {
+			up = m.Upload.Load()
+		}
+		if m.Download != nil {
+			down = m.Download.Load()
+		}
+		prev := b.appConnSeen[m.ID]
+		b.appConnSeen[m.ID] = appConnTrafficMark{up: up, down: down}
+
+		dUp := up - prev.up
+		dDown := down - prev.down
+		if dUp <= 0 && dDown <= 0 {
+			return
+		}
+		if dUp < 0 {
+			dUp = 0
+		}
+		if dDown < 0 {
+			dDown = 0
+		}
+
+		pkg := ""
+		var uid int32 = -1
+		if m.Metadata.ProcessInfo != nil {
+			uid = m.Metadata.ProcessInfo.UserId
+			for _, p := range m.Metadata.ProcessInfo.PackageNames {
+				if trimmed := strings.TrimSpace(p); trimmed != "" {
+					pkg = trimmed
+					break
+				}
+			}
+			if pkg == "" {
+				for _, p := range m.Metadata.ProcessInfo.ProcessPaths {
+					if trimmed := strings.TrimSpace(p); trimmed != "" {
+						pkg = trimmed
+						break
+					}
+				}
+			}
+		}
+
+		key := appTrafficKey{pkg: pkg, uid: uid}
+		entry := b.appPending[key]
+		if entry == nil {
+			entry = &appTrafficDeltaItem{
+				PackageName: pkg,
+				Uid:         uid,
+			}
+			b.appPending[key] = entry
+		}
+
+		isDirect := strings.EqualFold(m.Outbound, "bypass") ||
+			strings.EqualFold(m.Outbound, "direct") ||
+			m.OutboundType == constant.TypeDirect
+		if isDirect {
+			entry.DirectUp += dUp
+			entry.DirectDown += dDown
+		} else {
+			entry.ProxyUp += dUp
+			entry.ProxyDown += dDown
+		}
+	}
+
+	for _, m := range conns {
+		processConn(m)
+	}
+	for _, m := range closedConns {
+		processConn(m)
+	}
+
+	for id := range b.appConnSeen {
+		if _, ok := seenNow[id]; !ok {
+			delete(b.appConnSeen, id)
+		}
+	}
+}
+
+func (b *BoxInstance) DrainAppTrafficDeltaJSON() string {
+	if b == nil || b.trafficManager == nil {
+		return ""
+	}
+	b.appTrafficMu.Lock()
+	b.collectAppTrafficDeltasLocked()
+	if len(b.appPending) == 0 {
+		b.appTrafficMu.Unlock()
+		return ""
+	}
+	items := make([]appTrafficDeltaItem, 0, len(b.appPending))
+	for _, item := range b.appPending {
+		if item.ProxyDown > 0 || item.ProxyUp > 0 || item.DirectDown > 0 || item.DirectUp > 0 {
+			items = append(items, *item)
+		}
+	}
+	b.appPending = make(map[appTrafficKey]*appTrafficDeltaItem)
+	b.appTrafficMu.Unlock()
+
+	if len(items) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(items)
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }
 
 func resolveRealTag(outboundMgr adapter.OutboundManager, detour adapter.Outbound, network string) string {

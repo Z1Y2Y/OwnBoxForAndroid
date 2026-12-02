@@ -7,7 +7,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 	_ "unsafe"
 
 	"log"
@@ -16,7 +20,32 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-//go:linkname resourcePaths github.com/sagernet/sing-box/constant.resourcePaths
+var (
+	assetsExtractMu     sync.Mutex
+	assetsExtractOnce   sync.Once
+	assetsExtractDone   atomic.Bool
+	assetsExtractNotify = make(chan struct{})
+	assetsExtractScheduled atomic.Bool
+)
+
+func markAssetsExtractionDone() {
+	assetsExtractDone.Store(true)
+	assetsExtractOnce.Do(func() {
+		close(assetsExtractNotify)
+	})
+}
+
+func waitAssetsExtraction(timeout time.Duration) {
+	if !assetsExtractScheduled.Load() || assetsExtractDone.Load() {
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-assetsExtractNotify:
+	case <-timer.C:
+	}
+}
 var (
 	resourcePaths     []string
 	protectSocketPath string
@@ -59,6 +88,13 @@ func InitCore(process, cachePath, internalAssets, externalAssets string,
 	os.Chdir(tmp)
 	protectSocketPath = filepath.Join(tmp, "protect_path")
 
+	memLimitFile := filepath.Join(tmp, "mem_limit_mb")
+	if data, err := os.ReadFile(memLimitFile); err == nil {
+		atomic.StoreInt64(&balancedMemoryLimitBytes, parseMemoryLimitMiB(string(data))*1024*1024)
+	} else {
+		atomic.StoreInt64(&balancedMemoryLimitBytes, defaultBalancedMemoryLimitMiB*1024*1024)
+	}
+
 	perfModeFile := filepath.Join(tmp, "perf_mode")
 	if _, err := os.Stat(perfModeFile); err == nil {
 		SetMemoryProfile(true)
@@ -83,6 +119,9 @@ func InitCore(process, cachePath, internalAssets, externalAssets string,
 	setupLog(int(maxLogSizeKb)*1024, filepath.Join(cachePath, "neko.log"), isBgProcess, !logEnable)
 
 	// Set up some component
+	if isBgProcess {
+		assetsExtractScheduled.Store(true)
+	}
 	go func() {
 		defer device.DeferPanicToError("InitCore-go", func(err error) { log.Println(err) })
 		device.GoDebug(process)
@@ -135,6 +174,28 @@ func sendFdToProtect(fd int, path string) error {
 	return nil
 }
 
+const (
+	defaultBalancedMemoryLimitMiB int64 = 384
+	minBalancedMemoryLimitMiB     int64 = 96
+	maxBalancedMemoryLimitMiB     int64 = 768
+)
+
+var balancedMemoryLimitBytes int64 = defaultBalancedMemoryLimitMiB * 1024 * 1024
+
+func parseMemoryLimitMiB(raw string) int64 {
+	v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || v <= 0 {
+		return defaultBalancedMemoryLimitMiB
+	}
+	if v < minBalancedMemoryLimitMiB {
+		return minBalancedMemoryLimitMiB
+	}
+	if v > maxBalancedMemoryLimitMiB {
+		return maxBalancedMemoryLimitMiB
+	}
+	return v
+}
+
 // SetMemoryProfile dynamically switches the Go runtime GC profile.
 // Called from Android at VPN service start based on user's "性能优先模式" toggle.
 //   - performancePriority=false (default): balanced low-power mode — GOGC=100, soft limit=512MB.
@@ -143,14 +204,20 @@ func sendFdToProtect(fd int, path string) error {
 //     Maximises throughput for power users at the cost of higher background RAM.
 //
 // NOTE: interrupt_exist_connections and tolerance for leastPing are NOT affected by this switch.
+
 func SetMemoryProfile(performancePriority bool) {
 	if performancePriority {
 		// High-perf: let Go runtime grow freely (same as upstream default)
 		debug.SetGCPercent(100)
 		debug.SetMemoryLimit(-1) // -1 = math.MaxInt64, disables the soft limit
 	} else {
-		// Balanced low-power: GOGC=100, cap at 512 MiB to provide ample headroom for high-throughput streaming and downloads without GC mutator assist throttling
+		// Balanced mode: adapt soft limit to device RAM via mem_limit_mb (default 256 MiB)
+		// to mitigate Android 17 MemoryLimiter:AnonSwap and low-RAM Android 9 kills.
+		limit := atomic.LoadInt64(&balancedMemoryLimitBytes)
+		if limit <= 0 {
+			limit = defaultBalancedMemoryLimitMiB * 1024 * 1024
+		}
 		debug.SetGCPercent(100)
-		debug.SetMemoryLimit(512 * 1024 * 1024)
+		debug.SetMemoryLimit(limit)
 	}
 }

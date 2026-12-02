@@ -1,195 +1,180 @@
 package moe.matsuri.nb4a.ui
 
 import android.app.Activity
-import android.view.MotionEvent
+import android.view.Gravity
 import android.view.View
-import androidx.appcompat.view.menu.MenuBuilder
-import androidx.appcompat.view.menu.MenuPopupHelper
-import androidx.appcompat.view.menu.MenuPresenter
+import android.widget.PopupWindow
 import androidx.appcompat.widget.ActionMenuView
+import androidx.appcompat.widget.ListPopupWindow
 import androidx.appcompat.widget.PopupMenu
+import androidx.appcompat.widget.SearchView
 import androidx.appcompat.widget.Toolbar
-import androidx.core.view.children
+import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.ui.MainActivity
+import io.nekohasekai.sagernet.ui.motion.SmoothMenuPopup
+import io.nekohasekai.sagernet.ui.motion.SmoothMotion
+import io.nekohasekai.sagernet.ui.motion.SmoothMotion.attachSmoothPress
+import java.util.WeakHashMap
 
 object MenuScrimHelper {
 
     const val TOOLBAR_TOKEN = "toolbar_menu"
 
+    private var activeHandle: SmoothMenuPopup.Handle? = null
+    private val toolbarListeners = WeakHashMap<Toolbar, Toolbar.OnMenuItemClickListener>()
+
+    fun dismissActive() {
+        activeHandle?.dismiss()
+        activeHandle = null
+    }
+
     fun showPopupMenuWithScrim(
         popup: PopupMenu,
         activity: Activity?,
-        onDismiss: (() -> Unit)? = null
+        anchor: View? = null,
+        gravity: Int = Gravity.END,
+        onItemSelected: PopupMenu.OnMenuItemClickListener? = null,
+        onDismiss: (() -> Unit)? = null,
     ) {
-        val main = activity as? MainActivity
-        if (main != null) {
-            val token = "popup_${System.identityHashCode(popup)}"
-            main.showMenuScrim(token) {
-                try {
-                    popup.dismiss()
-                } catch (_: Throwable) {}
+        (activity as? MainActivity)?.hideMenuScrim()
+        dismissActive()
+
+        if (SmoothMotion.isEnabled() && anchor != null && onItemSelected != null && anchor.isAttachedToWindow) {
+            val ctx = activity ?: anchor.context
+            var handleRef: SmoothMenuPopup.Handle? = null
+            val handle = SmoothMenuPopup.showFromMenu(
+                context = ctx,
+                anchor = anchor,
+                menu = popup.menu,
+                gravity = gravity,
+                onItemSelected = { item -> onItemSelected.onMenuItemClick(item) },
+                preferDirectCallback = true,
+                onDismiss = {
+                    if (activeHandle === handleRef) {
+                        activeHandle = null
+                    }
+                    onDismiss?.invoke()
+                },
+            )
+            if (handle != null) {
+                handleRef = handle
+                activeHandle = handle
+                return
             }
-            popup.setOnDismissListener {
-                onDismiss?.invoke()
-                main.hideMenuScrim(token)
-            }
-        } else if (onDismiss != null) {
+        }
+
+        if (onDismiss != null) {
             popup.setOnDismissListener { onDismiss.invoke() }
         }
         popup.show()
+        clearPopupElevation(popup)
     }
 
-    fun hookToolbar(toolbar: Toolbar, activity: MainActivity) {
-        toolbar.post {
-            val amv = toolbar.children.filterIsInstance<ActionMenuView>().firstOrNull() ?: return@post
-            hookActionMenuView(toolbar, amv, activity)
-        }
-    }
-
-    fun hookActionMenuView(toolbar: Toolbar, amv: ActionMenuView, activity: MainActivity) {
-        wrapPresenterCallback(toolbar, amv, activity)
-
-        val touchListener = View.OnTouchListener { _, event ->
-            if (event.action == MotionEvent.ACTION_UP || event.action == MotionEvent.ACTION_CANCEL) {
-                scheduleToolbarCheck(toolbar, amv, activity)
+    private fun clearPopupElevation(popup: PopupMenu) {
+        try {
+            val helper = findFieldValue(popup, "mPopup") ?: return
+            val getPopupMethod = helper.javaClass.getMethod("getPopup")
+            val menuPopup = getPopupMethod.invoke(helper) ?: return
+            val listPopup = findFieldValue(menuPopup, "mPopup")
+            val popupWindow = when (listPopup) {
+                is PopupWindow -> listPopup
+                is ListPopupWindow -> findFieldValue(listPopup, "mPopup") as? PopupWindow
+                else -> listPopup?.let { findFieldValue(it, "mPopup") as? PopupWindow }
             }
-            false
-        }
+            popupWindow?.elevation = 0f
+        } catch (_: Throwable) {}
+    }
 
-        amv.setOnTouchListener(touchListener)
+    private fun findFieldValue(target: Any, name: String): Any? {
+        val f = findFieldInHierarchy(target.javaClass, name) ?: return null
+        f.isAccessible = true
+        return f.get(target)
+    }
+
+    private fun findFieldInHierarchy(clazz: Class<*>, name: String): java.lang.reflect.Field? {
+        var c: Class<*>? = clazz
+        while (c != null) {
+            try {
+                return c.getDeclaredField(name)
+            } catch (_: NoSuchFieldException) {
+                c = c.superclass
+            }
+        }
+        return null
+    }
+
+    @Suppress("UNUSED_PARAMETER")
+    fun hookToolbar(
+        toolbar: Toolbar,
+        activity: MainActivity,
+        onMenuItemClick: Toolbar.OnMenuItemClickListener? = null,
+    ) {
+        if (onMenuItemClick != null) {
+            toolbarListeners[toolbar] = onMenuItemClick
+        }
+        toolbar.post {
+            for (i in 0 until toolbar.childCount) {
+                val child = toolbar.getChildAt(i)
+                if (child is ActionMenuView) {
+                    hookActionMenuView(toolbar, child, activity, onMenuItemClick)
+                }
+            }
+        }
+    }
+
+    fun hookActionMenuView(
+        toolbar: Toolbar,
+        amv: ActionMenuView,
+        activity: MainActivity,
+        onMenuItemClick: Toolbar.OnMenuItemClickListener? = null,
+    ) {
+        if (onMenuItemClick != null) {
+            toolbarListeners[toolbar] = onMenuItemClick
+        }
         for (i in 0 until amv.childCount) {
-            amv.getChildAt(i).setOnTouchListener(touchListener)
-        }
-    }
+            val btn = amv.getChildAt(i)
+            if (btn is SearchView) continue
+            btn.attachSmoothPress(0.90f)
 
-    fun wrapPresenterCallback(toolbar: Toolbar, amv: ActionMenuView, activity: MainActivity) {
-        try {
-            val presenterField = ActionMenuView::class.java.getDeclaredField("mPresenter")
-            presenterField.isAccessible = true
-            val presenter = presenterField.get(amv) as? MenuPresenter ?: return
-
-            val callbackField = try {
-                presenter.javaClass.getDeclaredField("mCallback")
-            } catch (_: Throwable) {
-                presenter.javaClass.superclass?.getDeclaredField("mCallback")
-            } ?: return
-            callbackField.isAccessible = true
-            val originalCallback = callbackField.get(presenter) as? MenuPresenter.Callback
-
-            if (originalCallback is ScrimPresenterCallback) return
-
-            val wrapped = ScrimPresenterCallback(toolbar, amv, activity, originalCallback)
-            presenter.setCallback(wrapped)
-        } catch (_: Throwable) {}
-    }
-
-    fun scheduleToolbarCheck(toolbar: Toolbar, amv: ActionMenuView, activity: MainActivity) {
-        toolbar.post {
-            checkAndHookActiveToolbarPopups(toolbar, amv, activity)
-        }
-        toolbar.postDelayed({
-            checkAndHookActiveToolbarPopups(toolbar, amv, activity)
-        }, 60)
-        toolbar.postDelayed({
-            checkAndHookActiveToolbarPopups(toolbar, amv, activity)
-        }, 150)
-    }
-
-    fun isAnyToolbarMenuShowing(amv: ActionMenuView, toolbar: Toolbar): Boolean {
-        if (toolbar.isOverflowMenuShowing) return true
-        try {
-            val presenterField = ActionMenuView::class.java.getDeclaredField("mPresenter")
-            presenterField.isAccessible = true
-            val presenter = presenterField.get(amv) ?: return false
-
-            try {
-                val overflowField = presenter.javaClass.getDeclaredField("mOverflowPopup")
-                overflowField.isAccessible = true
-                val overflowPopup = overflowField.get(presenter) as? MenuPopupHelper
-                if (overflowPopup != null && overflowPopup.isShowing) return true
-            } catch (_: Throwable) {}
-
-            try {
-                val actionButtonPopupField = presenter.javaClass.getDeclaredField("mActionButtonPopup")
-                actionButtonPopupField.isAccessible = true
-                val actionButtonPopup = actionButtonPopupField.get(presenter) as? MenuPopupHelper
-                if (actionButtonPopup != null && actionButtonPopup.isShowing) return true
-            } catch (_: Throwable) {}
-        } catch (_: Throwable) {}
-        return false
-    }
-
-    fun checkAndHookActiveToolbarPopups(toolbar: Toolbar, amv: ActionMenuView, activity: MainActivity) {
-        try {
-            val presenterField = ActionMenuView::class.java.getDeclaredField("mPresenter")
-            presenterField.isAccessible = true
-            val presenter = presenterField.get(amv) ?: return
-
-            var showingHelper: MenuPopupHelper? = null
-
-            // 1. Check mOverflowPopup
-            try {
-                val overflowField = presenter.javaClass.getDeclaredField("mOverflowPopup")
-                overflowField.isAccessible = true
-                val overflowPopup = overflowField.get(presenter) as? MenuPopupHelper
-                if (overflowPopup != null && overflowPopup.isShowing) {
-                    showingHelper = overflowPopup
-                }
-            } catch (_: Throwable) {}
-
-            // 2. Check mActionButtonPopup (e.g. action_misc or action_add and their submenus)
-            if (showingHelper == null) {
-                try {
-                    val actionButtonPopupField = presenter.javaClass.getDeclaredField("mActionButtonPopup")
-                    actionButtonPopupField.isAccessible = true
-                    val actionButtonPopup = actionButtonPopupField.get(presenter) as? MenuPopupHelper
-                    if (actionButtonPopup != null && actionButtonPopup.isShowing) {
-                        showingHelper = actionButtonPopup
+            val id = btn.id
+            if ((id == R.id.action_misc || id == R.id.action_add) &&
+                btn.getTag(R.id.motion_tag_toolbar_hooked) != true
+            ) {
+                btn.setTag(R.id.motion_tag_toolbar_hooked, true)
+                btn.setOnClickListener { view ->
+                    if (!SmoothMotion.isEnabled()) {
+                        (view as? View.OnClickListener)?.onClick(view)
+                        return@setOnClickListener
                     }
-                } catch (_: Throwable) {}
-            }
-
-            if (showingHelper != null || toolbar.isOverflowMenuShowing) {
-                activity.showMenuScrim(TOOLBAR_TOKEN) {
-                    try {
-                        toolbar.dismissPopupMenus()
-                    } catch (_: Throwable) {}
+                    val sub = toolbar.menu.findItem(id)?.subMenu
+                    if (sub == null) {
+                        (view as? View.OnClickListener)?.onClick(view)
+                        return@setOnClickListener
+                    }
+                    dismissActive()
+                    var handleRef: SmoothMenuPopup.Handle? = null
+                    val handle = SmoothMenuPopup.showFromMenu(
+                        context = activity,
+                        anchor = view,
+                        menu = sub,
+                        gravity = Gravity.END,
+                        onItemSelected = { item ->
+                            toolbarListeners[toolbar]?.onMenuItemClick(item) ?: false
+                        },
+                        preferDirectCallback = false,
+                        onDismiss = {
+                            if (activeHandle === handleRef) {
+                                activeHandle = null
+                            }
+                        },
+                    )
+                    if (handle != null) {
+                        handleRef = handle
+                        activeHandle = handle
+                    } else {
+                        (view as? View.OnClickListener)?.onClick(view)
+                    }
                 }
-                showingHelper?.setOnDismissListener {
-                    toolbar.postDelayed({
-                        if (!isAnyToolbarMenuShowing(amv, toolbar)) {
-                            activity.hideMenuScrim(TOOLBAR_TOKEN)
-                        } else {
-                            checkAndHookActiveToolbarPopups(toolbar, amv, activity)
-                        }
-                    }, 120)
-                }
-            }
-        } catch (_: Throwable) {}
-    }
-
-    private class ScrimPresenterCallback(
-        private val toolbar: Toolbar,
-        private val amv: ActionMenuView,
-        private val activity: MainActivity,
-        private val originalCallback: MenuPresenter.Callback?
-    ) : MenuPresenter.Callback {
-        override fun onOpenSubMenu(subMenu: MenuBuilder): Boolean {
-            activity.showMenuScrim(TOOLBAR_TOKEN) {
-                try {
-                    toolbar.dismissPopupMenus()
-                } catch (_: Throwable) {}
-            }
-            scheduleToolbarCheck(toolbar, amv, activity)
-            return originalCallback?.onOpenSubMenu(subMenu) ?: true
-        }
-
-        override fun onCloseMenu(menu: MenuBuilder, allMenusAreClosing: Boolean) {
-            originalCallback?.onCloseMenu(menu, allMenusAreClosing)
-            if (allMenusAreClosing) {
-                activity.hideMenuScrim(TOOLBAR_TOKEN)
-            } else {
-                scheduleToolbarCheck(toolbar, amv, activity)
             }
         }
     }

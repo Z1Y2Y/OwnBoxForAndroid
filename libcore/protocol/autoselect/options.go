@@ -43,10 +43,12 @@ type AutoSelectOptions struct {
 	StickyByApp               bool               `json:"sticky_by_app,omitempty"`
 	StickyStorePath           string             `json:"sticky_store_path,omitempty"`
 	PersistStickyByApp        bool               `json:"persist_sticky_by_app,omitempty"`
+	CacheKey                  string             `json:"cache_key,omitempty"`
 }
 
 type normalizedConfig struct {
 	url                  string
+	cacheKey             string
 	selectionMode        string
 	balanceEnabled       bool
 	balanceMode          string
@@ -138,6 +140,7 @@ func (o AutoSelectOptions) normalized() normalizedConfig {
 
 	return normalizedConfig{
 		url:                  o.URL,
+		cacheKey:             o.CacheKey,
 		selectionMode:        selectionMode,
 		balanceEnabled:       balanceEnabled,
 		balanceMode:          balanceMode,

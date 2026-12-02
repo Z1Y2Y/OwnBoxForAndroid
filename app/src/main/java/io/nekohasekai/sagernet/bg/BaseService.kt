@@ -14,6 +14,7 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.aidl.ISagerNetService
 import io.nekohasekai.sagernet.aidl.ISagerNetServiceCallback
+import io.nekohasekai.sagernet.aidl.LiveStatsBatch
 import io.nekohasekai.sagernet.bg.proto.ProxyInstance
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.SagerDatabase
@@ -56,6 +57,9 @@ class BaseService {
         var networkSwitchRetryAttempts = 0
         @Volatile var isSmartStopped = false
         @Volatile var smartStopReason: String? = null
+        @Volatile var isRestarting = false
+        @Volatile var pendingRestart = false
+        @Volatile var manualStopRequested = false
         var smartAutoStopController: SmartAutoStopController? = null
 
         var lastScreenOffTime = 0L
@@ -108,7 +112,7 @@ class BaseService {
                         } catch (e: Throwable) {
                             Logs.w(e)
                         }
-                        LandingIpManager.clearCache()
+                        LandingIpManager.clearCache(resetBackoff = true)
                         service.stopRunner(restart = true)
                         runOnMainDispatcher {
                             Util.collapseStatusBar(ctx)
@@ -167,6 +171,7 @@ class BaseService {
             if (state == s && msg == null) return
             state = s
             DataStore.serviceState = s
+            runCatching { DataStore.serviceConnectedPersisted = (s == State.Connected) }
             binder.stateChanged(s, msg)
             runCatching { io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application) }
             if (s == State.Stopping || s == State.Stopped || s == State.Idle) {
@@ -210,6 +215,9 @@ class BaseService {
                 callbacks.register(cb)
             }
             callbackIdMap[cb] = id
+            if (id == SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND) {
+                data?.proxy?.looper?.triggerWakeup()
+            }
         }
 
         private val broadcastMutex = Mutex()
@@ -332,6 +340,60 @@ class BaseService {
             runCatching { box.clearClosedConnections() }
         }
 
+        private var lastPssReadAtMs = 0L
+        private var cachedPssBytes = 0L
+
+        override fun liveStats(session: Long, afterSerial: Long): LiveStatsBatch {
+            return LiveStatsRecorder.batch(session, afterSerial)
+        }
+
+        override fun getServicePssBytes(): Long {
+            val currentData = data ?: return 0L
+            if (currentData.state != State.Connected) return 0L
+            val now = SystemClock.elapsedRealtime()
+            if (cachedPssBytes > 0L && now - lastPssReadAtMs < 4500L) {
+                return cachedPssBytes
+            }
+            val pssKb = Debug.getPss()
+            val bytes = if (pssKb > 0L) pssKb * 1024L else 0L
+            lastPssReadAtMs = now
+            cachedPssBytes = bytes
+            return bytes
+        }
+
+        private fun drainActiveBoxAppTraffic() {
+            val currentData = data ?: return
+            if (currentData.state != State.Connected) return
+            currentData.proxy?.box?.let { box ->
+                runCatching { box.drainAppTrafficDeltaJSON() }.getOrNull()?.let { json ->
+                    TrafficStatsRecorder.recordAppDeltasJson(json)
+                }
+            }
+        }
+
+        override fun flushTrafficStats() {
+            drainActiveBoxAppTraffic()
+            TrafficStatsRecorder.flushToDb(force = true)
+        }
+
+        override fun getSessionTrafficStatsJson(): String {
+            drainActiveBoxAppTraffic()
+            return TrafficStatsRecorder.getSessionJson()
+        }
+
+        override fun getPendingTrafficStatsJson(): String {
+            drainActiveBoxAppTraffic()
+            return TrafficStatsRecorder.getPendingJson()
+        }
+
+        override fun clearSessionTrafficStats() {
+            TrafficStatsRecorder.clearSession()
+        }
+
+        override fun deleteProfileTrafficStats(profileId: Long) {
+            TrafficStatsRecorder.removeProfile(profileId)
+        }
+
         fun stateChanged(s: State, msg: String?) = launch {
             val profileName = profileName
             broadcast { it.stateChanged(s.ordinal, profileName, msg) }
@@ -390,11 +452,12 @@ class BaseService {
                             DataStore.currentProfile = newProfileId
                             runCatching { StrategySnapshotHelper.applyPersistedPin(proxy) }
                             ActiveOutboundTracker.onProfileSwitched(newProfile)
-                            LandingIpManager.clearCache()
+                            LandingIpManager.clearCache(resetBackoff = true)
                             val newTitle = ActiveOutboundTracker.formatNotificationTitle(newProfile)
                             proxy.displayProfileName = newTitle
                             runOnDefaultDispatcher {
                                 proxy.looper?.selectMain(newProfileId)
+                                proxy.looper?.triggerWakeup()
                                 data.notification?.refresh(newTitle)
                                 data.binder.broadcast { cb ->
                                     cb.cbSelectorUpdate(newProfileId)
@@ -536,19 +599,6 @@ class BaseService {
         }
 
         fun stopRunner(restart: Boolean = false, msg: String? = null) {
-            LandingIpManager.clearCache()
-            DataStore.baseService = null
-            DataStore.vpnService = null
-            DataStore.mixedInboundAuthed = false
-            if (!restart) {
-                data.cacheRecoveryAttempts = 0
-                data.networkSwitchRetryAttempts = 0
-                data.isSmartStopped = false
-                data.smartStopReason = null
-                runCatching { data.smartAutoStopController?.stop() }
-                data.smartAutoStopController = null
-            }
-
             val serviceId = Integer.toHexString(System.identityHashCode(data))
             val proxy = data.proxy
             val proxyId = proxy?.let { Integer.toHexString(System.identityHashCode(it)) } ?: "none"
@@ -562,13 +612,40 @@ class BaseService {
                     "hasMessage=${msg != null} caller=$caller"
             )
             if (data.state == State.Stopping) {
+                if (restart) {
+                    data.pendingRestart = true
+                    data.manualStopRequested = false
+                } else {
+                    data.pendingRestart = false
+                    data.isRestarting = false
+                    data.manualStopRequested = true
+                }
                 Logs.i(
                     "ServiceStopTrace serviceId=$serviceId proxyId=$proxyId " +
-                        "stage=ignored-already-stopping"
+                        "stage=ignored-already-stopping pendingRestart=${data.pendingRestart}"
                 )
                 return
             }
+
+            LandingIpManager.clearCache(resetBackoff = true)
+            DataStore.mixedInboundAuthed = false
+            data.pendingRestart = restart
+            if (!restart) {
+                DataStore.baseService = null
+                DataStore.vpnService = null
+                data.manualStopRequested = true
+                data.cacheRecoveryAttempts = 0
+                data.networkSwitchRetryAttempts = 0
+                data.isSmartStopped = false
+                data.smartStopReason = null
+                runCatching { data.smartAutoStopController?.stop() }
+                data.smartAutoStopController = null
+            } else {
+                data.manualStopRequested = false
+            }
+
             this as Service
+            data.isRestarting = restart
 
             data.changeState(State.Stopping)
             val originalMessage = msg
@@ -597,7 +674,6 @@ class BaseService {
                 }
 
                 try {
-                    ActiveOutboundTracker.reset()
                     data.notification?.destroy()
                 } catch (error: Throwable) {
                     recordCleanupFailure("notification-destroy", error)
@@ -611,17 +687,10 @@ class BaseService {
                     killProcesses()?.let { recordCleanupFailure("process-cleanup", it) }
                 } catch (error: Throwable) {
                     recordCleanupFailure("process-cleanup-boundary", error)
-                }
-
-                try {
-                    if (data.closeReceiverRegistered) {
-                        unregisterReceiver(data.receiver)
-                    }
-                } catch (error: Throwable) {
-                    recordCleanupFailure("receiver-unregister", error)
                 } finally {
-                    data.closeReceiverRegistered = false
+                    runCatching { ActiveOutboundTracker.reset() }
                     data.proxy = null
+                    data.isRestarting = false
                 }
 
                 cleanupError?.let { error ->
@@ -633,6 +702,27 @@ class BaseService {
                     )
                 }
 
+                val shouldRestartBeforeDelay = (restart || data.pendingRestart) && !data.manualStopRequested
+                if (shouldRestartBeforeDelay) {
+                    delay(100)
+                }
+                val shouldRestart = (restart || data.pendingRestart) && !data.manualStopRequested
+                data.pendingRestart = false
+
+                if (!shouldRestart) {
+                    DataStore.baseService = null
+                    DataStore.vpnService = null
+                    try {
+                        if (data.closeReceiverRegistered) {
+                            unregisterReceiver(data.receiver)
+                        }
+                    } catch (error: Throwable) {
+                        recordCleanupFailure("receiver-unregister", error)
+                    } finally {
+                        data.closeReceiverRegistered = false
+                    }
+                }
+
                 try {
                     data.changeState(State.Stopped, originalMessage)
                 } catch (error: Throwable) {
@@ -640,13 +730,13 @@ class BaseService {
                 }
                 Logs.i(
                     "ServiceStopTrace serviceId=$serviceId proxyId=$proxyId " +
-                        "stage=stopped restart=$restart hasCleanupError=${cleanupError != null}"
+                        "stage=stopped restart=$shouldRestart hasCleanupError=${cleanupError != null}"
                 )
 
                 try {
                     // stop the service if nothing has bound to it
-                    if (restart) {
-                        delay(100)
+                    if (shouldRestart) {
+                        data.state = State.Stopped
                         startRunner()
                     } else {
                         stopSelf()
@@ -664,6 +754,7 @@ class BaseService {
         fun smartSuspend(matchedLabel: String) {
             if (data.state != State.Connecting && data.state != State.Connected) return
             this as Service
+            data.isRestarting = false
             data.isSmartStopped = true
             data.smartStopReason = matchedLabel
             val fallbackTitle = (data.proxy?.profile ?: SagerDatabase.proxyDao.getById(DataStore.selectedProxy))
@@ -781,18 +872,21 @@ class BaseService {
                         }
                         NativeInterface.clearInterfaceCache()
                         if (data.state == State.Connecting) {
+                            if (data.manualStopRequested || data.isSmartStopped) {
+                                return@start
+                            }
                             Logs.i("Network changed during Connecting state: cancelling old handshake and retrying on new network")
-                            data.connectingJob?.cancel()
+                            val staleJob = data.connectingJob
                             data.connectingJob = null
+                            staleJob?.cancel()
+                            val staleProxy = data.proxy
+                            data.proxy = null
+                            runOnDefaultDispatcher {
+                                runCatching { staleProxy?.close() }
+                            }
+                            data.state = State.Stopped
                             startRunner()
                             return@start
-                        }
-                        if (DataStore.networkChangeResetConnections) {
-                            try {
-                                Libcore.resetAllConnections(true)
-                            } catch (e: Exception) {
-                                Logs.w(e)
-                            }
                         }
                     }
                 }
@@ -820,7 +914,19 @@ class BaseService {
             DataStore.baseService = this
 
             val data = data
-            if (data.state != State.Stopped) return Service.START_STICKY
+            when (data.state) {
+                State.Stopping -> {
+                    data.pendingRestart = true
+                    data.manualStopRequested = false
+                    return Service.START_STICKY
+                }
+                State.Suspended -> {
+                    smartResume(manual = true)
+                    return Service.START_STICKY
+                }
+                State.Stopped -> {}
+                else -> return Service.START_STICKY
+            }
             var profile = SagerDatabase.proxyDao.getById(DataStore.selectedProxy)
             if (profile == null) {
                 profile = SagerDatabase.proxyDao.getAll().firstOrNull()?.also {
@@ -883,23 +989,26 @@ class BaseService {
             }
             data.smartAutoStopController?.start()
 
+            data.manualStopRequested = false
             data.changeState(State.Connecting)
             data.connectingJob = runOnMainDispatcher {
                 try {
                     data.notification = createNotification(ActiveOutboundTracker.formatNotificationTitle(profile))
 
-                    Executable.killAll()    // clean up old processes
-                    preInit()
-                    proxy.init()
-                    DataStore.currentProfile = profile.id
+                    withContext(Dispatchers.Default) {
+                        Executable.killAll()    // clean up old processes (skips /proc scan unless external plugins ran)
+                        preInit()
+                        proxy.init()
+                        DataStore.currentProfile = profile.id
 
-                    proxy.processes = GuardedProcessPool {
-                        Logs.w(it)
-                        stopRunner(false, it.readableMessage)
+                        proxy.processes = GuardedProcessPool {
+                            Logs.w(it)
+                            stopRunner(false, it.readableMessage)
+                        }
+
+                        startProcesses()
                     }
-
-                    startProcesses()
-                    if (data.isSmartStopped) {
+                    if (data.isSmartStopped || data.manualStopRequested) {
                         killProcesses()
                         data.proxy = null
                         return@runOnMainDispatcher
@@ -908,7 +1017,8 @@ class BaseService {
                     data.cacheRecoveryAttempts = 0
                     data.networkSwitchRetryAttempts = 0
 
-                    DataStore.vpnService?.updateUnderlyingNetwork()
+                    (this@Interface as? VpnService)?.notifyUnderlyingNetworkReady()
+                        ?: DataStore.vpnService?.updateUnderlyingNetwork()
                     if (DataStore.ipv6Mode == IPv6Mode.ONLY &&
                         !NetworkIPv6Detector.inspectDefaultPhysicalNetwork().hasPublicIPv6
                     ) {
@@ -921,7 +1031,7 @@ class BaseService {
                     lateInit()
                 } catch (_: CancellationException) { // if the job was cancelled, it is canceller's responsibility to call stopRunner
                 } catch (_: UnknownHostException) {
-                    if (data.networkSwitchRetryAttempts < 3) {
+                    if (data.networkSwitchRetryAttempts < 3 && !data.manualStopRequested && !data.isSmartStopped) {
                         data.networkSwitchRetryAttempts++
                         Logs.w("Network switch / transient DNS failure in startRunner: retrying in 600ms (attempt ${data.networkSwitchRetryAttempts}/3)...")
                         runCatching {
@@ -931,7 +1041,10 @@ class BaseService {
                         }
                         data.proxy = null
                         delay(600)
-                        startRunner()
+                        if (!data.manualStopRequested && !data.isSmartStopped) {
+                            data.state = State.Stopped
+                            startRunner()
+                        }
                         return@runOnMainDispatcher
                     }
                     stopRunner(false, getString(R.string.invalid_server))
@@ -948,7 +1061,7 @@ class BaseService {
                             msg.contains("freelist", ignoreCase = true) ||
                             (msg.contains("cache.db", ignoreCase = true) && msg.contains("panic", ignoreCase = true))
 
-                    if (isCacheCorrupt && data.cacheRecoveryAttempts < 1) {
+                    if (isCacheCorrupt && data.cacheRecoveryAttempts < 1 && !data.manualStopRequested && !data.isSmartStopped) {
                         data.cacheRecoveryAttempts++
                         Logs.w("Auto-recovery: detected corrupted cache database ($msg). Purging cache.db and retrying once...")
                         deleteCorruptedCacheDb()
@@ -959,7 +1072,10 @@ class BaseService {
                         }
                         data.proxy = null
                         delay(200)
-                        startRunner()
+                        if (!data.manualStopRequested && !data.isSmartStopped) {
+                            data.state = State.Stopped
+                            startRunner()
+                        }
                         return@runOnMainDispatcher
                     }
                     data.cacheRecoveryAttempts = 0
@@ -971,7 +1087,7 @@ class BaseService {
                             msg.contains("i/o timeout", ignoreCase = true) ||
                             msg.contains("timed out", ignoreCase = true) ||
                             msg.contains("connection reset", ignoreCase = true)
-                    if (isNetworkTransient && data.networkSwitchRetryAttempts < 3) {
+                    if (isNetworkTransient && data.networkSwitchRetryAttempts < 3 && !data.manualStopRequested && !data.isSmartStopped) {
                         data.networkSwitchRetryAttempts++
                         Logs.w("Network transient failure in startRunner ($msg): retrying in 600ms (attempt ${data.networkSwitchRetryAttempts}/3)...")
                         runCatching {
@@ -981,7 +1097,10 @@ class BaseService {
                         }
                         data.proxy = null
                         delay(600)
-                        startRunner()
+                        if (!data.manualStopRequested && !data.isSmartStopped) {
+                            data.state = State.Stopped
+                            startRunner()
+                        }
                         return@runOnMainDispatcher
                     }
 

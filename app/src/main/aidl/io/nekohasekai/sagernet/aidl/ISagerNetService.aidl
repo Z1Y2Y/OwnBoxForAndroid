@@ -1,6 +1,7 @@
 package io.nekohasekai.sagernet.aidl;
 
 import io.nekohasekai.sagernet.aidl.ISagerNetServiceCallback;
+import io.nekohasekai.sagernet.aidl.LiveStatsBatch;
 import io.nekohasekai.sagernet.aidl.SpeedDisplayData;
 
 interface ISagerNetService {
@@ -23,4 +24,12 @@ interface ISagerNetService {
   boolean closeActiveConnection(String id);
   void closeAllActiveConnections();
   void clearClosedConnections();
+
+  LiveStatsBatch liveStats(long session, long afterSerial);
+  long getServicePssBytes();
+  void flushTrafficStats();
+  String getSessionTrafficStatsJson();
+  String getPendingTrafficStatsJson();
+  void clearSessionTrafficStats();
+  void deleteProfileTrafficStats(long profileId);
 }

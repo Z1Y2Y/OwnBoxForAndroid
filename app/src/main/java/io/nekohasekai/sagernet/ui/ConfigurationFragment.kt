@@ -38,6 +38,7 @@ import androidx.appcompat.widget.Toolbar
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.net.toUri
+import androidx.core.view.MenuCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isGone
@@ -210,10 +211,84 @@ class ConfigurationFragment @JvmOverloads constructor(
         internal val FALLBACK_EXPIRE_REGEX = Regex(".*(?:套餐到期|到期时间|过期时间|到期)[：:]\\s*([0-9]{4}[-/][0-9]{2}[-/][0-9]{2})", RegexOption.IGNORE_CASE)
         internal val FALLBACK_TRAFFIC_REGEX = Regex(".*(?:剩余流量|可用流量|剩余)[：:]\\s*([0-9.]+\\s*[KMGT]?B|无限|不限|不限量)", RegexOption.IGNORE_CASE)
         internal val FALLBACK_USED_REGEX = Regex(".*(?:已用流量|已用|已使用)[：:]\\s*([0-9.]+\\s*[KMGT]?B)", RegexOption.IGNORE_CASE)
+
+        internal data class TabCapsuleMetrics(
+            val outerHeightPx: Int,
+            val innerGapPx: Int,
+            val indicatorHeightPx: Int,
+            val indicatorRadiusPx: Float,
+            val fadingEdgePx: Int,
+        )
+
+        internal fun computeTabCapsuleMetrics(
+            density: Float,
+            tabFactor: Float,
+        ): TabCapsuleMetrics {
+            fun dp(v: Float) = (v * density + 0.5f).toInt()
+            val outerH = (dp(38f) * tabFactor).toInt().coerceIn(dp(26f), dp(54f))
+            val innerGap = (dp(3f) * tabFactor).toInt().coerceIn(dp(2f), dp(5f))
+            val indicatorH = (outerH - innerGap * 2).coerceAtLeast(dp(20f))
+            val fadingEdge = (dp(20f) * tabFactor).toInt().coerceIn(dp(14f), dp(28f))
+            return TabCapsuleMetrics(
+                outerHeightPx = outerH,
+                innerGapPx = innerGap,
+                indicatorHeightPx = indicatorH,
+                indicatorRadiusPx = indicatorH * 0.5f,
+                fadingEdgePx = fadingEdge,
+            )
+        }
+
+        internal data class TabHorizontalPadding(val startPx: Int, val endPx: Int)
+
+        internal fun computeAdaptiveScrollableTabPaddings(
+            textWidthsPx: List<Int>,
+            basePaddingPx: Int,
+            innerMarginPx: Int,
+            availableWidthPx: Int,
+        ): List<TabHorizontalPadding> {
+            val count = textWidthsPx.size
+            if (count == 0) return emptyList()
+            val totalMargins = if (count > 1) innerMarginPx * 2 * (count - 1) else 0
+            val naturalTotal = textWidthsPx.sumOf { it + basePaddingPx * 2 } + totalMargins
+            val leftover = availableWidthPx - naturalTotal
+            if (leftover <= 0) {
+                return List(count) { TabHorizontalPadding(basePaddingPx, basePaddingPx) }
+            }
+            val perTab = leftover / count
+            val remainder = leftover % count
+            return List(count) { i ->
+                val extra = perTab + if (i < remainder) 1 else 0
+                val extraStart = extra / 2
+                val extraEnd = extra - extraStart
+                TabHorizontalPadding(basePaddingPx + extraStart, basePaddingPx + extraEnd)
+            }
+        }
+
+        internal fun computeFixedTabWeights(
+            textWidthsPx: List<Int>,
+            basePaddingPx: Int,
+            availableWidthPx: Int,
+        ): List<Float>? {
+            val count = textWidthsPx.size
+            if (count < 2 || availableWidthPx <= 0) return null
+            if (count == 2) return listOf(1f, 1f)
+            val naturalTabs = textWidthsPx.map { (it + basePaddingPx * 2).coerceAtLeast(1) }
+            val naturalTotal = naturalTabs.sum()
+            if (naturalTotal > availableWidthPx) return null
+            val equalSlot = availableWidthPx / count
+            val maxNatural = naturalTabs.maxOrNull() ?: 0
+            if (maxNatural <= equalSlot) {
+                return List(count) { 1f }
+            }
+            val leftover = (availableWidthPx - naturalTotal).coerceAtLeast(0)
+            val extraPerTab = leftover.toFloat() / count.toFloat()
+            return naturalTabs.map { (it.toFloat() + extraPerTab).coerceAtLeast(1f) }
+        }
     }
 
     lateinit var adapter: GroupPagerAdapter
     var groupTabContainer: View? = null
+    private var groupTabEdgeOverlay: TabCapsuleEdgeOverlayView? = null
     lateinit var tabLayout: TabLayout
     lateinit var groupPager: ViewPager2
 
@@ -247,6 +322,42 @@ class ConfigurationFragment @JvmOverloads constructor(
             updateToolbarForBatchMode()
         }
         (activity as? SelectCallback)?.onProfileToggled(profileId, isNowSelected, count)
+    }
+
+    fun unselectMultiProfile(profileId: Long) {
+        val removed: Boolean
+        val count: Int
+        synchronized(multiSelectedIds) {
+            removed = multiSelectedIds.remove(profileId)
+            count = multiSelectedIds.size
+        }
+        if (!removed) return
+        if (::adapter.isInitialized) {
+            adapter.groupFragments.values.forEach { fragment ->
+                fragment.adapter?.refreshProfileState(setOf(profileId))
+            }
+        }
+        if (isBatchMode) {
+            updateToolbarForBatchMode()
+        }
+        (activity as? SelectCallback)?.onProfileToggled(profileId, false, count)
+    }
+
+    fun clearMultiSelection() {
+        val removedIds: Set<Long>
+        synchronized(multiSelectedIds) {
+            if (multiSelectedIds.isEmpty()) return
+            removedIds = multiSelectedIds.toSet()
+            multiSelectedIds.clear()
+        }
+        if (::adapter.isInitialized) {
+            adapter.groupFragments.values.forEach { fragment ->
+                fragment.adapter?.refreshProfileState(removedIds)
+            }
+        }
+        if (isBatchMode) {
+            updateToolbarForBatchMode()
+        }
     }
 
     @Volatile
@@ -565,6 +676,19 @@ class ConfigurationFragment @JvmOverloads constructor(
         lastStyledSortMenuColor = primaryColor
     }
 
+    private fun styleActionMiscMenu() {
+        if (!isToolbarInitialized) return
+        val sub = toolbar.menu.findItem(R.id.action_misc)?.subMenu ?: return
+        MenuCompat.setGroupDividerEnabled(sub, true)
+        for (i in 0 until sub.size()) {
+            sub.getItem(i).icon = null
+        }
+        val ctx = context ?: return
+        val isDark = Theme.isBlackTheme(ctx) || Theme.usingNightMode(ctx)
+        styleDangerMenuItem(sub, R.id.action_connection_test_delete_unavailable, isDark)
+        styleDangerMenuItem(sub, R.id.action_clear_traffic_statistics, isDark)
+    }
+
     private fun tintMenuIcons(menu: Menu, color: Int) {
         for (i in 0 until menu.size()) {
             val item = menu.getItem(i)
@@ -583,7 +707,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             applyActionMenuSpacing(v)
             updateTopBarCapsulesBounds()
             (activity as? MainActivity)?.let { main ->
-                moe.matsuri.nb4a.ui.MenuScrimHelper.hookActionMenuView(toolbar, v, main)
+                moe.matsuri.nb4a.ui.MenuScrimHelper.hookActionMenuView(toolbar, v, main, this)
             }
         }
     }
@@ -647,6 +771,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                 child.scaleType = ImageView.ScaleType.CENTER_INSIDE
                 child.scaleX = navScale
                 child.scaleY = navScale
+                io.nekohasekai.sagernet.ui.motion.SmoothMotion.run {
+                    child.attachSmoothPress(0.90f)
+                }
             } else if (child is ActionMenuView) {
                 child.clipChildren = false
                 child.clipToPadding = false
@@ -655,7 +782,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 child.addOnLayoutChangeListener(actionMenuLayoutListener)
                 applyActionMenuSpacing(child)
                 (activity as? MainActivity)?.let { main ->
-                    moe.matsuri.nb4a.ui.MenuScrimHelper.hookActionMenuView(toolbar, child, main)
+                    moe.matsuri.nb4a.ui.MenuScrimHelper.hookActionMenuView(toolbar, child, main, this)
                 }
             }
         }
@@ -680,7 +807,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     child.addOnLayoutChangeListener(actionMenuLayoutListener)
                     applyActionMenuSpacing(child)
                     (activity as? MainActivity)?.let { main ->
-                        moe.matsuri.nb4a.ui.MenuScrimHelper.hookActionMenuView(toolbar, child, main)
+                        moe.matsuri.nb4a.ui.MenuScrimHelper.hookActionMenuView(toolbar, child, main, this)
                     }
                 }
             }
@@ -846,6 +973,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             toolbar.menu.findItem(R.id.action_connection_test_clear_results)?.setTitle(R.string.connection_test_clear_results)
             toolbar.menu.findItem(R.id.action_connection_test_delete_unavailable)?.setTitle(R.string.connection_test_delete_unavailable)
         }
+        styleActionMiscMenu()
     }
 
     private fun showSoftKeyboard(view: View?) {
@@ -893,16 +1021,47 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private var pendingCenterTabRunnable: Runnable? = null
 
+    private fun syncTabLayoutMode(useFixed: Boolean): Boolean {
+        if (!::tabLayout.isInitialized) return false
+        var changed = false
+        if (useFixed) {
+            if (tabLayout.tabMode != TabLayout.MODE_FIXED) {
+                tabLayout.tabMode = TabLayout.MODE_FIXED
+                changed = true
+            }
+            if (tabLayout.tabGravity != TabLayout.GRAVITY_FILL) {
+                tabLayout.tabGravity = TabLayout.GRAVITY_FILL
+                changed = true
+            }
+        } else {
+            if (tabLayout.tabMode != TabLayout.MODE_SCROLLABLE) {
+                tabLayout.tabMode = TabLayout.MODE_SCROLLABLE
+                changed = true
+            }
+            if (tabLayout.tabGravity != TabLayout.GRAVITY_START) {
+                tabLayout.tabGravity = TabLayout.GRAVITY_START
+                changed = true
+            }
+        }
+        return changed
+    }
+
     private fun applyTabMargins() {
         if (!::tabLayout.isInitialized) return
         val slidingTabIndicator = tabLayout.getChildAt(0) as? ViewGroup ?: return
         val count = slidingTabIndicator.childCount
         if (count == 0) return
-        val innerMargin = dp2px(2)
-        val edgeMargin = dp2px(4)
+        if (count == 2) {
+            syncTabLayoutMode(useFixed = true)
+        }
+        val isFixedMode = count == 2 || tabLayout.tabMode == TabLayout.MODE_FIXED
+        val innerMargin = if (isFixedMode) 0 else dp2px(2)
+        val edgeMargin = 0
         val tabFactor = UiScaleManager.tabBarFactor()
         val applyScale = tabFactor != 1.0f
         val targetTextSizeSp = 13f * tabFactor
+        val baseTabPadH = (dp2px(14) * tabFactor).toInt().coerceIn(dp2px(10), dp2px(18))
+        val fixedPadH = (dp2px(8) * tabFactor).toInt().coerceIn(dp2px(4), dp2px(12))
         val blockFocus = !SagerNet.isTv
         val selectedPos = tabLayout.selectedTabPosition
 
@@ -912,21 +1071,54 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (tabView.isFocusable) tabView.isFocusable = false
                 if (tabView.isFocusableInTouchMode) tabView.isFocusableInTouchMode = false
             }
+            if (tabView.minimumWidth != 0) {
+                tabView.minimumWidth = 0
+            }
             val lp = tabView.layoutParams as? ViewGroup.MarginLayoutParams
             if (lp != null) {
+                var lpChanged = false
+                if (lp is LinearLayout.LayoutParams) {
+                    val targetW = if (isFixedMode) 0 else ViewGroup.LayoutParams.WRAP_CONTENT
+                    val targetWeight = if (isFixedMode) (lp.weight.takeIf { it > 0f } ?: 1f) else 0f
+                    if (lp.width != targetW) {
+                        lp.width = targetW
+                        lpChanged = true
+                    }
+                    if (kotlin.math.abs(lp.weight - targetWeight) > 0.01f) {
+                        lp.weight = targetWeight
+                        lpChanged = true
+                    }
+                }
                 val left = if (i == 0) edgeMargin else innerMargin
                 val right = if (i == count - 1) edgeMargin else innerMargin
                 if (lp.leftMargin != left || lp.rightMargin != right) {
                     lp.leftMargin = left
                     lp.rightMargin = right
-                    tabView.requestLayout()
+                    lpChanged = true
                 }
+                if (lpChanged) {
+                    tabView.layoutParams = lp
+                }
+            }
+            if (isFixedMode) {
+                if (tabView.paddingLeft != fixedPadH || tabView.paddingRight != fixedPadH) {
+                    tabView.setPadding(fixedPadH, 0, fixedPadH, 0)
+                }
+            } else if (tabView.paddingLeft == 0 && tabView.paddingRight == 0) {
+                tabView.setPadding(baseTabPadH, 0, baseTabPadH, 0)
             }
             if (tabView is ViewGroup) {
                 val targetTypeface = if (selectedPos == i) TAB_TYPEFACE_SELECTED else TAB_TYPEFACE_NORMAL
                 for (j in 0 until tabView.childCount) {
                     val child = tabView.getChildAt(j)
                     if (child is TextView) {
+                        if (child.maxLines != 1 || child.transformationMethod !is android.text.method.SingleLineTransformationMethod) {
+                            child.setSingleLine(true)
+                            child.maxLines = 1
+                        }
+                        if (child.ellipsize != android.text.TextUtils.TruncateAt.END) {
+                            child.ellipsize = android.text.TextUtils.TruncateAt.END
+                        }
                         if (child.typeface !== targetTypeface) {
                             child.typeface = targetTypeface
                         }
@@ -951,10 +1143,11 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     /**
-     * Scheme A centering:
-     * - When total tabs width <= viewport width: center the entire strip via symmetrical horizontal padding.
-     * - When total tabs width > viewport width: keep padding 0 so first/last tabs stay flush at edges,
-     *   and scroll the selected tab to the horizontal center clamped within [0, maxScrollX].
+     * Adaptive tab strip layout:
+     * - 2+ tabs fitting within viewport: switch to MODE_FIXED + GRAVITY_FILL with equal or
+     *   proportional weights, locking scrollX = 0 so repeated switching never leaves end gaps.
+     * - 3+ tabs overflowing viewport: keep MODE_SCROLLABLE with base padding and clamped endpoint
+     *   centering (index 0 flush left, last index flush right).
      */
     private fun updateTabBarCenteringPadding(): Boolean {
         if (!::tabLayout.isInitialized || isUserInteractingWithPager) return false
@@ -964,34 +1157,148 @@ class ConfigurationFragment @JvmOverloads constructor(
         val count = slidingTabIndicator.childCount
         if (count == 0) return false
 
-        var contentWidth = 0
-        for (i in 0 until count) {
-            val child = slidingTabIndicator.getChildAt(i)
-            val w = child.measuredWidth.takeIf { it > 0 } ?: child.width
-            if (w <= 0) return false
-            val lp = child.layoutParams as? ViewGroup.MarginLayoutParams
-            contentWidth += w + (lp?.leftMargin ?: 0) + (lp?.rightMargin ?: 0)
-        }
-
-        val targetPad = if (contentWidth < availableWidth) {
-            (availableWidth - contentWidth) / 2
-        } else {
-            0
-        }
-        if (slidingTabIndicator.paddingLeft != targetPad || slidingTabIndicator.paddingRight != targetPad) {
+        var changed = false
+        if (slidingTabIndicator.paddingLeft != 0 || slidingTabIndicator.paddingRight != 0) {
             slidingTabIndicator.setPadding(
-                targetPad,
+                0,
                 slidingTabIndicator.paddingTop,
-                targetPad,
+                0,
                 slidingTabIndicator.paddingBottom
             )
-            return true
+            changed = true
         }
-        return false
+
+        val tabFactor = UiScaleManager.tabBarFactor()
+        val baseTabPadH = (dp2px(14) * tabFactor).toInt().coerceIn(dp2px(10), dp2px(18))
+        val fixedPadH = (dp2px(8) * tabFactor).toInt().coerceIn(dp2px(4), dp2px(12))
+        val innerMargin = dp2px(2)
+        val fallbackTextSizePx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP,
+            13f * tabFactor,
+            resources.displayMetrics
+        )
+        val measurePaint = android.text.TextPaint().apply {
+            typeface = TAB_TYPEFACE_SELECTED
+            textSize = fallbackTextSizePx
+        }
+        val textWidths = ArrayList<Int>(count)
+        for (i in 0 until count) {
+            val tabView = slidingTabIndicator.getChildAt(i) as? ViewGroup
+            var childTv: TextView? = null
+            if (tabView != null) {
+                for (j in 0 until tabView.childCount) {
+                    val c = tabView.getChildAt(j)
+                    if (c is TextView) {
+                        childTv = c
+                        break
+                    }
+                }
+            }
+            val label = childTv?.text?.takeIf { it.isNotEmpty() }
+                ?: tabLayout.getTabAt(i)?.text
+                ?: ""
+            measurePaint.textSize = childTv?.textSize ?: fallbackTextSizePx
+            val w = kotlin.math.ceil(android.text.Layout.getDesiredWidth(label, measurePaint).toDouble()).toInt()
+            textWidths.add(w.coerceAtLeast(1))
+        }
+
+        val fixedWeights = computeFixedTabWeights(textWidths, baseTabPadH, availableWidth)
+        if (fixedWeights != null && fixedWeights.size == count) {
+            if (syncTabLayoutMode(useFixed = true)) {
+                changed = true
+            }
+            for (i in 0 until count) {
+                val tabView = slidingTabIndicator.getChildAt(i)
+                if (tabView.minimumWidth != 0) {
+                    tabView.minimumWidth = 0
+                    changed = true
+                }
+                if (tabView.paddingLeft != fixedPadH || tabView.paddingRight != fixedPadH) {
+                    tabView.setPadding(fixedPadH, 0, fixedPadH, 0)
+                    changed = true
+                }
+                val lp = tabView.layoutParams as? LinearLayout.LayoutParams
+                val targetWeight = fixedWeights[i]
+                if (lp != null && (lp.width != 0 || kotlin.math.abs(lp.weight - targetWeight) > 0.01f || lp.leftMargin != 0 || lp.rightMargin != 0)) {
+                    lp.width = 0
+                    lp.weight = targetWeight
+                    lp.leftMargin = 0
+                    lp.rightMargin = 0
+                    tabView.layoutParams = lp
+                    changed = true
+                }
+            }
+            if (tabLayout.scrollX != 0) {
+                tabLayout.scrollTo(0, 0)
+            }
+            updateTabEdgeOverlayScrollState()
+            return changed
+        }
+
+        if (syncTabLayoutMode(useFixed = false)) {
+            changed = true
+        }
+        for (i in 0 until count) {
+            val tabView = slidingTabIndicator.getChildAt(i)
+            if (tabView.minimumWidth != 0) {
+                tabView.minimumWidth = 0
+                changed = true
+            }
+            val lp = tabView.layoutParams as? LinearLayout.LayoutParams
+            val leftM = if (i == 0) 0 else innerMargin
+            val rightM = if (i == count - 1) 0 else innerMargin
+            if (lp != null && (lp.width != ViewGroup.LayoutParams.WRAP_CONTENT || lp.weight != 0f || lp.leftMargin != leftM || lp.rightMargin != rightM)) {
+                lp.width = ViewGroup.LayoutParams.WRAP_CONTENT
+                lp.weight = 0f
+                lp.leftMargin = leftM
+                lp.rightMargin = rightM
+                tabView.layoutParams = lp
+                changed = true
+            }
+            if (tabView.paddingLeft != baseTabPadH || tabView.paddingRight != baseTabPadH) {
+                tabView.setPadding(baseTabPadH, 0, baseTabPadH, 0)
+                changed = true
+            }
+        }
+        if (changed) {
+            tabLayout.post { updateTabEdgeOverlayScrollState() }
+        } else {
+            updateTabEdgeOverlayScrollState()
+        }
+        return changed
+    }
+
+    private fun updateTabEdgeOverlayScrollState() {
+        if (!::tabLayout.isInitialized) return
+        val overlay = groupTabEdgeOverlay
+        if (tabLayout.tabMode == TabLayout.MODE_FIXED) {
+            if (tabLayout.scrollX != 0) {
+                tabLayout.scrollTo(0, 0)
+            }
+            overlay?.updateScrollState(0f, 0f)
+            return
+        }
+        val strip = tabLayout.getChildAt(0)
+        val contentW = strip?.width ?: 0
+        val viewportW = (tabLayout.width - tabLayout.paddingLeft - tabLayout.paddingRight).coerceAtLeast(0)
+        val maxScroll = (contentW - viewportW).coerceAtLeast(0)
+        if (maxScroll <= dp2px(2)) {
+            if (tabLayout.scrollX != 0) {
+                tabLayout.scrollTo(0, 0)
+            }
+            overlay?.updateScrollState(0f, 0f)
+            return
+        }
+        val ramp = (12f * resources.displayMetrics.density).coerceAtLeast(1f)
+        val sx = tabLayout.scrollX.coerceIn(0, maxScroll)
+        val leftFrac = (sx / ramp).coerceIn(0f, 1f)
+        val rightFrac = ((maxScroll - sx) / ramp).coerceIn(0f, 1f)
+        overlay?.updateScrollState(leftFrac, rightFrac)
     }
 
     private fun computeCenteredTabScrollX(position: Int): Int? {
         if (!::tabLayout.isInitialized) return null
+        if (tabLayout.tabMode == TabLayout.MODE_FIXED) return 0
         val slidingTabIndicator = tabLayout.getChildAt(0) as? ViewGroup ?: return null
         val viewportWidth = tabLayout.width - tabLayout.paddingLeft - tabLayout.paddingRight
         if (viewportWidth <= 0) return null
@@ -1000,7 +1307,9 @@ class ConfigurationFragment @JvmOverloads constructor(
         val tabWidth = tabView.width
         if (tabWidth <= 0) return null
         val maxScrollX = (slidingTabIndicator.width - viewportWidth).coerceAtLeast(0)
-        if (maxScrollX == 0) return 0
+        if (maxScrollX <= dp2px(2)) return 0
+        if (position == 0) return 0
+        if (position == slidingTabIndicator.childCount - 1) return maxScrollX
         val tabCenterX = tabView.left + tabWidth / 2
         return (tabCenterX - viewportWidth / 2).coerceIn(0, maxScrollX)
     }
@@ -1021,10 +1330,18 @@ class ConfigurationFragment @JvmOverloads constructor(
             if (isUserInteractingWithPager && !afterLayout) return
             if (position < 0 || position >= tabLayout.tabCount) return
             val paddingChanged = updateTabBarCenteringPadding()
+            if (tabLayout.tabMode == TabLayout.MODE_FIXED) {
+                if (tabLayout.scrollX != 0) tabLayout.scrollTo(0, 0)
+                return
+            }
             if (paddingChanged) {
                 val retry = Runnable {
                     pendingCenterTabRunnable = null
                     if (!isAdded || view == null || !::tabLayout.isInitialized || (isUserInteractingWithPager && !afterLayout)) return@Runnable
+                    if (tabLayout.tabMode == TabLayout.MODE_FIXED) {
+                        if (tabLayout.scrollX != 0) tabLayout.scrollTo(0, 0)
+                        return@Runnable
+                    }
                     val targetX = computeCenteredTabScrollX(position) ?: return@Runnable
                     if (abs(tabLayout.scrollX - targetX) > 1) {
                         if (smooth) tabLayout.smoothScrollTo(targetX, 0) else tabLayout.scrollTo(targetX, 0)
@@ -1067,31 +1384,14 @@ class ConfigurationFragment @JvmOverloads constructor(
         val rootView = view ?: return
         val toolbarContainer = rootView.findViewById<View>(R.id.toolbar_container) ?: return
         val capsulesBgView = rootView.findViewById<View>(R.id.toolbar_capsules_bg) ?: return
-        val density = resources.displayMetrics.density
 
         topBarContainerRef = toolbarContainer
         topBarTitleViewRef = rootView.findViewById(R.id.toolbar_title_view)
 
-        val drawable = topBarCapsulesDrawable?.apply {
-            updateStyle(
-                fillColor = fillColor,
-                strokeColor = strokeColor,
-                strokeWidthPx = 0.9f * density,
-                shadowBaseColor = shadowBaseColor,
-                isDark = isDark,
-            )
-        } ?: DualFloatingCapsulesDrawable(
-            fillColor = fillColor,
-            strokeColor = strokeColor,
-            strokeWidthPx = 0.9f * density,
-            isDark = isDark,
-            density = density,
-            shadowBaseColor = shadowBaseColor,
-        ).also { topBarCapsulesDrawable = it }
-
-        if (capsulesBgView.background !== drawable) {
-            capsulesBgView.background = drawable
-        }
+        // 顶栏去外框胶囊：隐藏胶囊底托并清空背景，保留居中与防遮挡对齐监听
+        topBarCapsulesDrawable = null
+        capsulesBgView.background = null
+        capsulesBgView.visibility = View.GONE
 
         if (topBarLayoutChangeListener == null || topBarToolbarLayoutTarget !== toolbar) {
             topBarLayoutChangeListener?.let { oldListener ->
@@ -1113,7 +1413,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun updateTopBarCapsulesBounds() {
         val toolbarContainer = topBarContainerRef ?: view?.findViewById<View>(R.id.toolbar_container) ?: return
-        val drawable = topBarCapsulesDrawable ?: return
+        val drawable = topBarCapsulesDrawable
         if (!isToolbarInitialized) return
 
         val cw = toolbarContainer.width
@@ -1221,12 +1521,12 @@ class ConfigurationFragment @JvmOverloads constructor(
             if (titleView.ellipsize != android.text.TextUtils.TruncateAt.END) {
                 titleView.ellipsize = android.text.TextUtils.TruncateAt.END
             }
-            if (!titleView.isSingleLine) {
+            if (titleView.maxLines != 1) {
                 titleView.isSingleLine = true
             }
         }
 
-        drawable.updateCapsules(
+        drawable?.updateCapsules(
             leftL = if (leftR > leftL) leftL else 0f,
             leftT = if (leftR > leftL) capTop else 0f,
             leftR = if (leftR > leftL) leftR else 0f,
@@ -1262,8 +1562,9 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         // 1. Style Outer Big Capsule Track (groupTabContainer) & Top Bar Floating Capsules
-        val scaledCapsuleH = (dp2px(38) * tabFactor).toFloat().coerceIn(dp2px(26).toFloat(), dp2px(54).toFloat())
-        val containerRadius = scaledCapsuleH * 0.5f
+        val metrics = computeTabCapsuleMetrics(density, tabFactor)
+        val containerRadius = metrics.outerHeightPx * 0.5f
+        val innerGap = metrics.innerGapPx
         val containerBgColor: Int
         val containerStrokeColor: Int
         val shadowBaseColor: Int
@@ -1339,11 +1640,25 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
         tabLayout.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(view: View, outline: android.graphics.Outline) {
-                val r = (view.height * 0.5f).coerceAtLeast(containerRadius)
-                outline.setRoundRect(0, 0, view.width, view.height, r)
+                if (view.width > 0 && view.height > 0) {
+                    outline.setRoundRect(0, 0, view.width, view.height, view.height * 0.5f)
+                }
             }
         }
         tabLayout.clipToOutline = true
+        if (tabLayout.paddingLeft != innerGap || tabLayout.paddingRight != innerGap) {
+            tabLayout.setPadding(innerGap, 0, innerGap, 0)
+        }
+        tabLayout.clipToPadding = true
+        tabLayout.isHorizontalFadingEdgeEnabled = false
+        groupTabEdgeOverlay?.updateStyle(
+            fillColor = containerBgColor,
+            strokeColor = containerStrokeColor,
+            strokeWidthPx = 0.9f * density,
+            innerGapPx = innerGap,
+            fadingEdgePx = metrics.fadingEdgePx,
+        )
+        updateTabEdgeOverlayScrollState()
         setupTopBarFloatingCapsules(
             fillColor = containerBgColor,
             strokeColor = containerStrokeColor,
@@ -1390,6 +1705,14 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         tabLayout.setBackgroundColor(Color.TRANSPARENT)
+        val indicatorDrawable = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = metrics.indicatorRadiusPx
+            setColor(Color.WHITE)
+        }
+        tabLayout.setSelectedTabIndicator(indicatorDrawable)
+        @Suppress("DEPRECATION")
+        tabLayout.setSelectedTabIndicatorHeight(metrics.indicatorHeightPx)
         tabLayout.setSelectedTabIndicatorColor(capsuleBg)
         tabLayout.setTabTextColors(unselectedText, selectedText)
         tabLayout.tabRippleColor = android.content.res.ColorStateList.valueOf(Color.TRANSPARENT)
@@ -1519,7 +1842,17 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         groupPager = view.findViewById(R.id.group_pager)
         groupTabContainer = view.findViewById(R.id.group_tab_container)
+        groupTabEdgeOverlay = view.findViewById(R.id.group_tab_edge_overlay)
         tabLayout = view.findViewById(R.id.group_tab)
+        tabLayout.setOnScrollChangeListener { _, _, _, _, _ ->
+            if (tabLayout.tabMode == TabLayout.MODE_FIXED && tabLayout.scrollX != 0) {
+                tabLayout.scrollTo(0, 0)
+            }
+            updateTabEdgeOverlayScrollState()
+        }
+        tabLayout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateTabEdgeOverlayScrollState()
+        }
         if (!SagerNet.isTv) {
             // Prevent HorizontalScrollView (TabLayout) from auto-scrolling to the last tab
             // when a button (e.g. subscription update) becomes disabled or focus shifts in touch mode.
@@ -1528,6 +1861,9 @@ class ConfigurationFragment @JvmOverloads constructor(
             tabLayout.isFocusableInTouchMode = false
         }
         cardStrategyStatus = view.findViewById(R.id.card_strategy_status)
+        io.nekohasekai.sagernet.ui.motion.SmoothMotion.run {
+            cardStrategyStatus?.attachSmoothPress(isCompactButton = false)
+        }
         strategyStatusIcon = view.findViewById(R.id.strategy_status_icon)
         strategyStatusText = view.findViewById(R.id.strategy_status_text)
         strategyStatusDelay = view.findViewById(R.id.strategy_status_delay)
@@ -1552,11 +1888,16 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         groupPager.adapter = adapter
         groupPager.offscreenPageLimit = 2
+        io.nekohasekai.sagernet.ui.motion.SmoothMotion.run {
+            groupPager.attachSmoothPageTransformer()
+            tabLayout.attachSmoothTabPop()
+        }
 
         val primaryTextColor = requireContext().getColorAttr(android.R.attr.textColorPrimary)
         if (!select) {
             toolbar.inflateMenu(R.menu.add_profile_menu)
             styleSortAndLayoutHeaders(toolbar.menu)
+            styleActionMiscMenu()
             toolbar.setOnMenuItemClickListener(this)
             tintMenuIcons(toolbar.menu, primaryTextColor)
             adjustToolbarActionButtons()
@@ -1730,7 +2071,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         val tabFactor = UiScaleManager.tabBarFactor()
-        val scaledTabHeight = (dp2px(38) * tabFactor).toInt().coerceIn(dp2px(26), dp2px(54)) + dp2px(10)
+        val scaledTabHeight = computeTabCapsuleMetrics(resources.displayMetrics.density, tabFactor).outerHeightPx + dp2px(10)
         groupTabContainer?.layoutParams = groupTabContainer?.layoutParams?.apply {
             if (height != scaledTabHeight) {
                 height = scaledTabHeight
@@ -1940,8 +2281,21 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     private var tabLayoutChangeListener: View.OnLayoutChangeListener? = null
+    private var switchProfileDebounceJob: Job? = null
+
+    internal fun scheduleSwitchProfile(profileId: Long) {
+        switchProfileDebounceJob?.cancel()
+        switchProfileDebounceJob = runOnDefaultDispatcher {
+            delay(180L)
+            if (DataStore.serviceState != BaseService.State.Stopped && DataStore.selectedProxy == profileId) {
+                SagerNet.switchProfileService(profileId)
+            }
+        }
+    }
 
     override fun onDestroyView() {
+        switchProfileDebounceJob?.cancel()
+        switchProfileDebounceJob = null
         stopStrategyTicker()
         strategyStatusJob?.cancel()
         strategyStatusJob = null
@@ -1967,6 +2321,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         topBarTitleViewRef = null
         topBarToolbarLayoutTarget = null
         topBarCapsulesDrawable = null
+        groupTabEdgeOverlay = null
         tabCapsuleDrawable = null
         tabCapsuleStyleKey = null
         lastStyledSortMenu = null
@@ -2076,6 +2431,14 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
         latestStrategySnapshot = snap
         card.visibility = View.VISIBLE
+        card.strokeWidth = 0
+        card.setCardBackgroundColor(
+            when {
+                Theme.isBlackTheme(context) -> Color.parseColor("#18181D")
+                Theme.usingNightMode(context) -> Color.parseColor("#24262D")
+                else -> Color.parseColor("#EDEFF3")
+            }
+        )
 
         val currentMember = snap.members.firstOrNull { it.pinned }
             ?: snap.members.firstOrNull { it.active }
@@ -2195,7 +2558,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         currentFrag.view?.findViewById<View>(R.id.btn_save_reorder)?.isVisible = true
         (activity as? MainActivity)?.binding?.fab?.hide()
-        (activity as? MainActivity)?.binding?.fabProgress?.visibility = View.INVISIBLE
+        (activity as? MainActivity)?.binding?.fab?.hideProgress(false)
         ad.notifyDataSetChanged()
         updateToolbarForReorderMode()
     }
@@ -2384,7 +2747,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         (activity as? MainActivity)?.binding?.fab?.hide()
-        (activity as? MainActivity)?.binding?.fabProgress?.visibility = View.INVISIBLE
+        (activity as? MainActivity)?.binding?.fab?.hideProgress(false)
 
         currentFrag.adapter?.notifyDataSetChanged()
         updateToolbarForBatchMode()
@@ -2796,6 +3159,13 @@ class ConfigurationFragment @JvmOverloads constructor(
             R.id.action_new_vless -> {
                 startActivity(Intent(requireActivity(), VMessSettingsActivity::class.java).apply {
                     putExtra("vless", true)
+                })
+            }
+
+            R.id.action_new_xhttp -> {
+                startActivity(Intent(requireActivity(), VMessSettingsActivity::class.java).apply {
+                    putExtra("vless", true)
+                    putExtra("xhttp", true)
                 })
             }
 
@@ -3228,8 +3598,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 batchDelete()
                 return true
             }
+
+            else -> return false
         }
-        return false
+        return true
     }
 
     fun confirmSpeedTest(targetProfileIds: Set<Long>? = null) {
@@ -4660,6 +5032,9 @@ class ConfigurationFragment @JvmOverloads constructor(
             configurationListView.adapter = adapter
             (configurationListView.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
             configurationListView.setItemViewCacheSize(20)
+            io.nekohasekai.sagernet.ui.motion.SmoothMotion.run {
+                configurationListView.attachSmoothOverscroll()
+            }
             configurationListView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                     if (newState == RecyclerView.SCROLL_STATE_IDLE) {
@@ -4815,6 +5190,11 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         private fun bindNonSubscriptionCard(root: View, card: MaterialCardView, currentGroup: ProxyGroup) {
+            val density = root.resources.displayMetrics.density
+            val isDark = Theme.isBlackTheme(root.context) || Theme.usingNightMode(root.context)
+            card.strokeWidth = (0.7f * density).toInt().coerceAtLeast(1)
+            card.strokeColor = Color.parseColor(if (isDark) "#1AFFFFFF" else "#12000000")
+
             val tvTitle = root.findViewById<TextView>(R.id.tv_subscription_title)
             val tvExpire = root.findViewById<TextView>(R.id.tv_expire_date)
             val layoutTraffic = root.findViewById<View>(R.id.layout_traffic_details)
@@ -4848,6 +5228,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 bindNonSubscriptionCard(root, card, currentGroup)
                 return
             }
+            val density = root.resources.displayMetrics.density
+            val isDark = Theme.isBlackTheme(root.context) || Theme.usingNightMode(root.context)
+            card.strokeWidth = (0.7f * density).toInt().coerceAtLeast(1)
+            card.strokeColor = Color.parseColor(if (isDark) "#1AFFFFFF" else "#12000000")
 
             val tvTitle = root.findViewById<TextView>(R.id.tv_subscription_title)
             val tvExpire = root.findViewById<TextView>(R.id.tv_expire_date)
@@ -5232,9 +5616,20 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override fun onViewRecycled(holder: ConfigurationHolder) {
+                super.onViewRecycled(holder)
+                io.nekohasekai.sagernet.ui.motion.SmoothMotion.run {
+                    holder.itemView.resetSmoothPressState()
+                }
                 holder.lastSelfHasMiddleRow = null
                 holder.lastBoundTx = Long.MIN_VALUE
                 holder.lastBoundRx = Long.MIN_VALUE
+            }
+
+            override fun onViewDetachedFromWindow(holder: ConfigurationHolder) {
+                super.onViewDetachedFromWindow(holder)
+                io.nekohasekai.sagernet.ui.motion.SmoothMotion.run {
+                    holder.itemView.resetSmoothPressState()
+                }
             }
 
             override fun onViewAttachedToWindow(holder: ConfigurationHolder) {
@@ -5790,9 +6185,25 @@ class ConfigurationFragment @JvmOverloads constructor(
             private fun showNodeCascadingMenu(anchor: View, proxyEntity: ProxyEntity) {
                 if (select) return
                 activeNodePopupMenu?.dismiss()
-                val popup = PopupMenu(requireContext(), anchor, Gravity.END)
+                val ctx = requireContext()
+                var effectiveAnchor = anchor
+                var gravity = Gravity.END
+                if (anchor === itemView) {
+                    val loc = IntArray(2)
+                    anchor.getLocationOnScreen(loc)
+                    val screenH = anchor.resources.displayMetrics.heightPixels
+                    if (loc[1] + anchor.height + dp2px(260) > screenH - dp2px(96)) {
+                        effectiveAnchor = itemView.findViewById<View>(R.id.container) ?: anchor
+                        gravity = Gravity.END or Gravity.TOP
+                    }
+                }
+                val popup = PopupMenu(ctx, effectiveAnchor, gravity)
                 activeNodePopupMenu = popup
                 popup.menuInflater.inflate(R.menu.profile_share_menu, popup.menu)
+                MenuCompat.setGroupDividerEnabled(popup.menu, true)
+                for (i in 0 until popup.menu.size()) {
+                    popup.menu.getItem(i).icon = null
+                }
 
                 val hasStd = proxyEntity.haveStandardLink()
                 val hasLink = proxyEntity.haveLink()
@@ -5811,10 +6222,19 @@ class ConfigurationFragment @JvmOverloads constructor(
 
                 if (select) {
                     popup.menu.removeItem(R.id.action_delete)
+                } else {
+                    val isDark = Theme.isBlackTheme(ctx) || Theme.usingNightMode(ctx)
+                    styleDangerMenuItem(popup.menu, R.id.action_delete, isDark)
                 }
 
                 popup.setOnMenuItemClickListener(this)
-                moe.matsuri.nb4a.ui.MenuScrimHelper.showPopupMenuWithScrim(popup, activity) {
+                moe.matsuri.nb4a.ui.MenuScrimHelper.showPopupMenuWithScrim(
+                    popup = popup,
+                    activity = activity,
+                    anchor = effectiveAnchor,
+                    gravity = gravity,
+                    onItemSelected = this,
+                ) {
                     if (activeNodePopupMenu === popup) {
                         activeNodePopupMenu = null
                     }
@@ -5867,6 +6287,12 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             init {
                 applyCardScale()
+                io.nekohasekai.sagernet.ui.motion.SmoothMotion.run {
+                    card.attachSmoothPress(isCompactButton = false)
+                    editButton.attachSmoothPress(isCompactButton = true)
+                    removeButton.attachSmoothPress(isCompactButton = true)
+                    doubleColumnMenuButton.attachSmoothPress(isCompactButton = true)
+                }
                 dragHandle.setOnTouchListener { v, event ->
                     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                         if (DataStore.hapticFeedback) v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -5985,9 +6411,8 @@ class ConfigurationFragment @JvmOverloads constructor(
 
                     if (update) {
                         ProfileManager.postUpdate(lastSelected, noTraffic = true)
-                        if (DataStore.serviceState != BaseService.State.Stopped && reloadAccess.tryLock()) {
-                            SagerNet.switchProfileService(proxyEntity.id)
-                            reloadAccess.unlock()
+                        if (DataStore.serviceState != BaseService.State.Stopped) {
+                            pf.scheduleSwitchProfile(proxyEntity.id)
                         }
                     } else if (SagerNet.isTv) {
                         if (DataStore.serviceState.started) {
@@ -6021,7 +6446,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                         .setMessage(R.string.delete_confirm_prompt)
                         .setPositiveButton(R.string.yes) { _, _ -> removeAction() }
                         .setNegativeButton(R.string.no, null)
-                        .show()
+                        .let { builder ->
+                            io.nekohasekai.sagernet.ui.motion.SmoothMotion.run { builder.showSmooth() }
+                        }
                 } else {
                     removeAction()
                 }
@@ -6031,7 +6458,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val popup = PopupMenu(requireContext(), anchor)
                 popup.menuInflater.inflate(R.menu.double_column_item_menu, popup.menu)
                 if (select) popup.menu.removeItem(R.id.action_delete)
-                popup.setOnMenuItemClickListener { menuItem ->
+                val listener = PopupMenu.OnMenuItemClickListener { menuItem ->
                     when (menuItem.itemId) {
                         R.id.action_edit -> {
                             anchor.context.startActivity(
@@ -6052,7 +6479,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                         else -> false
                     }
                 }
-                moe.matsuri.nb4a.ui.MenuScrimHelper.showPopupMenuWithScrim(popup, activity)
+                popup.setOnMenuItemClickListener(listener)
+                moe.matsuri.nb4a.ui.MenuScrimHelper.showPopupMenuWithScrim(
+                    popup = popup,
+                    activity = activity,
+                    anchor = anchor,
+                    gravity = Gravity.END,
+                    onItemSelected = listener,
+                )
             }
 
             private fun applySelected(selected: Boolean) {
@@ -6063,12 +6497,20 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val primary = ctx.getColorAttr(R.attr.colorPrimary)
                     selectedIndicator.isVisible = false
                     card.cardElevation = 0f
-                    card.strokeWidth = ctx.resources.getDimensionPixelSize(
-                        if (selected) R.dimen.card_stroke_width_selected
-                        else R.dimen.card_stroke_width
-                    )
-                    card.strokeColor =
-                        if (selected) primary else ctx.getColour(R.color.card_stroke)
+                    if (selected) {
+                        card.strokeWidth = ctx.resources.getDimensionPixelSize(
+                            R.dimen.card_stroke_width_selected
+                        )
+                        card.strokeColor = primary
+                    } else {
+                        card.strokeWidth = (0.7f * ctx.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+                        val softStroke = when {
+                            Theme.isBlackTheme(ctx) || Theme.usingNightMode(ctx) -> Color.parseColor("#18FFFFFF")
+                            Theme.isWhiteTheme(ctx) -> Color.parseColor("#14000000")
+                            else -> Color.parseColor("#0F000000")
+                        }
+                        card.strokeColor = softStroke
+                    }
                 } else {
                     selectedIndicator.isVisible = selected
                     card.strokeWidth = 0
@@ -6638,4 +7080,14 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
+}
+
+private fun styleDangerMenuItem(menu: Menu, itemId: Int, isDark: Boolean) {
+    val item = menu.findItem(itemId) ?: return
+    item.icon = null
+    val rawTitle = item.title?.toString() ?: return
+    val dangerColor = Color.parseColor(if (isDark) "#FF6B6B" else "#E03838")
+    item.title = SpannableString(rawTitle).apply {
+        setSpan(ForegroundColorSpan(dangerColor), 0, length, SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
 }

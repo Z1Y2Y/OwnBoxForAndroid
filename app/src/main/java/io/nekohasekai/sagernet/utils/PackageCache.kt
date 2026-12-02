@@ -109,17 +109,33 @@ object PackageCache {
             return
         }
         if (!registerd.get()) {
+            if (SagerNet.application.isBgProcess) {
+                register()
+                return
+            }
             register()
             return
         }
         runBlocking {
-            loaded.withLock {
-                // just await
+            if (SagerNet.application.isBgProcess) {
+                kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                    loaded.withLock {
+                        // await background init with bounded timeout in :bg
+                    }
+                }
+            } else {
+                loaded.withLock {
+                    // just await
+                }
             }
         }
     }
 
     private val labelCache = ConcurrentHashMap<String, String>()
+
+    fun clearLabelCache() {
+        labelCache.clear()
+    }
 
     fun loadLabel(info: ApplicationInfo, pm: PackageManager = app.packageManager): CharSequence {
         val packageName = info.packageName

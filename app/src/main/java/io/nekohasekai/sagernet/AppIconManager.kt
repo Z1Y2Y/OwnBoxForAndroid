@@ -56,18 +56,29 @@ object AppIconManager {
     }
 
     fun init(context: Context) {
-        applyIconMode(context, force = false)
+        if (DataStore.appIconResetVersion < 536) {
+            DataStore.selectedAppIcon = AppIcon.NEKOBOX_PLUS.name
+            DataStore.appIconMode = MODE_FOLLOW_SYSTEM
+            DataStore.appIconResetVersion = 536
+            set(context, AppIcon.NEKOBOX_PLUS)
+        } else {
+            applyIconMode(context, force = false)
+        }
     }
 
     fun applyIconMode(context: Context, mode: Int = DataStore.appIconMode, force: Boolean = false) {
         try {
-            val target = when (mode) {
+            val stored = AppIcon.fromName(DataStore.selectedAppIcon)
+            val target = stored ?: when (mode) {
                 MODE_LIGHT -> AppIcon.LIGHT_MODE
                 MODE_DARK -> AppIcon.DARK_MODE
                 else -> AppIcon.NEKOBOX_PLUS
             }
             val current = current(context)
-            if (force || current != target) {
+            val isDefaultDisabled = target == AppIcon.NEKOBOX_PLUS &&
+                context.packageManager.getComponentEnabledSetting(AppIcon.NEKOBOX_PLUS.componentName(context)) ==
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            if (force || stored == null || current != target || isDefaultDisabled) {
                 set(context, target)
             }
         } catch (e: Throwable) {
@@ -82,6 +93,13 @@ object AppIconManager {
                 context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK ==
                     Configuration.UI_MODE_TYPE_TELEVISION,
             )
+            DataStore.selectedAppIcon = effectiveSelection.name
+            DataStore.appIconMode = when (effectiveSelection) {
+                AppIcon.LIGHT_MODE -> MODE_LIGHT
+                AppIcon.DARK_MODE -> MODE_DARK
+                else -> MODE_FOLLOW_SYSTEM
+            }
+
             val packageManager = context.packageManager
             val isDefaultDisabled = effectiveSelection == AppIcon.NEKOBOX_PLUS &&
                 packageManager.getComponentEnabledSetting(AppIcon.NEKOBOX_PLUS.componentName(context)) ==
@@ -99,22 +117,33 @@ object AppIconManager {
                         )
                     }
                 )
-                return
-            }
-
-            packageManager.setComponentEnabledSetting(
-                effectiveSelection.componentName(context),
-                desiredStates[effectiveSelection] ?: PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP,
-            )
-            desiredStates.forEach { (icon, state) ->
-                if (icon == effectiveSelection) return@forEach
+            } else {
                 packageManager.setComponentEnabledSetting(
-                    icon.componentName(context),
-                    state,
+                    effectiveSelection.componentName(context),
+                    desiredStates[effectiveSelection] ?: PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     PackageManager.DONT_KILL_APP,
                 )
+                desiredStates.forEach { (icon, state) ->
+                    if (icon == effectiveSelection) return@forEach
+                    packageManager.setComponentEnabledSetting(
+                        icon.componentName(context),
+                        state,
+                        PackageManager.DONT_KILL_APP,
+                    )
+                }
             }
+            try {
+                val refreshIntent = android.content.Intent(Action.REFRESH_NOTIFICATION).setPackage(context.packageName)
+                context.sendBroadcast(refreshIntent)
+            } catch (_: Throwable) {}
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    android.service.quicksettings.TileService.requestListeningState(
+                        context,
+                        ComponentName(context, io.nekohasekai.sagernet.bg.TileService::class.java)
+                    )
+                }
+            } catch (_: Throwable) {}
         } catch (e: Throwable) {
             Logs.w(e)
         }

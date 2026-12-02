@@ -251,3 +251,292 @@ func TestAutoSelectInitialDelaysColdStartSeed(t *testing.T) {
 		t.Fatalf("expected candidateOrder to lead with fast-node, got %v", candidates)
 	}
 }
+
+func TestAutoSelectFailoverZeroWaitForwardAndNoPingPong(t *testing.T) {
+	m1 := newMockMember("n1")
+	m2 := newMockMember("n2")
+	m3 := newMockMember("n3")
+	mgr := &mockOutboundManager{
+		items: map[string]adapter.Outbound{"n1": m1, "n2": m2, "n3": m3},
+	}
+	ctx := newAutoSelectTestContext(mgr)
+
+	base := time.Unix(1_700_000_000, 0)
+	curNow := base
+	nowFn := func() time.Time { return curNow }
+
+	ob, err := NewAutoSelect(ctx, nil, log.NewNOPFactory().Logger(), "strategy-failover", AutoSelectOptions{
+		Outbounds:     []string{"n1", "n2", "n3"},
+		SelectionMode: SelectionModePriority,
+		InitialDelays: map[string]uint16{
+			"n1": 50,
+			"n2": 60,
+			"n3": 70,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAutoSelect error: %v", err)
+	}
+	ob.nowFn = nowFn
+	if ob.passive != nil {
+		ob.passive.nowFn = nowFn
+	}
+
+	if ob.Now() != "n1" {
+		t.Fatalf("expected initial active 'n1', got %q", ob.Now())
+	}
+
+	// n1 fails twice -> immediate 0-delay switch to n2
+	ob.onDialAttemptFailed("n1", "example.com", curNow)
+	ob.onDialAttemptFailed("n1", "example.com", curNow)
+	if ob.Now() != "n2" {
+		t.Fatalf("expected immediate switch from n1 to n2, got %q", ob.Now())
+	}
+
+	// n2 fails immediately after (same timestamp, 0s wait) -> must switch to n3 without global cooldown
+	ob.onDialAttemptFailed("n2", "example.com", curNow)
+	ob.onDialAttemptFailed("n2", "example.com", curNow)
+	if ob.Now() != "n3" {
+		t.Fatalf("expected immediate 0-wait switch from n2 to n3, got %q", ob.Now())
+	}
+
+	// n3 also fails -> all candidates recently failed, must stay on n3 (no ping-pong back to n1/n2)
+	curNow = curNow.Add(1 * time.Second)
+	ob.onDialAttemptFailed("n3", "example.com", curNow)
+	ob.onDialAttemptFailed("n3", "example.com", curNow)
+	if ob.Now() != "n3" {
+		t.Fatalf("expected to remain on n3 when all candidates recently failed, got %q", ob.Now())
+	}
+}
+
+func TestAutoSelectFailureExpiresAfterWindow(t *testing.T) {
+	m1 := newMockMember("n1")
+	m2 := newMockMember("n2")
+	m3 := newMockMember("n3")
+	mgr := &mockOutboundManager{
+		items: map[string]adapter.Outbound{"n1": m1, "n2": m2, "n3": m3},
+	}
+	ctx := newAutoSelectTestContext(mgr)
+
+	curNow := time.Unix(1_700_000_000, 0)
+	nowFn := func() time.Time { return curNow }
+
+	ob, err := NewAutoSelect(ctx, nil, log.NewNOPFactory().Logger(), "strategy-expire", AutoSelectOptions{
+		Outbounds:     []string{"n1", "n2", "n3"},
+		SelectionMode: SelectionModePriority,
+		InitialDelays: map[string]uint16{"n1": 50, "n2": 60, "n3": 70},
+	})
+	if err != nil {
+		t.Fatalf("NewAutoSelect error: %v", err)
+	}
+	ob.nowFn = nowFn
+	if ob.passive != nil {
+		ob.passive.nowFn = nowFn
+	}
+
+	ob.onDialAttemptFailed("n1", "a.com", curNow)
+	ob.onDialAttemptFailed("n1", "a.com", curNow)
+	ob.onDialAttemptFailed("n2", "a.com", curNow)
+	ob.onDialAttemptFailed("n2", "a.com", curNow)
+	if ob.Now() != "n3" {
+		t.Fatalf("expected active 'n3', got %q", ob.Now())
+	}
+
+	// Advance past recentFailureWindow so n1/n2 failure markers expire.
+	curNow = curNow.Add(recentFailureWindow + time.Second)
+	ob.onDialAttemptFailed("n3", "a.com", curNow)
+	ob.onDialAttemptFailed("n3", "a.com", curNow)
+	if ob.Now() != "n1" {
+		t.Fatalf("expected expired n1 to become eligible again on n3 failure, got %q", ob.Now())
+	}
+}
+
+func TestAutoSelectInstantRecoveryOnProbeOrDialSuccess(t *testing.T) {
+	m1 := newMockMember("n1")
+	m2 := newMockMember("n2")
+	m3 := newMockMember("n3")
+	mgr := &mockOutboundManager{
+		items: map[string]adapter.Outbound{"n1": m1, "n2": m2, "n3": m3},
+	}
+	ctx := newAutoSelectTestContext(mgr)
+
+	curNow := time.Unix(1_700_000_000, 0)
+	nowFn := func() time.Time { return curNow }
+
+	ob, err := NewAutoSelect(ctx, nil, log.NewNOPFactory().Logger(), "strategy-recover", AutoSelectOptions{
+		Outbounds:     []string{"n1", "n2", "n3"},
+		SelectionMode: SelectionModePriority,
+		InitialDelays: map[string]uint16{"n1": 50, "n2": 60, "n3": 70},
+	})
+	if err != nil {
+		t.Fatalf("NewAutoSelect error: %v", err)
+	}
+	ob.nowFn = nowFn
+	if ob.passive != nil {
+		ob.passive.nowFn = nowFn
+	}
+
+	// Exhaust all 3 nodes so active ends on n3 and n3 is also failing.
+	ob.onDialAttemptFailed("n1", "b.com", curNow)
+	ob.onDialAttemptFailed("n1", "b.com", curNow)
+	ob.onDialAttemptFailed("n2", "b.com", curNow)
+	ob.onDialAttemptFailed("n2", "b.com", curNow)
+	ob.onDialAttemptFailed("n3", "b.com", curNow)
+	ob.onDialAttemptFailed("n3", "b.com", curNow)
+	if ob.Now() != "n3" {
+		t.Fatalf("expected active 'n3', got %q", ob.Now())
+	}
+
+	// Probe recovery clears n2 immediately so failing n3 switches straight to n2.
+	ob.prober.onProbeSuccessFn("n2")
+	ob.onDialAttemptFailed("n3", "b.com", curNow)
+	ob.onDialAttemptFailed("n3", "b.com", curNow)
+	if ob.Now() != "n2" {
+		t.Fatalf("expected probe-recovered n2 to be selected, got %q", ob.Now())
+	}
+
+	// Now n2 also fails twice while active -> fails stays on n2; dialing n1 succeeds via wrapDialConn and promotes n1 immediately.
+	ob.onDialAttemptFailed("n2", "b.com", curNow)
+	ob.onDialAttemptFailed("n2", "b.com", curNow)
+	c1, c2 := net.Pipe()
+	wrapped := ob.wrapDialConn(context.Background(), c1, "n1", "b.com")
+	_ = wrapped.Close()
+	_ = c2.Close()
+	if ob.Now() != "n1" {
+		t.Fatalf("expected successful dial on n1 to promote active node immediately while n2 is failing, got %q", ob.Now())
+	}
+}
+
+func TestAutoSelectCandidateOrderDeprioritizesRecentFailuresAndCapsAllDead(t *testing.T) {
+	tags := []string{"n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10"}
+	items := make(map[string]adapter.Outbound, len(tags))
+	delays := make(map[string]uint16, len(tags))
+	for i, tag := range tags {
+		items[tag] = newMockMember(tag)
+		delays[tag] = uint16(50 + i*10)
+	}
+	mgr := &mockOutboundManager{items: items}
+	ctx := newAutoSelectTestContext(mgr)
+
+	curNow := time.Unix(1_700_000_000, 0)
+	nowFn := func() time.Time { return curNow }
+
+	ob, err := NewAutoSelect(ctx, nil, log.NewNOPFactory().Logger(), "strategy-order", AutoSelectOptions{
+		Outbounds:     tags,
+		SelectionMode: SelectionModeLatency,
+		InitialDelays: delays,
+	})
+	if err != nil {
+		t.Fatalf("NewAutoSelect error: %v", err)
+	}
+	ob.nowFn = nowFn
+	if ob.passive != nil {
+		ob.passive.nowFn = nowFn
+	}
+
+	threshold := ob.failureThreshold()
+	checkFail := func(tag string) bool {
+		return ob.isDialRecentlyFailed(tag, curNow, threshold)
+	}
+
+	// Single transient failure on example.com must NOT globally demote n1 for other sites
+	ob.onDialAttemptFailed("n1", "example.com", curNow)
+	cand, allFailed := ob.scorer.candidateOrderWithFailures("other.com", curNow, ob.passive, checkFail)
+	if allFailed {
+		t.Fatalf("did not expect allFailed after 1 failure on n1")
+	}
+	if len(cand) == 0 || cand[0] != "n1" {
+		t.Fatalf("expected single failure not to demote n1 for other sites, got %v", cand)
+	}
+
+	// Two failures on n1..n6 -> untried n7..n10 must come first before any failed node
+	ob.onDialAttemptFailed("n1", "example.com", curNow)
+	for _, tag := range []string{"n2", "n3", "n4", "n5", "n6"} {
+		ob.onDialAttemptFailed(tag, "example.com", curNow)
+		ob.onDialAttemptFailed(tag, "example.com", curNow)
+	}
+	cand, allFailed = ob.scorer.candidateOrderWithFailures("other.com", curNow, ob.passive, checkFail)
+	if allFailed {
+		t.Fatalf("did not expect allFailed while n7..n10 are healthy")
+	}
+	expectedTop := []string{"n7", "n8", "n9", "n10"}
+	for i, want := range expectedTop {
+		if len(cand) <= i || cand[i] != want {
+			t.Fatalf("expected top-%d candidate %q, got %v", i, want, cand)
+		}
+	}
+
+	// Remaining n7..n10 also fail twice -> allRecentlyFailed becomes true
+	for _, tag := range expectedTop {
+		ob.onDialAttemptFailed(tag, "example.com", curNow)
+		ob.onDialAttemptFailed(tag, "example.com", curNow)
+	}
+	_, allFailed = ob.scorer.candidateOrderWithFailures("other.com", curNow, ob.passive, checkFail)
+	if !allFailed {
+		t.Fatalf("expected allRecentlyFailed=true once all 10 nodes fail")
+	}
+}
+
+func TestAutoSelectSwitchInvalidatesStaleSiteSticky(t *testing.T) {
+	m1 := newMockMember("node-a")
+	m2 := newMockMember("node-b")
+	mgr := &mockOutboundManager{
+		items: map[string]adapter.Outbound{"node-a": m1, "node-b": m2},
+	}
+	ctx := newAutoSelectTestContext(mgr)
+	tol := uint16(30)
+	learnTrue := true
+
+	ob, err := NewAutoSelect(ctx, nil, log.NewNOPFactory().Logger(), "strategy-sticky", AutoSelectOptions{
+		Outbounds:            []string{"node-a", "node-b"},
+		Tolerance:            &tol,
+		SelectionMode:        SelectionModeLatency,
+		LearnFromConnections: &learnTrue,
+	})
+	if err != nil {
+		t.Fatalf("NewAutoSelect error: %v", err)
+	}
+	now := time.Unix(1_700_000_000, 0)
+	ob.nowFn = func() time.Time { return now }
+	if ob.passive != nil {
+		ob.passive.nowFn = func() time.Time { return now }
+	}
+
+	ob.prober.probeFn = func(ctx context.Context, tag string) (uint16, error) {
+		if tag == "node-a" {
+			return 60, nil
+		}
+		return 150, nil
+	}
+	ob.prober.runProbeBatch(ctx, []string{"node-a", "node-b"}, now)
+	if ob.Now() != "node-a" {
+		t.Fatalf("expected node-a initially active, got %q", ob.Now())
+	}
+
+	// Simulate visited website sticking to node-a
+	ob.passive.RecordSuccess("node-a", "video.example.com", 40*time.Millisecond)
+	if pref := ob.passive.PreferredSiteNode("video.example.com", now); pref != "node-a" {
+		t.Fatalf("expected sticky binding to node-a, got %q", pref)
+	}
+
+	// Next round: node-a degrades by > tolerance vs node-b -> prober switches active node to node-b
+	ob.prober.probeFn = func(ctx context.Context, tag string) (uint16, error) {
+		if tag == "node-a" {
+			return 220, nil
+		}
+		return 70, nil
+	}
+	ob.prober.runProbeBatch(ctx, []string{"node-a", "node-b"}, now.Add(30*time.Second))
+	if ob.Now() != "node-b" {
+		t.Fatalf("expected switch to node-b, got %q", ob.Now())
+	}
+
+	// Stale sticky binding pointing to slower node-a MUST be cleared so candidateOrder leads with node-b
+	if pref := ob.passive.PreferredSiteNode("video.example.com", now.Add(30*time.Second)); pref != "" {
+		t.Fatalf("expected stale sticky binding to node-a cleared on switch, got %q", pref)
+	}
+	cand := ob.scorer.candidateOrder("video.example.com", now.Add(30*time.Second), ob.passive)
+	if len(cand) == 0 || cand[0] != "node-b" {
+		t.Fatalf("expected new active node-b first for site after switch, got %v", cand)
+	}
+}

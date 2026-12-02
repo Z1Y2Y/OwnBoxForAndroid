@@ -4,16 +4,21 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.format.Formatter
 import android.util.AttributeSet
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.widget.TooltipCompat
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomappbar.BottomAppBar
 import io.nekohasekai.sagernet.R
@@ -44,6 +49,9 @@ class StatsBar @JvmOverloads constructor(
         private const val SCROLL_TOGGLE_THRESHOLD_DP = 8f
         private const val SHOW_ANIM_DURATION_MS = 225L
         private const val HIDE_ANIM_DURATION_MS = 175L
+        private const val AUTO_LANDING_IP_DEBOUNCE_MS = 350L
+        private const val SILENT_TEST_COOLDOWN_MS = 3_000L
+        private const val SILENT_TEST_FAILURE_BACKOFF_MS = 10_000L
     }
 
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
@@ -69,6 +77,30 @@ class StatsBar @JvmOverloads constructor(
     private lateinit var txText: TextView
     private lateinit var rxText: TextView
     private var btnIpDetail: View? = null
+
+    private var statsContentContainer: View? = null
+    private var statsModernContainer: View? = null
+    private var modernIpText: TextView? = null
+    private var modernTxText: TextView? = null
+    private var modernRxText: TextView? = null
+    private var modernCenterSpace: View? = null
+    private var modernLatencyPill: TextView? = null
+    private var modernRightGroup: View? = null
+    private var modernStatusTitleText: TextView? = null
+    private var modernStatusText: TextView? = null
+    private var modernBtnRefresh: View? = null
+
+    private var bottomBarStyle: Int = DataStore.bottomBarStyle
+    private var appliedStyleMode: Int = -1
+    private var lastThemeSignature: String = ""
+    private var modernCardDrawable: GradientDrawable? = null
+    private var modernPillDrawable: GradientDrawable? = null
+    private var systemNavBottomInset: Int = 0
+    private var originalNotchedBackground: Drawable? = null
+    private var originalNotchedElevation: Float = 0f
+
+    var onVisualBoundsChanged: (() -> Unit)? = null
+
     private var baseStatusTextSizePx = 0f
     private var baseStatusTitleTextSizePx = 0f
     private var baseStatusIpTextSizePx = 0f
@@ -106,6 +138,108 @@ class StatsBar @JvmOverloads constructor(
     init {
         alpha = 0f
         isClickable = false
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            if (systemNavBottomInset != bars.bottom) {
+                systemNavBottomInset = bars.bottom
+                applyBottomBarMarginsAndPadding()
+                onVisualBoundsChanged?.invoke()
+            }
+            insets
+        }
+    }
+
+    fun isVisuallyShowing(): Boolean = shouldShow() && !scrollHidden
+
+    fun isConnectedAndAllowed(): Boolean = shouldShow()
+
+    fun isScrollHiddenState(): Boolean = scrollHidden
+
+    fun currentBottomMarginPx(): Int {
+        val lp = layoutParams as? MarginLayoutParams
+        return lp?.bottomMargin ?: if (bottomBarStyle == 2) 0 else (dp2px(12) + systemNavBottomInset)
+    }
+
+    fun currentNavBottomInsetPx(): Int = systemNavBottomInset
+
+    fun applyStyleMode(style: Int) {
+        val normalized = style.coerceIn(0, 2)
+        bottomBarStyle = normalized
+        if (!this::statusText.isInitialized) {
+            if (isAttachedToWindow) initViews() else return
+        }
+        if (appliedStyleMode == normalized) {
+            applyBottomBarMarginsAndPadding()
+            updateThemeColors(force = false)
+            return
+        }
+        appliedStyleMode = normalized
+        if (normalized == 2) {
+            if (statsContentContainer?.visibility != View.VISIBLE) {
+                statsContentContainer?.visibility = View.VISIBLE
+            }
+            if (statsModernContainer?.visibility != View.GONE) {
+                statsModernContainer?.visibility = View.GONE
+            }
+        } else {
+            if (statsContentContainer?.visibility != View.GONE) {
+                statsContentContainer?.visibility = View.GONE
+            }
+            if (statsModernContainer?.visibility != View.VISIBLE) {
+                statsModernContainer?.visibility = View.VISIBLE
+            }
+            val isRightMode = normalized == 0
+            val spaceVis = if (isRightMode) View.GONE else View.VISIBLE
+            val pillVis = if (isRightMode) View.VISIBLE else View.GONE
+            val rightVis = if (isRightMode) View.GONE else View.VISIBLE
+            if (modernCenterSpace?.visibility != spaceVis) modernCenterSpace?.visibility = spaceVis
+            if (modernLatencyPill?.visibility != pillVis) modernLatencyPill?.visibility = pillVis
+            if (modernRightGroup?.visibility != rightVis) modernRightGroup?.visibility = rightVis
+            statsModernContainer?.let { container ->
+                val padStart = dp2px(if (isRightMode) 18 else 16)
+                val padV = dp2px(if (isRightMode) 10 else 9)
+                val padEnd = dp2px(if (isRightMode) 66 else 16)
+                val minH = dp2px(if (isRightMode) 64 else 60)
+                if (container.paddingStart != padStart || container.paddingTop != padV || container.paddingEnd != padEnd || container.paddingBottom != padV) {
+                    container.setPaddingRelative(padStart, padV, padEnd, padV)
+                }
+                if (container.minimumHeight != minH) {
+                    container.minimumHeight = minH
+                }
+            }
+        }
+        applyBottomBarMarginsAndPadding()
+        updateThemeColors(force = true)
+        updateStatusViews()
+    }
+
+    private fun applyBottomBarMarginsAndPadding() {
+        val lp = layoutParams as? MarginLayoutParams
+        if (bottomBarStyle == 2) {
+            if (paddingLeft != 0 || paddingTop != 0 || paddingRight != 0 || paddingBottom != systemNavBottomInset) {
+                setPadding(0, 0, 0, systemNavBottomInset)
+            }
+            if (lp != null && (lp.leftMargin != 0 || lp.rightMargin != 0 || lp.bottomMargin != 0)) {
+                lp.leftMargin = 0
+                lp.rightMargin = 0
+                lp.bottomMargin = 0
+                layoutParams = lp
+            }
+        } else {
+            if (paddingLeft != 0 || paddingTop != 0 || paddingRight != 0 || paddingBottom != 0) {
+                setPadding(0, 0, 0, 0)
+            }
+            val marginH = dp2px(14)
+            val marginB = dp2px(12) + systemNavBottomInset
+            if (lp != null && (lp.leftMargin != marginH || lp.rightMargin != marginH || lp.bottomMargin != marginB)) {
+                lp.leftMargin = marginH
+                lp.rightMargin = marginH
+                lp.bottomMargin = marginB
+                layoutParams = lp
+            }
+        }
     }
 
     private fun hiddenOffset(): Float {
@@ -152,6 +286,7 @@ class StatsBar @JvmOverloads constructor(
         if (transition != null) {
             pendingTransition = null
             applyTransition(transition)
+            onVisualBoundsChanged?.invoke()
             return
         }
         if (isAnimatingVisibility) {
@@ -163,6 +298,9 @@ class StatsBar @JvmOverloads constructor(
             translationY = 0f
             alpha = 1f
             isClickable = true
+        }
+        if (changed) {
+            onVisualBoundsChanged?.invoke()
         }
     }
 
@@ -179,6 +317,11 @@ class StatsBar @JvmOverloads constructor(
 
     private fun initViews() {
         if (!this::statusText.isInitialized) {
+            setContentInsetsAbsolute(0, 0)
+            setContentInsetsRelative(0, 0)
+            originalNotchedBackground = background
+            originalNotchedElevation = elevation
+
             statusText = findViewById(R.id.status)
             statusText.isSelected = true
             statusTitleText = findViewById(R.id.status_title)
@@ -188,6 +331,20 @@ class StatsBar @JvmOverloads constructor(
             txText = findViewById(R.id.tx)
             rxText = findViewById(R.id.rx)
             btnIpDetail = findViewById(R.id.btn_ip_detail)
+
+            statsContentContainer = findViewById(R.id.stats_content_container)
+            statsModernContainer = findViewById(R.id.stats_modern_container)
+            modernIpText = findViewById(R.id.modern_ip)
+            modernIpText?.isSelected = true
+            modernTxText = findViewById(R.id.modern_tx)
+            modernRxText = findViewById(R.id.modern_rx)
+            modernCenterSpace = findViewById(R.id.modern_center_space)
+            modernLatencyPill = findViewById(R.id.modern_latency_pill)
+            modernRightGroup = findViewById(R.id.modern_right_group)
+            modernStatusTitleText = findViewById(R.id.modern_status_title)
+            modernStatusText = findViewById(R.id.modern_status)
+            modernBtnRefresh = findViewById(R.id.modern_btn_refresh)
+
             baseStatusTextSizePx = statusText.textSize
             baseStatusTitleTextSizePx = statusTitleText.textSize
             baseStatusIpTextSizePx = statusIpText.textSize
@@ -249,43 +406,132 @@ class StatsBar @JvmOverloads constructor(
             rxText.setOnLongClickListener(onCardLongClick)
             btnIpDetail?.setOnClickListener(onCardClick)
             btnIpDetail?.setOnLongClickListener(onCardLongClick)
-            updateThemeColors()
+
+            listOfNotNull(
+                statsModernContainer,
+                modernIpText,
+                modernTxText,
+                modernRxText,
+                modernLatencyPill,
+                modernRightGroup,
+                modernStatusTitleText,
+                modernStatusText,
+                modernBtnRefresh,
+            ).forEach { v ->
+                v.setOnClickListener(onCardClick)
+                v.setOnLongClickListener(onCardLongClick)
+            }
+            applyStyleMode(DataStore.bottomBarStyle)
         }
     }
 
-    fun updateThemeColors() {
+    fun updateThemeColors(force: Boolean = false) {
         if (!this::statusText.isInitialized) return
         val currentContext = context ?: return
-        if (Theme.isBlackTheme(currentContext)) {
-            backgroundTintList = ColorStateList.valueOf(Color.BLACK)
-        } else if (Theme.isWhiteTheme(currentContext)) {
-            backgroundTintList = ColorStateList.valueOf(Color.WHITE)
-        } else if (Theme.isLightGrayTheme(currentContext)) {
-            backgroundTintList = ColorStateList.valueOf(Color.parseColor("#F5F5F7"))
+        val isBlack = Theme.isBlackTheme(currentContext)
+        val isNight = Theme.usingNightMode(currentContext)
+        val isWhite = Theme.isWhiteTheme(currentContext)
+        val isLightGray = Theme.isLightGrayTheme(currentContext)
+        val primaryAttr = if (bottomBarStyle == 2) currentContext.getColorAttr(R.attr.colorPrimary) else 0
+        val sig = "$bottomBarStyle|$isBlack|$isNight|$isWhite|$isLightGray|$primaryAttr"
+        if (!force && sig == lastThemeSignature &&
+            (if (bottomBarStyle == 2) originalNotchedBackground == null || background === originalNotchedBackground else background === modernCardDrawable)
+        ) {
+            return
         }
-        val effectiveBgColor = backgroundTintList?.defaultColor
-            ?: currentContext.getColorAttr(R.attr.colorPrimary)
+        lastThemeSignature = sig
 
-        val isLightBg = ColorUtils.calculateLuminance(effectiveBgColor) > 0.45
+        if (bottomBarStyle == 2) {
+            originalNotchedBackground?.let { orig ->
+                if (background !== orig) background = orig
+            }
+            outlineProvider = ViewOutlineProvider.BOUNDS
+            clipToOutline = false
+            elevation = originalNotchedElevation
+            if (isBlack) {
+                backgroundTintList = ColorStateList.valueOf(Color.BLACK)
+            } else if (isWhite) {
+                backgroundTintList = ColorStateList.valueOf(Color.WHITE)
+            } else if (isLightGray) {
+                backgroundTintList = ColorStateList.valueOf(Color.parseColor("#F5F5F7"))
+            }
+            val effectiveBgColor = backgroundTintList?.defaultColor
+                ?: primaryAttr
 
-        if (isLightBg) {
-            val primaryTextColor = Color.parseColor("#1E293B")
-            val secondaryTextColor = Color.parseColor("#64748B")
-            txText.setTextColor(secondaryTextColor)
-            rxText.setTextColor(secondaryTextColor)
-            statusIpText.setTextColor(primaryTextColor)
-            statusTitleText.setTextColor(secondaryTextColor)
-            statusText.setTextColor(primaryTextColor)
-            (btnIpDetail as? ImageView)?.imageTintList = ColorStateList.valueOf(primaryTextColor)
+            val isLightBg = ColorUtils.calculateLuminance(effectiveBgColor) > 0.45
+
+            if (isLightBg) {
+                val primaryTextColor = Color.parseColor("#1E293B")
+                val secondaryTextColor = Color.parseColor("#64748B")
+                txText.setTextColor(secondaryTextColor)
+                rxText.setTextColor(secondaryTextColor)
+                statusIpText.setTextColor(primaryTextColor)
+                statusTitleText.setTextColor(secondaryTextColor)
+                statusText.setTextColor(primaryTextColor)
+                (btnIpDetail as? ImageView)?.imageTintList = ColorStateList.valueOf(primaryTextColor)
+            } else {
+                val primaryTextColor = Color.WHITE
+                val secondaryTextColor = Color.parseColor("#CCFFFFFF")
+                txText.setTextColor(secondaryTextColor)
+                rxText.setTextColor(secondaryTextColor)
+                statusIpText.setTextColor(primaryTextColor)
+                statusTitleText.setTextColor(secondaryTextColor)
+                statusText.setTextColor(primaryTextColor)
+                (btnIpDetail as? ImageView)?.imageTintList = ColorStateList.valueOf(primaryTextColor)
+            }
         } else {
-            val primaryTextColor = Color.WHITE
-            val secondaryTextColor = Color.parseColor("#CCFFFFFF")
-            txText.setTextColor(secondaryTextColor)
-            rxText.setTextColor(secondaryTextColor)
-            statusIpText.setTextColor(primaryTextColor)
-            statusTitleText.setTextColor(secondaryTextColor)
-            statusText.setTextColor(primaryTextColor)
-            (btnIpDetail as? ImageView)?.imageTintList = ColorStateList.valueOf(primaryTextColor)
+            val isDark = isBlack || isNight
+            val surfaceColor = when {
+                isBlack -> Color.parseColor("#141416")
+                isNight -> Color.parseColor("#1E1E22")
+                else -> Color.WHITE
+            }
+            val strokeColor = if (isDark) Color.parseColor("#24FFFFFF") else Color.parseColor("#16000000")
+            val primaryColor = if (isDark) Color.parseColor("#F3F4F6") else Color.parseColor("#121216")
+            val secondaryColor = if (isDark) Color.parseColor("#9CA3AF") else Color.parseColor("#6E6E77")
+            val emeraldText = if (isDark) Color.parseColor("#34D399") else Color.parseColor("#10A37F")
+            val pillBg = if (isDark) Color.parseColor("#2210A37F") else Color.parseColor("#EEF8F4")
+
+            if (originalNotchedBackground == null) {
+                originalNotchedBackground = background
+            }
+            backgroundTintList = null
+            val radiusPx = dp2px(if (bottomBarStyle == 0) 33 else 24).toFloat()
+            val strokePx = (0.9f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+            val cardDrawable = (modernCardDrawable ?: GradientDrawable().also { modernCardDrawable = it }).apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = radiusPx
+                setColor(surfaceColor)
+                setStroke(strokePx, strokeColor)
+            }
+            if (background !== cardDrawable) {
+                background = cardDrawable
+            } else {
+                cardDrawable.invalidateSelf()
+            }
+            val targetElev = dp2px(6).toFloat()
+            if (elevation != targetElev) elevation = targetElev
+
+            modernIpText?.setTextColor(primaryColor)
+            modernTxText?.setTextColor(secondaryColor)
+            modernRxText?.setTextColor(secondaryColor)
+            modernStatusTitleText?.setTextColor(secondaryColor)
+            modernStatusText?.setTextColor(emeraldText)
+            (modernBtnRefresh as? ImageView)?.imageTintList = ColorStateList.valueOf(secondaryColor)
+
+            modernLatencyPill?.apply {
+                setTextColor(emeraldText)
+                val pillDrawable = (modernPillDrawable ?: GradientDrawable().also { modernPillDrawable = it }).apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp2px(15).toFloat()
+                    setColor(pillBg)
+                }
+                if (background !== pillDrawable) {
+                    background = pillDrawable
+                } else {
+                    pillDrawable.invalidateSelf()
+                }
+            }
         }
     }
 
@@ -305,10 +551,17 @@ class StatsBar @JvmOverloads constructor(
             (btnIpDetail as? android.widget.ImageView)?.apply {
                 animate().rotationBy(360f).setDuration(400).start()
             }
+            (modernBtnRefresh as? android.widget.ImageView)?.apply {
+                animate().rotationBy(360f).setDuration(400).start()
+            }
             statusIpText.text = context.getString(R.string.landing_ip_querying)
             statusIpText.visibility = View.VISIBLE
+            modernIpText?.text = context.getString(R.string.landing_ip_querying)
             refreshLandingIp(forceRefresh = true)
         } else {
+            (modernBtnRefresh as? android.widget.ImageView)?.apply {
+                animate().rotationBy(360f).setDuration(400).start()
+            }
             btnIpDetail?.visibility = View.GONE
             statusIpText.visibility = View.GONE
         }
@@ -371,6 +624,7 @@ class StatsBar @JvmOverloads constructor(
         scrollHidden = wantHidden
         scrollAccumulatedDy = 0
         if (wantHidden) commitHidden(animated = true) else commitVisible(animated = true)
+        onVisualBoundsChanged?.invoke()
     }
 
     fun syncMainControls(
@@ -416,39 +670,56 @@ class StatsBar @JvmOverloads constructor(
         pendingTransition = null
         when (transition) {
             Transition.ShowImmediate -> commitVisible(animated = false)
-            Transition.ShowAnimated -> commitVisible(animated = true)
+            Transition.ShowAnimated -> commitVisible(animated = true, expandFromButton = true)
             Transition.HideImmediate -> commitHidden(animated = false)
             Transition.HideAnimated -> commitHidden(animated = true)
         }
     }
 
-    private fun commitVisible(animated: Boolean) {
+    private fun commitVisible(animated: Boolean, expandFromButton: Boolean = false) {
         scrollHidden = false
         resetScrollDriverState()
         isClickable = true
         alpha = 1f
         getBehavior().slideUp(this)
         animate().setListener(null).withEndAction(null).cancel()
-        if (!animated || !isLaidOut || height <= 0) {
+        (getTag(R.id.motion_tag_spring_ty) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+        (getTag(R.id.motion_tag_spring_x) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+        (getTag(R.id.motion_tag_spring_y) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+
+        val shouldAnimate = animated &&
+            io.nekohasekai.sagernet.ui.motion.SmoothMotion.isEnabled() &&
+            isLaidOut &&
+            height > 0
+        if (!shouldAnimate) {
             isAnimatingVisibility = false
+            scaleX = 1f
+            scaleY = 1f
             translationY = 0f
+            onVisualBoundsChanged?.invoke()
             return
         }
         isAnimatingVisibility = true
-        animate()
-            .translationY(0f)
-            .setDuration(SHOW_ANIM_DURATION_MS)
-            .withEndAction {
+        if (!expandFromButton && translationY < 1f) translationY = hiddenOffset()
+        io.nekohasekai.sagernet.ui.motion.SmoothMotion.run {
+            animateBarShow(
+                expandFromButton = expandFromButton,
+                expandFromRight = bottomBarStyle == 0,
+            ) {
                 isAnimatingVisibility = false
                 if (shouldShow() && !scrollHidden) {
                     translationY = 0f
+                    scaleX = 1f
+                    scaleY = 1f
                     alpha = 1f
                     isClickable = true
                 } else {
                     syncHiddenPosition()
                 }
+                onVisualBoundsChanged?.invoke()
             }
-            .start()
+        }
+        onVisualBoundsChanged?.invoke()
     }
 
     private fun commitHidden(animated: Boolean) {
@@ -456,50 +727,88 @@ class StatsBar @JvmOverloads constructor(
         resetScrollDriverState()
         isClickable = false
         animate().setListener(null).withEndAction(null).cancel()
-        if (!animated || !isLaidOut || height <= 0) {
+        (getTag(R.id.motion_tag_spring_ty) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+        (getTag(R.id.motion_tag_spring_x) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+        (getTag(R.id.motion_tag_spring_y) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+
+        val shouldAnimate = animated &&
+            io.nekohasekai.sagernet.ui.motion.SmoothMotion.isEnabled() &&
+            isLaidOut &&
+            height > 0
+        if (!shouldAnimate) {
+            scaleX = 1f
+            scaleY = 1f
             syncHiddenPosition()
+            onVisualBoundsChanged?.invoke()
             return
         }
         isAnimatingVisibility = true
+        val p = io.nekohasekai.sagernet.ui.motion.SmoothMotion.params()
         val targetY = hiddenOffset()
+        pivotX = width * 0.5f
+        pivotY = height * 0.9f
         animate()
             .translationY(targetY)
-            .setDuration(HIDE_ANIM_DURATION_MS)
+            .scaleX(0.92f)
+            .scaleY(0.92f)
+            .alpha(0f)
+            .setDuration(p.popupCollapseDurationMs.coerceAtLeast(150L))
+            .setInterpolator(io.nekohasekai.sagernet.ui.motion.SmoothMotion.smoothInInterpolator)
             .withEndAction {
                 isAnimatingVisibility = false
+                scaleX = 1f
+                scaleY = 1f
                 if (!shouldShow() || scrollHidden) {
                     syncHiddenPosition()
                 } else {
                     commitVisible(animated = false)
                 }
+                onVisualBoundsChanged?.invoke()
             }
             .start()
+        onVisualBoundsChanged?.invoke()
     }
 
     private fun syncHiddenPosition() {
         isAnimatingVisibility = false
         getBehavior().slideDown(this)
         animate().setListener(null).withEndAction(null).cancel()
-        alpha = 0f
-        isClickable = false
-        resetDisconnectedViews()
-        translationY = hiddenOffset()
+        (getTag(R.id.motion_tag_spring_ty) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+        if (scaleX != 1f) scaleX = 1f
+        if (scaleY != 1f) scaleY = 1f
+        if (alpha != 0f) alpha = 0f
+        if (isClickable) isClickable = false
+        if (pendingDisconnectedReset) resetDisconnectedViews()
+        val targetY = hiddenOffset()
+        if (translationY != targetY) translationY = targetY
     }
 
     private fun cancelPendingTransition() {
         isAnimatingVisibility = false
         animate().setListener(null).withEndAction(null).cancel()
+        (getTag(R.id.motion_tag_spring_ty) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+        (getTag(R.id.motion_tag_spring_x) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+        (getTag(R.id.motion_tag_spring_y) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
     }
 
     private var lastMeasuredLatency: Int = -1
     private var lastMeasureTime: Long = 0L
+    private var lastSilentTestStartTime: Long = 0L
+    private var lastSilentTestFailTime: Long = 0L
     private var isTestingRealLatency = false
     private var activeLatencyJob: Job? = null
     private var latencyTestSeq: Int = 0
 
+    fun resetAutoTestBackoff() {
+        lastSilentTestStartTime = 0L
+        lastSilentTestFailTime = 0L
+    }
+
     private fun resetLatencyState() {
         lastMeasuredLatency = -1
         lastMeasureTime = 0L
+        lastSilentTestStartTime = 0L
+        lastSilentTestFailTime = 0L
         isTestingRealLatency = false
         latencyTestSeq++
         activeLatencyJob?.cancel()
@@ -561,6 +870,36 @@ class StatsBar @JvmOverloads constructor(
                     }
                 )
             }
+            // 同步更新悬浮一体底栏文本
+            val modernIp = if (currentState == BaseService.State.Connected || DataStore.serviceState.connected) {
+                val cached = LandingIpManager.getCachedInfo()
+                when {
+                    DataStore.showLandingIp && cached != null && cached.ip.isNotBlank() ->
+                        "${cached.countryFlag} ${cached.countryCode} ${cached.ip}"
+                    DataStore.showLandingIp && LandingIpManager.isCurrentlyQuerying() ->
+                        context.getString(R.string.landing_ip_querying)
+                    DataStore.showLandingIp ->
+                        LandingIpManager.getProfileFallbackDisplay(DataStore.selectedProxy)
+                    else -> app.getString(R.string.vpn_connected)
+                }
+            } else {
+                app.getString(R.string.not_connected)
+            }
+            modernIpText?.text = modernIp
+
+            val isHttps = DataStore.connectionTestURL.startsWith("https://", ignoreCase = true)
+            val handshakeType = if (isHttps) "HTTPS" else "HTTP"
+            modernStatusTitleText?.text = "$handshakeType 延迟"
+
+            val latencyBadgeText = when {
+                customStatus != null -> customStatus.toString()
+                isTestingRealLatency -> context.getString(R.string.connection_test_testing)
+                latency > 0 -> "$latency ms"
+                else -> app.getString(R.string.vpn_connected)
+            }
+            modernLatencyPill?.text = latencyBadgeText
+            modernStatusText?.text = latencyBadgeText
+
             TooltipCompat.setTooltipText(this, statusText.text)
         }
     }
@@ -575,7 +914,7 @@ class StatsBar @JvmOverloads constructor(
                 btnIpDetail?.visibility = if (DataStore.showLandingIp) View.VISIBLE else View.GONE
                 updateStatusViews()
                 if (DataStore.showLandingIp && LandingIpManager.getCachedInfo() == null) {
-                    refreshLandingIp(forceRefresh = false)
+                    refreshLandingIp(forceRefresh = false, isAutoRefresh = true)
                 }
                 if (lastMeasuredLatency <= 0) {
                     testConnection(silent = true)
@@ -603,14 +942,14 @@ class StatsBar @JvmOverloads constructor(
                 btnIpDetail?.visibility = if (DataStore.showLandingIp) View.VISIBLE else View.GONE
                 updateStatusViews()
                 if (DataStore.showLandingIp) {
-                    refreshLandingIp(forceRefresh = false)
+                    refreshLandingIp(forceRefresh = false, isAutoRefresh = true)
                 }
                 testConnection(silent = true)
             } else {
                 resetLatencyState()
                 landingIpJob?.cancel()
                 landingIpJob = null
-                LandingIpManager.clearCache()
+                LandingIpManager.clearCache(resetBackoff = true)
                 pendingDisconnectedReset = true
                 val isVisiblyOnScreen =
                     isLaidOut && alpha > 0f && translationY < hiddenOffset() - 1f
@@ -621,7 +960,7 @@ class StatsBar @JvmOverloads constructor(
         }
     }
 
-    fun refreshLandingIp(forceRefresh: Boolean = false) {
+    fun refreshLandingIp(forceRefresh: Boolean = false, isAutoRefresh: Boolean = false) {
         runOnUi {
             if (currentState != BaseService.State.Connected && !DataStore.serviceState.connected) return@runOnUi
             if (!DataStore.showLandingIp) {
@@ -654,12 +993,16 @@ class StatsBar @JvmOverloads constructor(
             val scope = activity?.lifecycleScope ?: CoroutineScope(Dispatchers.Main)
             landingIpJob = scope.launch {
                 if (forceRefresh) {
-                    delay(120L)
+                    delay(if (isAutoRefresh) AUTO_LANDING_IP_DEBOUNCE_MS else 120L)
                 }
                 if (currentState != BaseService.State.Connected && !DataStore.serviceState.connected) return@launch
                 if (!DataStore.showLandingIp) return@launch
                 val profileForQuery = DataStore.selectedProxy
-                val result = LandingIpManager.queryLandingIp(profileForQuery, forceRefresh = forceRefresh) { intermediateInfo ->
+                val result = LandingIpManager.queryLandingIp(
+                    profileId = profileForQuery,
+                    forceRefresh = forceRefresh,
+                    isAutoRefresh = isAutoRefresh,
+                ) { intermediateInfo ->
                     runOnUi {
                         if ((currentState == BaseService.State.Connected || DataStore.serviceState.connected) && DataStore.showLandingIp) {
                             statusIpText.text = "${intermediateInfo.countryFlag} ${intermediateInfo.countryCode} ${intermediateInfo.ip}"
@@ -681,7 +1024,8 @@ class StatsBar @JvmOverloads constructor(
                 }.onFailure { err ->
                     if (err is CancellationException ||
                         err.message == "Landing IP query superseded" ||
-                        err.message == "Landing IP query already in progress"
+                        err.message == "Landing IP query already in progress" ||
+                        err.message == "Landing IP auto-refresh in backoff"
                     ) {
                         return@launch
                     }
@@ -689,7 +1033,7 @@ class StatsBar @JvmOverloads constructor(
                     btnIpDetail?.visibility = View.VISIBLE
                     updateStatusViews()
                 }
-                if (lastMeasuredLatency <= 0 && !isTestingRealLatency) {
+                if (result.isSuccess && lastMeasuredLatency <= 0 && !isTestingRealLatency) {
                     testConnection(silent = true)
                 }
             }
@@ -699,16 +1043,16 @@ class StatsBar @JvmOverloads constructor(
     @SuppressLint("SetTextI18n")
     fun updateSpeed(txRate: Long, rxRate: Long) {
         runOnUi {
-            txText.text = "▲ ${
-                context.getString(
-                    R.string.speed, Formatter.formatFileSize(context, txRate)
-                )
-            }"
-            rxText.text = "▼ ${
-                context.getString(
-                    R.string.speed, Formatter.formatFileSize(context, rxRate)
-                )
-            }"
+            val txFormatted = context.getString(
+                R.string.speed, Formatter.formatFileSize(context, txRate)
+            )
+            val rxFormatted = context.getString(
+                R.string.speed, Formatter.formatFileSize(context, rxRate)
+            )
+            txText.text = "▲ $txFormatted"
+            rxText.text = "▼ $rxFormatted"
+            modernTxText?.text = "↑ $txFormatted"
+            modernRxText?.text = "↓ $rxFormatted"
         }
     }
 
@@ -722,15 +1066,20 @@ class StatsBar @JvmOverloads constructor(
 
             val now = android.os.SystemClock.elapsedRealtime()
 
-            // 自动静默检测时避免并发重复请求；用户主动点击（silent = false）时总是立即重测并显示“正在测试…”
+            // 自动静默检测时避免并发重复请求与失败风暴；用户主动点击（silent = false）时总是立即重测并显示“正在测试…”
             if (silent) {
                 if (isTestingRealLatency) {
                     return@runOnUi
                 }
-                if (now - lastMeasureTime < 400L && lastMeasuredLatency > 0) {
+                if (lastSilentTestFailTime > 0L && now - lastSilentTestFailTime < SILENT_TEST_FAILURE_BACKOFF_MS) {
                     return@runOnUi
                 }
+                if (now - lastSilentTestStartTime < SILENT_TEST_COOLDOWN_MS && lastMeasuredLatency > 0) {
+                    return@runOnUi
+                }
+                lastSilentTestStartTime = now
             } else {
+                lastSilentTestFailTime = 0L
                 activeLatencyJob?.cancel()
             }
 
@@ -751,18 +1100,24 @@ class StatsBar @JvmOverloads constructor(
                         if (elapsed > 0) {
                             lastMeasuredLatency = elapsed
                             lastMeasureTime = android.os.SystemClock.elapsedRealtime()
+                            lastSilentTestFailTime = 0L
                             LandingIpManager.updateCachedDuration(elapsed.toLong())
                             updateStatusViews(elapsed)
-                        } else if (!silent || lastMeasuredLatency <= 0) {
-                            lastMeasuredLatency = -1
-                            updateStatusViews(customStatus = app.getText(R.string.connection_test_fail))
+                        } else {
+                            lastSilentTestFailTime = android.os.SystemClock.elapsedRealtime()
+                            if (!silent || lastMeasuredLatency <= 0) {
+                                lastMeasuredLatency = -1
+                                updateStatusViews(customStatus = app.getText(R.string.connection_test_fail))
+                            }
                         }
                     }
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     withContext(Dispatchers.Main) {
                         if (seq != latencyTestSeq) return@withContext
                         isTestingRealLatency = false
                         if (currentState != BaseService.State.Connected && !DataStore.serviceState.connected) return@withContext
+                        lastSilentTestFailTime = android.os.SystemClock.elapsedRealtime()
                         Logs.w("testConnection error: $e")
                         if (!silent || lastMeasuredLatency <= 0) {
                             lastMeasuredLatency = -1

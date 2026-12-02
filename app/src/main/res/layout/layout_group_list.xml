@@ -30,6 +30,7 @@
                 android:id="@+id/toolbar_capsules_bg"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
+                android:visibility="gone"
                 android:clickable="false"
                 android:focusable="false" />
 
@@ -87,14 +88,16 @@
             android:id="@+id/group_tab"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:paddingStart="0dp"
-            android:paddingEnd="0dp"
+            android:paddingStart="3dp"
+            android:paddingEnd="3dp"
+            android:clipToPadding="true"
             app:tabContentStart="0dp"
+            app:tabMinWidth="0dp"
             android:background="@android:color/transparent"
             android:elevation="0dp"
             app:tabIndicator="@drawable/bg_tab_capsule"
             app:tabIndicatorGravity="center"
-            app:tabIndicatorHeight="30dp"
+            app:tabIndicatorHeight="32dp"
             app:tabIndicatorFullWidth="true"
             app:tabIndicatorAnimationMode="elastic"
             app:tabGravity="start"
@@ -107,6 +110,13 @@
             app:tabTextAppearance="@style/Widget.SagerNet.TabLayout.TextAppearance.Capsule"
             app:tabSelectedTextAppearance="@style/Widget.SagerNet.TabLayout.TextAppearance.Capsule.Selected"
             app:tabUnboundedRipple="false" />
+
+        <io.nekohasekai.sagernet.ui.TabCapsuleEdgeOverlayView
+            android:id="@+id/group_tab_edge_overlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clickable="false"
+            android:focusable="false" />
 
     </FrameLayout>
 
@@ -127,7 +137,7 @@
         app:cardCornerRadius="@dimen/profile_card_corner_radius"
         app:cardElevation="0dp"
         app:strokeColor="@color/card_stroke"
-        app:strokeWidth="@dimen/card_stroke_width">
+        app:strokeWidth="0dp">
 
         <LinearLayout
             android:layout_width="match_parent"

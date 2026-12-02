@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const recentFailureWindow = 45 * time.Second
+
 type memberState struct {
 	tag              string
 	index            int
@@ -35,6 +37,7 @@ type scorer struct {
 	rotationIndex int
 	lastRotateAt  time.Time
 	connCounter   atomic.Uint64
+	warmRestored  bool
 }
 
 func newScorer(order []string, cfg normalizedConfig) *scorer {
@@ -181,6 +184,146 @@ func (s *scorer) activeTagSnapshot() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.activeTag
+}
+
+func (s *scorer) isCurrentActiveHealthy() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.activeTag == "" {
+		return false
+	}
+	st, ok := s.members[s.activeTag]
+	return ok && st.available && st.lastDelay > 0
+}
+
+func (s *scorer) hasMemberDelay(tag string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st, ok := s.members[tag]
+	return ok && st.available && st.lastDelay > 0
+}
+
+func (s *scorer) startupPhaseSplit(phase1Size int) ([]string, []string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if phase1Size <= 0 || len(s.order) <= phase1Size {
+		return append([]string(nil), s.order...), nil
+	}
+	type cand struct {
+		tag   string
+		tier  int
+		delay uint16
+		index int
+	}
+	var phase1 []string
+	if s.activeTag != "" {
+		if _, ok := s.members[s.activeTag]; ok {
+			phase1 = append(phase1, s.activeTag)
+		}
+	}
+	rest := make([]cand, 0, len(s.order))
+	for _, tag := range s.order {
+		if tag == s.activeTag {
+			continue
+		}
+		st := s.members[tag]
+		rest = append(rest, cand{
+			tag:   tag,
+			tier:  st.tier,
+			delay: st.lastDelay,
+			index: st.index,
+		})
+	}
+	sort.SliceStable(rest, func(i, j int) bool {
+		if s.cfg.selectionMode == SelectionModePriority || s.cfg.selectionMode == SelectionModeFallback {
+			if s.cfg.selectionMode == SelectionModePriority && s.hasTiers {
+				if rest[i].tier != rest[j].tier {
+					return rest[i].tier < rest[j].tier
+				}
+			}
+			return rest[i].index < rest[j].index
+		}
+		if (rest[i].delay > 0) != (rest[j].delay > 0) {
+			return rest[i].delay > 0
+		}
+		if rest[i].delay > 0 && rest[j].delay > 0 && rest[i].delay != rest[j].delay {
+			return rest[i].delay < rest[j].delay
+		}
+		return rest[i].index < rest[j].index
+	})
+	var phase2 []string
+	for _, c := range rest {
+		if len(phase1) < phase1Size {
+			phase1 = append(phase1, c.tag)
+		} else {
+			phase2 = append(phase2, c.tag)
+		}
+	}
+	return phase1, phase2
+}
+
+func (s *scorer) restorePersisted(activeTag string, delays map[string]uint16, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	restoredAny := false
+	for tag, delay := range delays {
+		if delay == 0 {
+			continue
+		}
+		if st, ok := s.members[tag]; ok {
+			st.checkCount++
+			st.lastCheckedAt = now
+			st.consecutiveFails = 0
+			st.available = true
+			st.lastDelay = delay
+			st.lastError = ""
+			restoredAny = true
+		}
+	}
+	if activeTag != "" {
+		if st, ok := s.members[activeTag]; ok && (st.available || len(delays) == 0) {
+			s.activeTag = activeTag
+			s.lastSwitchAt = now
+			s.switchReason = "cached resume"
+			restoredAny = true
+		}
+	}
+	if restoredAny {
+		s.warmRestored = true
+	}
+	return restoredAny
+}
+
+func (s *scorer) hasWarmState() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.warmRestored || s.activeTag != ""
+}
+
+func (s *scorer) hasAnyVerifiedHealthy() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, st := range s.members {
+		if st.available && st.lastDelay > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *scorer) exportState() (string, map[string]uint16) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	delays := make(map[string]uint16, len(s.members))
+	for tag, st := range s.members {
+		if st.available && st.lastDelay > 0 {
+			delays[tag] = st.lastDelay
+		}
+	}
+	return s.activeTag, delays
 }
 
 func (s *scorer) evaluate(now time.Time, passive *passiveTracker) (string, string) {
@@ -483,9 +626,21 @@ func (s *scorer) evaluateLatencyLocked(now time.Time, items []scoredEntryRef, cu
 	return s.activeTag, s.switchReason, true, false
 }
 
+func (s *scorer) failureThresholdLocked() int {
+	if s.cfg.selectionMode == SelectionModeFallback && s.cfg.fallbackMaxFails > 0 {
+		return s.cfg.fallbackMaxFails
+	}
+	return 2
+}
+
 // switchFromConnectionFailure rotates away from a node experiencing consecutive real connection failures
 // without corrupting its pure active-probe delay or global availability state.
-func (s *scorer) switchFromConnectionFailure(failedTag, reason string, now time.Time, passive *passiveTracker) bool {
+func (s *scorer) switchFromConnectionFailure(
+	failedTag, reason string,
+	now time.Time,
+	passive *passiveTracker,
+	isRecentlyFailed func(tag string) bool,
+) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -496,6 +651,7 @@ func (s *scorer) switchFromConnectionFailure(failedTag, reason string, now time.
 		now = time.Now()
 	}
 
+	threshold := s.failureThresholdLocked()
 	type cand struct {
 		st          *memberState
 		avail       bool
@@ -508,8 +664,19 @@ func (s *scorer) switchFromConnectionFailure(failedTag, reason string, now time.
 		}
 		st := s.members[tag]
 		consecFails := 0
+		passiveRecentFail := false
 		if passive != nil {
 			_, _, consecFails = passive.NodeStats(tag, now)
+			if consecFails >= threshold {
+				lastFail := passive.LastFailureAt(tag)
+				if lastFail.IsZero() || now.Sub(lastFail) <= recentFailureWindow {
+					passiveRecentFail = true
+				}
+			}
+		}
+		dialRecentFail := isRecentlyFailed != nil && isRecentlyFailed(tag)
+		if passiveRecentFail || dialRecentFail {
+			continue
 		}
 		candidates = append(candidates, cand{
 			st:          st,
@@ -525,8 +692,8 @@ func (s *scorer) switchFromConnectionFailure(failedTag, reason string, now time.
 		if candidates[i].avail != candidates[j].avail {
 			return candidates[i].avail
 		}
-		if (candidates[i].consecFails >= 2) != (candidates[j].consecFails >= 2) {
-			return candidates[i].consecFails < 2
+		if (candidates[i].consecFails >= threshold) != (candidates[j].consecFails >= threshold) {
+			return candidates[i].consecFails < threshold
 		}
 		if s.cfg.selectionMode == SelectionModePriority || s.cfg.selectionMode == SelectionModeFallback {
 			if s.cfg.selectionMode == SelectionModePriority && s.hasTiers {
@@ -553,6 +720,46 @@ func (s *scorer) switchFromConnectionFailure(failedTag, reason string, now time.
 	s.activeTag = chosen
 	s.lastSwitchAt = now
 	s.switchReason = reason
+	return true
+}
+
+// promoteRecoveredNode switches immediately to a node whose real connection just succeeded
+// when the currently active node is failing or unavailable.
+func (s *scorer) promoteRecoveredNode(
+	tag string,
+	now time.Time,
+	isActiveRecentlyFailed func(activeTag string) bool,
+) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if tag == "" || s.pinnedTag != "" {
+		return false
+	}
+	st, ok := s.members[tag]
+	if !ok {
+		return false
+	}
+
+	if s.activeTag == tag {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	activeSt := s.members[s.activeTag]
+	activeFailing := activeSt == nil || !activeSt.available || (isActiveRecentlyFailed != nil && isActiveRecentlyFailed(s.activeTag))
+	if !activeFailing {
+		return false
+	}
+
+	st.consecutiveFails = 0
+	st.lastError = ""
+	st.available = true
+	s.activeTag = tag
+	s.lastSwitchAt = now
+	s.switchReason = "dial recovered"
 	return true
 }
 
@@ -692,6 +899,16 @@ func (s *scorer) pickConnectionCarrierLocked(now time.Time, passive *passiveTrac
 }
 
 func (s *scorer) candidateOrder(siteKey string, now time.Time, passive *passiveTracker) []string {
+	out, _ := s.candidateOrderWithFailures(siteKey, now, passive, nil)
+	return out
+}
+
+func (s *scorer) candidateOrderWithFailures(
+	siteKey string,
+	now time.Time,
+	passive *passiveTracker,
+	isRecentlyFailed func(tag string) bool,
+) ([]string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -700,7 +917,7 @@ func (s *scorer) candidateOrder(siteKey string, now time.Time, passive *passiveT
 	}
 	if s.pinnedTag != "" {
 		if _, ok := s.members[s.pinnedTag]; ok {
-			return []string{s.pinnedTag}
+			return []string{s.pinnedTag}, false
 		}
 	}
 
@@ -719,50 +936,100 @@ func (s *scorer) candidateOrder(siteKey string, now time.Time, passive *passiveT
 		}
 	}
 
+	threshold := s.failureThresholdLocked()
 	type ranked struct {
-		tag   string
-		index int
-		tier  int
-		delay uint16
-		avail bool
-		avoid bool
+		tag        string
+		index      int
+		tier       int
+		delay      uint16
+		avail      bool
+		avoid      bool
+		recentFail bool
 	}
 	all := make([]ranked, 0, len(s.order))
 	healthyMap := make(map[string]bool, len(s.order))
+	recentFailMap := make(map[string]bool, len(s.order))
+	allRecentlyFailed := len(s.order) > 0
 	for _, tag := range s.order {
 		st := s.members[tag]
 		avoid := passive != nil && siteKey != "" && passive.ShouldAvoidSite(tag, siteKey, now)
 		if st.available {
 			healthyMap[tag] = true
 		}
+		passiveFail := false
+		if passive != nil {
+			_, _, cf := passive.NodeStats(tag, now)
+			if cf >= threshold {
+				lf := passive.LastFailureAt(tag)
+				passiveFail = lf.IsZero() || now.Sub(lf) <= recentFailureWindow
+			}
+		}
+		dialFail := isRecentlyFailed != nil && isRecentlyFailed(tag)
+		rf := passiveFail || dialFail
+		recentFailMap[tag] = rf
+		if !rf {
+			allRecentlyFailed = false
+		}
 		all = append(all, ranked{
-			tag:   tag,
-			index: st.index,
-			tier:  st.tier,
-			delay: st.lastDelay,
-			avail: st.available,
-			avoid: avoid,
+			tag:        tag,
+			index:      st.index,
+			tier:       st.tier,
+			delay:      st.lastDelay,
+			avail:      st.available,
+			avoid:      avoid,
+			recentFail: rf,
 		})
 	}
 
-	// 1. Site sticky preferred healthy node (only when load-balancing is disabled)
+	// 1. Site sticky preferred healthy node (only when load-balancing is disabled and node remains competitive vs active)
 	if !s.cfg.balanceEnabled && s.cfg.learnFromConnections && passive != nil && siteKey != "" {
-		if pref := passive.PreferredSiteNode(siteKey, now); pref != "" && healthyMap[pref] && !passive.ShouldAvoidSite(pref, siteKey, now) {
-			addUnique(pref)
+		if pref := passive.PreferredSiteNode(siteKey, now); pref != "" &&
+			healthyMap[pref] &&
+			!passive.ShouldAvoidSite(pref, siteKey, now) &&
+			(!recentFailMap[pref] || allRecentlyFailed) {
+			prefCompetitive := true
+			if pref != s.activeTag {
+				if activeSt, ok := s.members[s.activeTag]; ok && activeSt.available && !recentFailMap[s.activeTag] {
+					if prefSt, okP := s.members[pref]; okP {
+						switch s.cfg.selectionMode {
+						case SelectionModeFallback:
+							prefCompetitive = prefSt.index <= activeSt.index
+						case SelectionModePriority:
+							if s.hasTiers {
+								prefCompetitive = prefSt.tier < activeSt.tier ||
+									(prefSt.tier == activeSt.tier && (activeSt.lastDelay == 0 || prefSt.lastDelay == 0 || int(prefSt.lastDelay)-int(activeSt.lastDelay) <= int(s.cfg.tolerance)))
+							} else {
+								prefCompetitive = prefSt.index <= activeSt.index
+							}
+						default:
+							if activeSt.lastDelay > 0 && prefSt.lastDelay > 0 && int(prefSt.lastDelay)-int(activeSt.lastDelay) > int(s.cfg.tolerance) {
+								prefCompetitive = false
+							}
+						}
+					}
+				}
+			}
+			if prefCompetitive {
+				addUnique(pref)
+			}
 		}
 	}
 
-	// 2. Current carrier (single active or balanced rotation/per-conn slot) if not site-avoided
+	// 2. Current carrier (single active or balanced rotation/per-conn slot) if not site-avoided or recently failed
 	carrier := s.pickConnectionCarrierLocked(now, passive)
 	if carrier != "" &&
-		(passive == nil || siteKey == "" || !passive.ShouldAvoidSite(carrier, siteKey, now)) {
+		(passive == nil || siteKey == "" || !passive.ShouldAvoidSite(carrier, siteKey, now)) &&
+		(!recentFailMap[carrier] || allRecentlyFailed) {
 		if len(healthyMap) == 0 || healthyMap[carrier] {
 			addUnique(carrier)
 		}
 	}
 
-	// Sort remaining candidates deterministically
+	// Sort remaining candidates deterministically: non-failed nodes first, then availability/avoid/mode/delay
 	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].recentFail != all[j].recentFail {
+			return !all[i].recentFail
+		}
 		if all[i].avail != all[j].avail {
 			return all[i].avail
 		}
@@ -790,5 +1057,5 @@ func (s *scorer) candidateOrder(siteKey string, now time.Time, passive *passiveT
 	for _, r := range all {
 		addUnique(r.tag)
 	}
-	return out
+	return out, allRecentlyFailed
 }

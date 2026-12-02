@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.View
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceGroupAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -30,9 +31,9 @@ import io.nekohasekai.sagernet.utils.Theme
  */
 class TelegramGroupedPreferenceDecoration(private val context: Context) : RecyclerView.ItemDecoration() {
 
-    private val cardRadius = context.resources.getDimension(R.dimen.telegram_card_corner_radius)
-    private val strokeWidth = context.resources.getDimension(R.dimen.card_stroke_width)
-    private val marginHorizontal = context.resources.getDimensionPixelSize(R.dimen.telegram_card_margin_horizontal)
+    private val cardRadius = dp2px(18).toFloat()
+    private val strokeWidth = (0.7f * context.resources.displayMetrics.density).coerceAtLeast(1f)
+    private val marginHorizontal = dp2px(14)
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -50,6 +51,13 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
 
     private val cardRect = RectF()
 
+    private class CachedGroupRippleDrawable(
+        val isFirst: Boolean,
+        val isLast: Boolean,
+        val rippleColor: Int,
+        mask: GradientDrawable,
+    ) : RippleDrawable(ColorStateList.valueOf(rippleColor), null, mask)
+
     override fun getItemOffsets(outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State) {
         val pos = parent.getChildAdapterPosition(view)
         if (pos == RecyclerView.NO_POSITION) return
@@ -63,9 +71,19 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
             outRect.bottom = dp2px(2)
             view.background = null
 
-            // 动态染色分类小标题
+            // 动态染色分类小标题（中性主题采用柔和灰，其余主题保持主题主色）
             val titleView = view.findViewById<TextView>(android.R.id.title)
-            titleView?.setTextColor(Theme.getPrimaryColor(context))
+            val isNeutralTheme = Theme.isWhiteTheme(context) || Theme.isLightGrayTheme(context) || Theme.isBlackTheme(context)
+            val headerColor = if (isNeutralTheme) {
+                if (Theme.isBlackTheme(context) || Theme.usingNightMode(context)) {
+                    Color.parseColor("#9CA3AF")
+                } else {
+                    Color.parseColor("#6E6E77")
+                }
+            } else {
+                Theme.getPrimaryColor(context)
+            }
+            titleView?.setTextColor(headerColor)
         } else {
             outRect.left = marginHorizontal
             outRect.right = marginHorizontal
@@ -78,7 +96,8 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
 
             applyGroupRipple(view, isFirst, isLast)
 
-            view.minimumHeight = dp2px(48)
+            val minH = dp2px(48)
+            if (view.minimumHeight != minH) view.minimumHeight = minH
             val targetPadV = dp2px(4)
             if (view.paddingTop != targetPadV || view.paddingBottom != targetPadV) {
                 view.setPaddingRelative(view.paddingStart, targetPadV, view.paddingEnd, targetPadV)
@@ -102,6 +121,10 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
 
     private fun applyGroupRipple(view: View, isFirst: Boolean, isLast: Boolean) {
         val rippleColor = context.getColorAttr(R.attr.colorControlHighlight)
+        val existing = view.background as? CachedGroupRippleDrawable
+        if (existing != null && existing.isFirst == isFirst && existing.isLast == isLast && existing.rippleColor == rippleColor) {
+            return
+        }
         val radii = FloatArray(8)
         if (isFirst && isLast) {
             radii.fill(cardRadius)
@@ -118,15 +141,25 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
             cornerRadii = radii
             setColor(Color.WHITE)
         }
-        view.background = RippleDrawable(ColorStateList.valueOf(rippleColor), null, mask)
+        view.background = CachedGroupRippleDrawable(isFirst, isLast, rippleColor, mask)
     }
 
     override fun onDraw(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {
         val adapter = parent.adapter as? PreferenceGroupAdapter ?: return
         if (parent.childCount == 0) return
 
-        val surfaceColor = context.getColorAttr(R.attr.cardElevatedSurfaceColor)
-        val strokeColor = context.getColor(R.color.card_stroke)
+        val isBlack = Theme.isBlackTheme(context)
+        val isNight = Theme.usingNightMode(context)
+        val surfaceColor = when {
+            isBlack -> Color.parseColor("#141416")
+            isNight -> Color.parseColor("#1E1E22")
+            else -> Color.WHITE
+        }
+        val strokeColor = when {
+            isBlack -> Color.parseColor("#18FFFFFF")
+            isNight -> Color.parseColor("#16FFFFFF")
+            else -> Color.parseColor("#0F000000")
+        }
 
         fillPaint.color = surfaceColor
         strokePaint.color = strokeColor
@@ -143,9 +176,9 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
             val left = first.left.toFloat()
             val right = first.right.toFloat()
 
-            // 滚动到屏幕边缘时的平滑边界延展处理
-            val top = if (isGroupFirstOnScreen) first.top.toFloat() else (first.top.toFloat() - cardRadius * 2)
-            val bottom = if (isGroupLastOnScreen) last.bottom.toFloat() else (last.bottom.toFloat() + cardRadius * 2)
+            // 滚动到屏幕边缘时的平滑边界延展处理（同步子视图越界回弹位移，保持整卡一致不错位）
+            val top = (if (isGroupFirstOnScreen) first.top.toFloat() else (first.top.toFloat() - cardRadius * 2)) + first.translationY
+            val bottom = (if (isGroupLastOnScreen) last.bottom.toFloat() else (last.bottom.toFloat() + cardRadius * 2)) + last.translationY
 
             cardRect.set(left, top, right, bottom)
             c.drawRoundRect(cardRect, cardRadius, cardRadius, fillPaint)
@@ -187,7 +220,13 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
 
     override fun onDrawOver(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {
         val adapter = parent.adapter as? PreferenceGroupAdapter ?: return
-        dividerPaint.color = context.getColor(R.color.card_stroke)
+        val isBlack = Theme.isBlackTheme(context)
+        val isNight = Theme.usingNightMode(context)
+        dividerPaint.color = when {
+            isBlack -> Color.parseColor("#16FFFFFF")
+            isNight -> Color.parseColor("#14FFFFFF")
+            else -> Color.parseColor("#0F000000")
+        }
 
         val insetStart = dp2px(60).toFloat()
         val insetEnd = dp2px(16).toFloat()
@@ -201,7 +240,7 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
 
             val isLast = pos == adapter.itemCount - 1 || adapter.getItem(pos + 1) is PreferenceCategory
             if (!isLast) {
-                val y = child.bottom.toFloat()
+                val y = child.bottom.toFloat() + child.translationY
                 val startX = child.left.toFloat() + insetStart
                 val endX = child.right.toFloat() - insetEnd
                 c.drawLine(startX, y, endX, y, dividerPaint)
@@ -210,14 +249,32 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
     }
 
     companion object {
+        fun resolvedBgColor(ctx: Context): Int = when {
+            Theme.isBlackTheme(ctx) -> Color.BLACK
+            Theme.usingNightMode(ctx) -> Color.parseColor("#121212")
+            else -> Color.parseColor("#F5F5F7")
+        }
+
         fun applyTo(recyclerView: RecyclerView) {
+            val ctx = recyclerView.context
+            val bgColor = resolvedBgColor(ctx)
+            recyclerView.setBackgroundColor(bgColor)
+            (recyclerView.parent as? View)?.setBackgroundColor(bgColor)
+            (recyclerView.parent?.parent as? View)?.let { gp ->
+                if (gp.id != R.id.fragment_holder && gp.id != R.id.settings) {
+                    gp.setBackgroundColor(bgColor)
+                }
+            }
+            io.nekohasekai.sagernet.ui.motion.SmoothMotion.run {
+                recyclerView.attachSmoothOverscroll()
+            }
             // 避免重复添加
             for (i in 0 until recyclerView.itemDecorationCount) {
                 if (recyclerView.getItemDecorationAt(i) is TelegramGroupedPreferenceDecoration) {
                     return
                 }
             }
-            recyclerView.addItemDecoration(TelegramGroupedPreferenceDecoration(recyclerView.context))
+            recyclerView.addItemDecoration(TelegramGroupedPreferenceDecoration(ctx))
         }
     }
 }

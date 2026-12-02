@@ -34,6 +34,8 @@ import io.nekohasekai.sagernet.utils.UiScaleManager
 import moe.matsuri.nb4a.ui.ColorPickerPreference
 import moe.matsuri.nb4a.ui.SimpleMenuPreference
 import moe.matsuri.nb4a.ui.TelegramGroupedPreferenceDecoration
+import io.nekohasekai.sagernet.ui.motion.MotionIntensityDialog
+import io.nekohasekai.sagernet.ui.motion.SmoothMotion.showSmooth
 
 class AppearanceSettingsFragment : PreferenceFragmentCompat() {
 
@@ -46,6 +48,7 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
         setDividerHeight(0)
         listView.clipToPadding = false
         listView.setPadding(0, dp2px(8), 0, dp2px(120))
+        view.setBackgroundColor(TelegramGroupedPreferenceDecoration.resolvedBgColor(view.context))
         TelegramGroupedPreferenceDecoration.applyTo(listView)
     }
 
@@ -55,10 +58,25 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
         preferenceScreen.enableMultiLineTitles()
         tintPreferenceIcons(preferenceScreen, Theme.getPrimaryColor(requireContext()))
 
-        findPreference<SimpleMenuPreference>(Key.APP_ICON_MODE)?.setOnPreferenceChangeListener { _, newMode ->
-            val mode = (newMode as String).toInt()
-            DataStore.appIconMode = mode
-            AppIconManager.applyIconMode(requireContext(), mode = mode, force = true)
+        fun notifyNotificationUpdate() {
+            try {
+                val intent = Intent(Action.REFRESH_NOTIFICATION)
+                intent.setPackage(requireContext().packageName)
+                requireContext().sendBroadcast(intent)
+            } catch (_: Throwable) {}
+        }
+
+        val appIconPref = findPreference<Preference>("appIconSettings")
+        fun updateAppIconSummary() {
+            val current = AppIconManager.current(requireContext())
+            appIconPref?.summary = getString(current.titleRes)
+        }
+        updateAppIconSummary()
+        appIconPref?.setOnPreferenceClickListener {
+            AppIconDialog.show(requireContext()) {
+                updateAppIconSummary()
+                view?.post { notifyNotificationUpdate() }
+            }
             true
         }
 
@@ -74,6 +92,16 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
             }
         }
 
+        val motionPref = findPreference<Preference>(Key.MOTION_EFFECT_LEVEL)
+        motionPref?.summary = MotionIntensityDialog.formatSummary(requireContext(), DataStore.motionEffectLevel)
+        motionPref?.setOnPreferenceClickListener {
+            MotionIntensityDialog.show(requireContext()) { lvl ->
+                DataStore.motionEffectLevel = lvl
+                motionPref.summary = MotionIntensityDialog.formatSummary(requireContext(), lvl)
+            }
+            true
+        }
+
         findPreference<Preference>("uiScaleSettings")?.apply {
             summary = UiScaleManager.formatSummary()
             setOnPreferenceClickListener {
@@ -83,20 +111,22 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
         }
 
         val appTheme = findPreference<ColorPickerPreference>(Key.APP_THEME)
+        val nightTheme = findPreference<SimpleMenuPreference>(Key.NIGHT_THEME)
         appTheme?.setOnPreferenceChangeListener { _, newValue ->
             DataStore.appTheme = (newValue as Number).toInt()
+            nightTheme?.value = DataStore.nightTheme.toString()
             Theme.applyNightTheme()
-            activity?.recreate()
+            (activity as? ThemedActivity)?.requestRecreateOnce() ?: activity?.recreate()
             true
         }
 
-        val nightTheme = findPreference<SimpleMenuPreference>(Key.NIGHT_THEME)
         nightTheme?.setOnPreferenceChangeListener { _, newTheme ->
             val mode = (newTheme as String).toInt()
             DataStore.nightTheme = mode
             Theme.currentNightMode = mode
             Theme.applyNightTheme()
-            activity?.recreate()
+            view?.post { notifyNotificationUpdate() }
+            (activity as? ThemedActivity)?.requestRecreateOnce() ?: activity?.recreate()
             true
         }
 
@@ -114,14 +144,6 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
         val liveUpdateContent = findPreference<EditTextPreference>(Key.LIVE_UPDATE_CONTENT_FORMAT)
         val liveUpdateSubtext = findPreference<EditTextPreference>(Key.LIVE_UPDATE_SUBTEXT_FORMAT)
         val liveUpdatePreview = findPreference<Preference>("liveUpdatePreview")
-
-        fun notifyNotificationUpdate() {
-            if (DataStore.serviceState.started) {
-                val intent = Intent(Action.REFRESH_NOTIFICATION)
-                intent.setPackage(requireContext().packageName)
-                requireContext().sendBroadcast(intent)
-            }
-        }
 
         fun updateLiveUpdatePreview() {
             if (liveUpdatePreview == null) return
@@ -235,7 +257,7 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
                     )
                 )
                 .setPositiveButton(android.R.string.ok, null)
-                .show()
+                .showSmooth()
             true
         }
 
@@ -287,6 +309,8 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
 
     override fun onResume() {
         super.onResume()
+        findPreference<Preference>(Key.MOTION_EFFECT_LEVEL)?.summary =
+            MotionIntensityDialog.formatSummary(requireContext(), DataStore.motionEffectLevel)
         findPreference<Preference>("uiScaleSettings")?.summary = UiScaleManager.formatSummary()
         if (::notificationPermission.isInitialized) {
             notificationPermission.setSummary(

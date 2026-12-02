@@ -4,6 +4,7 @@ on:
     branches:
       - beta1-1.15
       - main
+      - feat/*
   workflow_dispatch:
     inputs:
 
@@ -11,9 +12,62 @@ permissions:
   contents: read
 
 jobs:
+  gate:
+    name: Check Release Mode
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+      should_publish: ${{ steps.check.outputs.should_publish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Evaluate Preview Gate
+        id: check
+        run: |
+          VERSION_NAME=$(grep '^VERSION_NAME=' nb4a.properties | cut -d'=' -f2 | tr -d '\r\n')
+          PRE_VERSION_NAME=$(grep '^PRE_VERSION_NAME=' nb4a.properties | cut -d'=' -f2 | tr -d '\r\n')
+          LATEST_RELEASE_VERSION=$(grep '^LATEST_RELEASE_VERSION=' nb4a.properties | cut -d'=' -f2 | tr -d '\r\n')
+
+          IS_MAIN_OR_BETA="false"
+          if [ "${{ github.ref }}" = "refs/heads/main" ] || [ "${{ github.ref }}" = "refs/heads/beta1-1.15" ]; then
+            IS_MAIN_OR_BETA="true"
+          fi
+
+          if [ "${{ github.event_name }}" = "push" ] && [ "$IS_MAIN_OR_BETA" = "true" ] && [ "$VERSION_NAME" = "$LATEST_RELEASE_VERSION" ]; then
+            echo "Detected formal release commit ($VERSION_NAME == LATEST_RELEASE_VERSION); skipping preview build & publish."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          SHOULD_PUBLISH="false"
+          if [ "$IS_MAIN_OR_BETA" = "true" ] && [ "$VERSION_NAME" != "$LATEST_RELEASE_VERSION" ]; then
+            SHOULD_PUBLISH="true"
+          fi
+
+          if [ "$SHOULD_PUBLISH" = "true" ]; then
+            if ! echo "$PRE_VERSION_NAME" | grep -qiE '(preview|beta|alpha)'; then
+              echo "::error::PRE_VERSION_NAME ($PRE_VERSION_NAME) must contain preview/beta/alpha when publishing a preview release"
+              exit 1
+            fi
+            case "$PRE_VERSION_NAME" in
+              "${VERSION_NAME}-"*) ;;
+              *)
+                echo "::error::PRE_VERSION_NAME ($PRE_VERSION_NAME) must start with ${VERSION_NAME}-"
+                exit 1
+                ;;
+            esac
+          fi
+
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+
   libcore:
     name: Native Build (LibCore)
     runs-on: ubuntu-latest
+    needs:
+      - gate
+    if: needs.gate.outputs.should_run == 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,12 +90,28 @@ jobs:
       - name: Native Build
         if: steps.cache.outputs.cache-hit != 'true'
         run: ./run lib core
+      - name: Run LibCore Unit Tests
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cd libcore && go test -tags='with_conntrack,with_quic,with_wireguard,with_utls,with_clash_api' ./protocol/urltest/... ./protocol/autoselect/... .
       - name: Verify LibCore AAR
         run: |
           test -s app/libs/libcore.aar
           unzip -p app/libs/libcore.aar classes.jar > /tmp/libcore-classes.jar
           unzip -l /tmp/libcore-classes.jar | grep -q 'libcore/Libcore.class'
           unzip -l /tmp/libcore-classes.jar | grep -q 'go/Seq.class'
+          for abi in arm64-v8a x86_64; do
+            unzip -p app/libs/libcore.aar "jni/${abi}/libgojni.so" > "/tmp/libgojni-${abi}.so"
+            test -s "/tmp/libgojni-${abi}.so"
+            aligns=$(readelf -lW "/tmp/libgojni-${abi}.so" | awk '$1 == "LOAD" {print $NF}')
+            test -n "$aligns"
+            for align in $aligns; do
+              if [ $((align)) -lt 16384 ]; then
+                echo "::error::jni/${abi}/libgojni.so LOAD segment alignment is ${align} (< 16384)"
+                exit 1
+              fi
+            done
+          done
       - name: Upload LibCore AAR
         uses: actions/upload-artifact@v4
         with:
@@ -53,7 +123,9 @@ jobs:
     name: Build OSS APK
     runs-on: ubuntu-latest
     needs:
+      - gate
       - libcore
+    if: needs.gate.outputs.should_run == 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -101,7 +173,7 @@ jobs:
 
           export LOCAL_PROPERTIES="${{ secrets.LOCAL_PROPERTIES }}"
           ./run init action gradle
-          ./gradlew app:assemblePreviewRelease
+          ./gradlew app:testPreviewDebugUnitTest app:assemblePreviewRelease
 
           APK=$(find app/build/outputs/apk -name '*arm64-v8a*.apk' | head -n 1)
           if [ -n "$APK" ]; then
@@ -143,7 +215,10 @@ jobs:
   publish:
     name: Publish Preview Release
     runs-on: ubuntu-latest
-    needs: build
+    needs:
+      - gate
+      - build
+    if: needs.gate.outputs.should_publish == 'true'
     permissions:
       contents: write
     steps:

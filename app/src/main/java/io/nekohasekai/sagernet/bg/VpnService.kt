@@ -16,6 +16,7 @@ import io.nekohasekai.sagernet.fmt.LOCALHOST
 import io.nekohasekai.sagernet.fmt.hysteria.HysteriaBean
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.ui.VpnRequestActivity
+import io.nekohasekai.sagernet.utils.NetworkIPv6Detector
 import io.nekohasekai.sagernet.utils.Subnet
 import android.net.VpnService as BaseVpnService
 
@@ -132,7 +133,10 @@ class VpnService : BaseVpnService(),
                         this, VpnRequestActivity::class.java
                     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
-            } else return super<BaseService.Interface>.onStartCommand(intent, flags, startId)
+            } else {
+                DataStore.vpnService = this
+                return super<BaseService.Interface>.onStartCommand(intent, flags, startId)
+            }
         }
         stopRunner()
         return Service.START_NOT_STICKY
@@ -276,6 +280,17 @@ class VpnService : BaseVpnService(),
         updateUnderlyingNetwork()
 
         return conn!!.fd
+    }
+
+    fun notifyUnderlyingNetworkReady() {
+        updateUnderlyingNetwork()
+        runCatching {
+            val active = SagerNet.underlyingNetwork ?: SagerNet.connectivity.activeNetwork
+            val link = active?.let { SagerNet.connectivity.getLinkProperties(it) }
+            if (link != null) {
+                NetworkIPv6Detector.syncToCore(link)
+            }
+        }
     }
 
     fun updateUnderlyingNetwork(builder: Builder? = null) {

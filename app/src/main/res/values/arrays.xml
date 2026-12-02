@@ -40,6 +40,17 @@
         <item>1</item>
     </string-array>
 
+    <string-array name="bottom_bar_style_entries">
+        <item>@string/bottom_bar_style_right</item>
+        <item>@string/bottom_bar_style_center</item>
+        <item>@string/bottom_bar_style_classic</item>
+    </string-array>
+    <string-array name="bottom_bar_style_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
+
     <string-array name="int_array_2">
         <item>0</item>
         <item>1</item>
@@ -64,6 +75,12 @@
         <item>2</item>
         <item>3</item>
         <item>4</item>
+    </string-array>
+
+    <string-array name="subscription_update_connection_modes">
+        <item>@string/subscription_update_mode_auto</item>
+        <item>@string/subscription_update_mode_proxy_only</item>
+        <item>@string/subscription_update_mode_direct_only</item>
     </string-array>
 
     <string-array name="speed_test_modes">
@@ -601,10 +618,31 @@
 
     <string-array name="mtu_select">
         <item>1360</item>
-        <item>1380</item>
         <item>1400</item>
+        <item>1420</item>
+        <item>1480</item>
         <item>1500</item>
         <item>9000</item>
+    </string-array>
+
+    <string-array name="mtu_select_entries">
+        <item>1360</item>
+        <item>1400 (推荐)</item>
+        <item>1420</item>
+        <item>1480</item>
+        <item>1500</item>
+        <item>9000</item>
+        <item>自定义输入 (1280–9000)…</item>
+    </string-array>
+
+    <string-array name="mtu_select_values">
+        <item>1360</item>
+        <item>1400</item>
+        <item>1420</item>
+        <item>1480</item>
+        <item>1500</item>
+        <item>9000</item>
+        <item>__custom__</item>
     </string-array>
 
     <string-array name="mux_select_init" />
@@ -859,6 +897,22 @@
         <item>in</item>
         <item>vn</item>
         <item>br</item>
+    </string-array>
+
+    <string-array name="motion_intensity_levels">
+        <item>@string/motion_level_0</item>
+        <item>@string/motion_level_1</item>
+        <item>@string/motion_level_2</item>
+        <item>@string/motion_level_3</item>
+        <item>@string/motion_level_4</item>
+        <item>@string/motion_level_5</item>
+    </string-array>
+    <string-array name="motion_intensity_short_labels">
+        <item>@string/motion_step_1</item>
+        <item>@string/motion_step_2</item>
+        <item>@string/motion_step_3</item>
+        <item>@string/motion_step_4</item>
+        <item>@string/motion_step_5</item>
     </string-array>
 
 </resources>

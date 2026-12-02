@@ -6,9 +6,13 @@ import io.nekohasekai.sagernet.aidl.TrafficData
 import io.nekohasekai.sagernet.aidl.TrafficDataBatch
 import io.nekohasekai.sagernet.bg.ActiveOutboundTracker
 import io.nekohasekai.sagernet.bg.BaseService
+import io.nekohasekai.sagernet.bg.LiveStatsRecorder
 import io.nekohasekai.sagernet.bg.SagerConnection
+import io.nekohasekai.sagernet.bg.TrafficStatsRecorder
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProfileManager
+import io.nekohasekai.sagernet.database.ProxyEntity
+import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.fmt.TAG_BYPASS
 import io.nekohasekai.sagernet.fmt.TAG_PROXY
 import io.nekohasekai.sagernet.ktx.Logs
@@ -62,6 +66,13 @@ class TrafficLooper
     suspend fun stop() {
         job?.cancelAndJoin()
         job = null
+        runCatching {
+            data.proxy?.box?.drainAppTrafficDeltaJSON()?.let { json ->
+                TrafficStatsRecorder.recordAppDeltasJson(json)
+            }
+            TrafficStatsRecorder.flushToDb(force = true)
+        }
+        LiveStatsRecorder.stopped(restart = data.isRestarting)
         // finally traffic post
         if (!DataStore.profileTrafficStatistics) return
         withStateLock {
@@ -102,6 +113,11 @@ class TrafficLooper
     }
 
     fun start() {
+        val startName = data.proxy?.profile?.let { prof ->
+            ActiveOutboundTracker.getActiveLeafNodeDisplay(prof) ?: prof.displayName()
+        }.orEmpty()
+        LiveStatsRecorder.started(startName)
+        TrafficStatsRecorder.onSessionStart()
         job = sc.launch { loop() }
     }
 
@@ -152,6 +168,8 @@ class TrafficLooper
             idMap[memberId]?.ignore = true
         }
 
+        val prevId = selectorNowId
+        val wasSwitch = oldData != null && prevId > 0L && prevId != id
         selectorNowFakeTag = newData.tag
         selectorNowId = id
         newData.apply {
@@ -162,6 +180,20 @@ class TrafficLooper
         // If new proxy is balancer, set new members to ignore = false
         balancerMembers?.get(id)?.forEach { memberId ->
             idMap[memberId]?.ignore = false
+        }
+
+        if (wasSwitch) {
+            fun resolveDisplay(targetId: Long): String =
+                currentConfig?.trafficMap?.values?.asSequence()
+                    ?.flatten()
+                    ?.firstOrNull { it.id == targetId }
+                    ?.displayName()
+                    ?: runCatching { SagerDatabase.proxyDao.getById(targetId)?.displayName() }.getOrNull()
+                    ?: ""
+            LiveStatsRecorder.switched(
+                toName = resolveDisplay(id),
+                fromName = resolveDisplay(prevId),
+            )
         }
     }
 
@@ -224,6 +256,13 @@ class TrafficLooper
         var lastDelayMs = 3000L
         var lastForegroundUI = false
         var lastFlushTime = System.currentTimeMillis()
+        var prevMainRx = 0L
+        var prevMainTx = 0L
+        var prevBypassRx = 0L
+        var prevBypassTx = 0L
+        val prevProfileBytes = HashMap<Long, Pair<Long, Long>>()
+        val profileMetaCache = HashMap<Long, Pair<String, String>>()
+        var lastAppDrainMs = 0L
 
         while (currentCoroutineContext().isActive) {
             val isForegroundUI = data.binder.callbackIdMap.containsValue(
@@ -245,6 +284,11 @@ class TrafficLooper
                 val balancerMemberMap = currentConfig.balancerMemberMap
 
                 if (trafficUpdater == null) {
+                    prevMainRx = 0L
+                    prevMainTx = 0L
+                    prevBypassRx = 0L
+                    prevBypassTx = 0L
+                    prevProfileBytes.clear()
                     idMap.clear()
                     tagMap.clear()
                     idMap[-1] = itemBypass
@@ -338,6 +382,101 @@ class TrafficLooper
 
                 // Periodic DB persistence (every 10s)
                 val now = System.currentTimeMillis()
+                LiveStatsRecorder.record(
+                    proxyDown = mainRxRate,
+                    proxyUp = mainTxRate,
+                    directDown = itemBypass.rxRate,
+                    directUp = itemBypass.txRate,
+                    box = proxy.box,
+                )
+
+                val dProxyRx = if (mainRx >= prevMainRx) mainRx - prevMainRx else 0L
+                val dProxyTx = if (mainTx >= prevMainTx) mainTx - prevMainTx else 0L
+                prevMainRx = mainRx
+                prevMainTx = mainTx
+
+                val curBypassRx = itemBypass.rx
+                val curBypassTx = itemBypass.tx
+                val dDirectRx = if (curBypassRx >= prevBypassRx) curBypassRx - prevBypassRx else 0L
+                val dDirectTx = if (curBypassTx >= prevBypassTx) curBypassTx - prevBypassTx else 0L
+                prevBypassRx = curBypassRx
+                prevBypassTx = curBypassTx
+
+                TrafficStatsRecorder.recordTrafficDelta(dProxyRx, dProxyTx, dDirectRx, dDirectTx)
+
+                val balancerParentIds = balancerMemberMap.keys
+                val memberParentName = HashMap<Long, String>()
+                balancerMemberMap.forEach { (bId, mIds) ->
+                    val parentName = currentConfig.trafficMap.values.asSequence()
+                        .flatten()
+                        .firstOrNull { it.id == bId }
+                        ?.displayName()
+                        .orEmpty()
+                    if (parentName.isNotBlank()) {
+                        for (mId in mIds) {
+                            if (mId != bId && mId !in balancerParentIds) {
+                                memberParentName[mId] = parentName
+                            }
+                        }
+                    }
+                }
+
+                idMap.forEach { (id, item) ->
+                    if (id > 0L) {
+                        val curRx = (item.rx - item.rxBase).coerceAtLeast(0L)
+                        val curTx = (item.tx - item.txBase).coerceAtLeast(0L)
+                        val targetRx: Long
+                        val targetTx: Long
+                        if (id in balancerParentIds) {
+                            var membersCurRx = 0L
+                            var membersCurTx = 0L
+                            for (mId in balancerMemberMap[id].orEmpty()) {
+                                if (mId != id && mId !in balancerParentIds) {
+                                    val mItem = idMap[mId] ?: continue
+                                    membersCurRx += (mItem.rx - mItem.rxBase).coerceAtLeast(0L)
+                                    membersCurTx += (mItem.tx - mItem.txBase).coerceAtLeast(0L)
+                                }
+                            }
+                            targetRx = (curRx - membersCurRx).coerceAtLeast(0L)
+                            targetTx = (curTx - membersCurTx).coerceAtLeast(0L)
+                        } else {
+                            targetRx = curRx
+                            targetTx = curTx
+                        }
+                        val prev = prevProfileBytes[id]
+                        val dRx = if (prev == null) targetRx else if (targetRx >= prev.first) targetRx - prev.first else 0L
+                        val dTx = if (prev == null) targetTx else if (targetTx >= prev.second) targetTx - prev.second else 0L
+                        prevProfileBytes[id] = targetRx to targetTx
+                        if (dRx > 0L || dTx > 0L) {
+                            val meta = profileMetaCache.getOrPut(id) {
+                                val cachedEnt = currentConfig.trafficMap.values.asSequence()
+                                    .flatten()
+                                    .firstOrNull { it.id == id }
+                                    ?: SagerDatabase.proxyDao.getById(id)
+                                val baseType = cachedEnt?.displayType().orEmpty()
+                                val parentName = memberParentName[id]
+                                val displayTypeWithParent = when {
+                                    !parentName.isNullOrBlank() && baseType.isNotBlank() -> "$baseType · $parentName"
+                                    !parentName.isNullOrBlank() -> parentName
+                                    else -> baseType
+                                }
+                                cachedEnt?.displayName().orEmpty() to displayTypeWithParent
+                            }
+                            TrafficStatsRecorder.recordProfileDelta(id, meta.first, meta.second, dRx, dTx)
+                        }
+                    }
+                }
+
+                if (now - lastAppDrainMs >= 5_000L) {
+                    lastAppDrainMs = now
+                    runCatching {
+                        proxy.box.drainAppTrafficDeltaJSON()
+                    }.getOrNull()?.let { json ->
+                        TrafficStatsRecorder.recordAppDeltasJson(json)
+                    }
+                }
+                TrafficStatsRecorder.flushToDb(force = false)
+
                 if (profileTrafficStatistics && now - lastFlushTime >= 10_000L) {
                     lastFlushTime = now
                     idMap.forEach { (id, item) ->
@@ -386,8 +525,17 @@ class TrafficLooper
                         }
                     }
                 }
+                val prevLeafId = ActiveOutboundTracker.activeLeafProfileId
+                val prevLeafName = ActiveOutboundTracker.activeLeafProfileName
                 if (ActiveOutboundTracker.checkAndUpdate(data)) {
                     LandingIpManager.clearCache()
+                    val leafName = ActiveOutboundTracker.getActiveLeafNodeDisplay(proxy.profile)
+                        ?: proxy.profile.displayName()
+                    if (prevLeafId <= 0L && proxy.profile.type == ProxyEntity.TYPE_BALANCER) {
+                        LiveStatsRecorder.updateCurrentLeafOnInit(proxy.profile.displayName(), leafName)
+                    } else {
+                        LiveStatsRecorder.switched(toName = leafName, fromName = prevLeafName)
+                    }
                     val newTitle = ActiveOutboundTracker.formatNotificationTitle(proxy.profile)
                     proxy.displayProfileName = newTitle
                     data.notification?.refresh(newTitle)

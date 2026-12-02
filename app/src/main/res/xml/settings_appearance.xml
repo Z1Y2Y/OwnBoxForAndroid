@@ -15,14 +15,11 @@
             app:key="nightTheme"
             app:title="@string/night_mode"
             app:useSimpleSummaryProvider="true" />
-        <moe.matsuri.nb4a.ui.SimpleMenuPreference
-            app:defaultValue="0"
-            app:entries="@array/app_icon_mode_entries"
-            app:entryValues="@array/int_array_3"
+        <Preference
             app:icon="@drawable/solar_widget_2_linear"
-            app:key="appIconMode"
-            app:title="@string/app_icon_mode"
-            app:useSimpleSummaryProvider="true" />
+            app:key="appIconSettings"
+            app:persistent="false"
+            app:title="@string/app_icon_mode" />
         <moe.matsuri.nb4a.ui.SimpleMenuPreference
             app:defaultValue=""
             app:entries="@array/language_entries"
@@ -199,6 +196,19 @@
             app:icon="@drawable/solar_slider_minimalistic_horizontal_linear"
             app:key="showBottomBar"
             app:title="@string/show_bottom_bar" />
+        <moe.matsuri.nb4a.ui.SimpleMenuPreference
+            app:defaultValue="0"
+            app:entries="@array/bottom_bar_style_entries"
+            app:entryValues="@array/bottom_bar_style_values"
+            app:icon="@drawable/solar_widget_5_linear"
+            app:key="bottomBarStyle"
+            app:title="@string/bottom_bar_style"
+            app:useSimpleSummaryProvider="true" />
+        <Preference
+            app:icon="@drawable/solar_bolt_circle_linear"
+            app:key="motionEffectLevel"
+            app:persistent="false"
+            app:title="@string/motion_effect_level" />
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:icon="@drawable/solar_smartphone_vibration_linear"

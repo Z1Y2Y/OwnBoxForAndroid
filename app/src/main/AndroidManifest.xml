@@ -12,6 +12,7 @@
     <uses-permission android:name="${applicationId}.SERVICE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
@@ -194,11 +195,11 @@
                 android:resource="@xml/shortcuts" />
         </activity-alias>
         <activity-alias
-            android:name="io.nekohasekai.sagernet.launcher.OldNekoBoxPlus"
+            android:name="io.nekohasekai.sagernet.launcher.PhantomCat"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_old_nekobox_plus"
-            android:roundIcon="@mipmap/ic_launcher_round"
+            android:icon="@mipmap/ic_launcher_phantom_cat"
+            android:roundIcon="@mipmap/ic_launcher_phantom_cat_round"
             android:label="@string/app_name"
             android:targetActivity="io.nekohasekai.sagernet.ui.MainActivity">
             <intent-filter>
@@ -214,11 +215,11 @@
                 android:resource="@xml/shortcuts" />
         </activity-alias>
         <activity-alias
-            android:name="io.nekohasekai.sagernet.launcher.NekoBox"
+            android:name="io.nekohasekai.sagernet.launcher.CatLight"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_nekobox"
-            android:roundIcon="@mipmap/ic_launcher_round"
+            android:icon="@mipmap/ic_launcher_cat_light"
+            android:roundIcon="@mipmap/ic_launcher_cat_light_round"
             android:label="@string/app_name"
             android:targetActivity="io.nekohasekai.sagernet.ui.MainActivity">
             <intent-filter>
@@ -234,51 +235,11 @@
                 android:resource="@xml/shortcuts" />
         </activity-alias>
         <activity-alias
-            android:name="io.nekohasekai.sagernet.launcher.Midnight"
+            android:name="io.nekohasekai.sagernet.launcher.CatDark"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_midnight"
-            android:roundIcon="@mipmap/ic_launcher_round"
-            android:label="@string/app_name"
-            android:targetActivity="io.nekohasekai.sagernet.ui.MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
-            </intent-filter>
-            <meta-data
-                android:name="android.app.shortcuts"
-                android:resource="@xml/shortcuts" />
-        </activity-alias>
-        <activity-alias
-            android:name="io.nekohasekai.sagernet.launcher.Heavens"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_launcher_heavens"
-            android:roundIcon="@mipmap/ic_launcher_round"
-            android:label="@string/app_name"
-            android:targetActivity="io.nekohasekai.sagernet.ui.MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
-            </intent-filter>
-            <meta-data
-                android:name="android.app.shortcuts"
-                android:resource="@xml/shortcuts" />
-        </activity-alias>
-        <activity-alias
-            android:name="io.nekohasekai.sagernet.launcher.BlackWhite"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_launcher_black_white"
-            android:roundIcon="@mipmap/ic_launcher_round"
+            android:icon="@mipmap/ic_launcher_cat_dark"
+            android:roundIcon="@mipmap/ic_launcher_cat_dark_round"
             android:label="@string/app_name"
             android:targetActivity="io.nekohasekai.sagernet.ui.MainActivity">
             <intent-filter>
@@ -410,9 +371,9 @@
             android:exported="true"
             android:label="@string/quick_toggle"
             android:launchMode="singleTask"
-            android:process=":bg"
+            android:noHistory="true"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            android:theme="@style/Theme.OwnBox.ShortcutNoAnim">
             <intent-filter>
                 <action android:name="android.intent.action.CREATE_SHORTCUT" />
             </intent-filter>
@@ -423,18 +384,18 @@
             android:exported="true"
             android:label="@string/quick_enable"
             android:launchMode="singleTask"
-            android:process=":bg"
+            android:noHistory="true"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:theme="@style/Theme.OwnBox.ShortcutNoAnim" />
         <activity
             android:name="io.nekohasekai.sagernet.ui.QuickDisableShortcut"
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/quick_disable"
             android:launchMode="singleTask"
-            android:process=":bg"
+            android:noHistory="true"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:theme="@style/Theme.OwnBox.ShortcutNoAnim" />
         <activity
             android:name="io.nekohasekai.sagernet.ui.AppManagerActivity"
             android:configChanges="uiMode"
@@ -460,11 +421,6 @@
             android:name="io.nekohasekai.sagernet.ui.StunActivity"
             android:configChanges="uiMode"
             android:launchMode="singleTask"
-            android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity" />
-        <activity
-            android:name="io.nekohasekai.sagernet.ui.TrafficChartActivity"
-            android:configChanges="uiMode"
-            android:label="@string/traffic_chart_title"
             android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity" />
 
         <activity

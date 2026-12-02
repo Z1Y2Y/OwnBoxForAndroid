@@ -104,6 +104,8 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var enableClashAPI by configurationStore.boolean(Key.ENABLE_CLASH_API) { true }
     var enableConnectionsMonitor by configurationStore.boolean(Key.ENABLE_CONNECTIONS_MONITOR) { false }
     var showBottomBar by configurationStore.boolean(Key.SHOW_BOTTOM_BAR)
+    var bottomBarStyle by configurationStore.stringToInt(Key.BOTTOM_BAR_STYLE) { 0 }
+    var motionEffectLevel by configurationStore.stringToInt(Key.MOTION_EFFECT_LEVEL) { 3 }
     var confirmProfileDelete by configurationStore.boolean(Key.CONFIRM_PROFILE_DELETE) { true }
     var groupLayoutMode by configurationStore.stringToInt(Key.GROUP_LAYOUT_MODE) { 0 }
     var profileCardStyle by configurationStore.stringToInt(Key.PROFILE_CARD_STYLE) { 0 }
@@ -141,13 +143,17 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var useSystemTheme by configurationStore.boolean(Key.USE_SYSTEM_THEME) { false }
     var nightTheme by configurationStore.stringToInt(Key.NIGHT_THEME)
     var appIconMode by configurationStore.stringToInt(Key.APP_ICON_MODE) { 0 }
+    var selectedAppIcon by configurationStore.string("selected_app_icon") { "NEKOBOX_PLUS" }
+    var appIconResetVersion by configurationStore.int("app_icon_reset_version") { 0 }
     var appLanguage by configurationStore.string(Key.APP_LANGUAGE) { "" }
     var serviceMode by configurationStore.string(Key.SERVICE_MODE) { Key.MODE_VPN }
 
     var trafficSniffing by configurationStore.stringToInt(Key.TRAFFIC_SNIFFING) { 1 }
     var resolveDestination by configurationStore.boolean(Key.RESOLVE_DESTINATION)
 
-    var mtu by configurationStore.stringToInt(Key.MTU) { 1360 }
+    var mtu by configurationStore.stringToInt(Key.MTU) { 1400 }
+
+    var serviceConnectedPersisted by configurationStore.boolean("service_connected_persisted") { false }
 
     var bypassLan by configurationStore.boolean(Key.BYPASS_LAN)
     var bypassLanInCore by configurationStore.boolean(Key.BYPASS_LAN_IN_CORE)
@@ -217,19 +223,24 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var defaultSubscriptionUserAgent: String
         get() {
             val stored = configurationStore.getString(Key.DEFAULT_SUBSCRIPTION_USER_AGENT, "")
-            return if (!stored.isNullOrBlank()) stored else "NekoBox/Android/1.4.2 (Prefer ClashMeta Format)"
+            return if (!stored.isNullOrBlank()) stored else "ClashMetaForAndroid/2.11.5.Meta"
         }
         set(value) = configurationStore.putString(Key.DEFAULT_SUBSCRIPTION_USER_AGENT, value)
 
     var subscriptionSendHwidHeaders by configurationStore.boolean(Key.SUBSCRIPTION_SEND_HWID_HEADERS) { false }
+    var subscriptionUpdateConnectionMode by configurationStore.stringToInt(Key.SUBSCRIPTION_UPDATE_CONNECTION_MODE) { 0 }
 
     var hideUnavailableProfiles by configurationStore.boolean(Key.HIDE_UNAVAILABLE_PROFILES) { false }
 
+    private var migratedUaToClashMeta2115 by configurationStore.boolean("migratedUaToClashMeta2115") { false }
+
     fun migrateSubscriptionUserAgents(targetUa: String? = null, forceAll: Boolean = false) {
-        val compatDefaultUa = "NekoBox/Android/1.4.2 (Prefer ClashMeta Format)"
+        val compatDefaultUa = "ClashMetaForAndroid/2.11.5.Meta"
+        val legacyNekoUa = "NekoBox/Android/1.4.2 (Prefer ClashMeta Format)"
+        val shouldMigrateOneTime = targetUa == null && !forceAll && !migratedUaToClashMeta2115
         if (targetUa == null && !forceAll) {
             val storedDefault = configurationStore.getString(Key.DEFAULT_SUBSCRIPTION_USER_AGENT, "")
-            if (storedDefault == "sing-box/1.15.0") {
+            if (storedDefault == "sing-box/1.15.0" || (shouldMigrateOneTime && storedDefault == legacyNekoUa)) {
                 configurationStore.putString(Key.DEFAULT_SUBSCRIPTION_USER_AGENT, compatDefaultUa)
             }
         }
@@ -242,11 +253,17 @@ object DataStore : OnPreferenceDataStoreChangeListener {
                 val sub = group.subscription ?: continue
                 if (sub.lockUserAgent == true) continue
                 val ua = sub.customUserAgent
-                if (forceAll || ua.isNullOrBlank() || (targetUa == null && ua == "sing-box/1.15.0")) {
+                if (forceAll ||
+                    ua.isNullOrBlank() ||
+                    (targetUa == null && (ua == "sing-box/1.15.0" || (shouldMigrateOneTime && ua == legacyNekoUa)))
+                ) {
                     sub.customUserAgent = newUa
                     groupDao.updateGroup(group)
                     changed = true
                 }
+            }
+            if (shouldMigrateOneTime) {
+                migratedUaToClashMeta2115 = true
             }
             if (changed) {
                 Logs.d("Updated subscription User-Agents to: $newUa")
@@ -311,6 +328,13 @@ object DataStore : OnPreferenceDataStoreChangeListener {
         }
         if (configurationStore.getString(Key.SMART_ROUTE_COUNTRY) == null) {
             smartRouteCountry = "cn"
+        }
+        if (!configurationStore.getBoolean("migrated_default_mtu_1400", false)) {
+            val rawMtu = configurationStore.getString(Key.MTU)?.trim()
+            if (rawMtu.isNullOrEmpty() || rawMtu == "1360") {
+                configurationStore.putString(Key.MTU, "1400")
+            }
+            configurationStore.putBoolean("migrated_default_mtu_1400", true)
         }
     }
 
@@ -629,6 +653,17 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     // Only honoured while Smart Routing is active; empty by default.
     var smartAppPolicies by configurationStore.string(Key.SMART_APP_POLICIES) { "" }
     var smartRouteCountry by configurationStore.string(Key.SMART_ROUTE_COUNTRY) { "cn" }
+
+    var liveGraphRange by configurationStore.int("liveGraphRange") { 1 }
+    var liveGraphSmooth by configurationStore.boolean("liveGraphSmooth") { true }
+    var liveGraphMarkers by configurationStore.boolean("liveGraphMarkers") { true }
+    var liveGraphHiddenRows by configurationStore.stringSet("liveGraphHiddenRows") { emptySet() }
+    var liveGraphHiddenDirs by configurationStore.int("liveGraphHiddenDirs") { 0 }
+
+    var trafficStatsPeriod by configurationStore.int("trafficStatsPeriod") { 1 }
+    var trafficStatsDimension by configurationStore.int("trafficStatsDimension") { 0 }
+    var trafficStatsSortField by configurationStore.int("trafficStatsSortField") { 2 }
+    var trafficStatsSortDesc by configurationStore.boolean("trafficStatsSortDesc") { true }
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
     }

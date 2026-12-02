@@ -22,6 +22,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.widget.PopupMenu
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
@@ -106,6 +107,7 @@ class ConnectionsFragment : ToolbarFragment(R.layout.layout_connections) {
     )
 
     companion object {
+        const val ARG_INITIAL_SEARCH = "initial_search"
         private const val FILTER_ALL = "ALL"
         private const val FILTER_PROXY = "PROXY"
         private const val FILTER_DIRECT = "DIRECT"
@@ -299,6 +301,10 @@ class ConnectionsFragment : ToolbarFragment(R.layout.layout_connections) {
 
         rebuildFilterChipsIfNeeded()
         updateTabActionUi()
+        arguments?.getString(ARG_INITIAL_SEARCH)?.takeIf { it.isNotBlank() }?.let { initialQuery ->
+            etSearch.setText(initialQuery)
+            arguments?.remove(ARG_INITIAL_SEARCH)
+        }
     }
 
     override fun onResume() {
@@ -1315,7 +1321,7 @@ class ConnectionsFragment : ToolbarFragment(R.layout.layout_connections) {
                     radius = resources.getDimension(R.dimen.card_corner_radius)
                     cardElevation = 0f
                     strokeWidth = dp2px(1)
-                    strokeColor = safeCtx.getColor(R.color.card_stroke)
+                    strokeColor = ContextCompat.getColor(safeCtx, R.color.card_stroke)
                 }
                 val inner = LinearLayout(safeCtx).apply {
                     orientation = LinearLayout.VERTICAL
