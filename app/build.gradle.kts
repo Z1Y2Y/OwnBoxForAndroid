@@ -18,7 +18,11 @@ val generateRootLicenseAsset by tasks.registering(Copy::class) {
 android {
     defaultConfig {
         versionName = requireMetadata().getProperty("VERSION_NAME")
-        versionCode = requireMetadata().getProperty("VERSION_CODE").toInt() * 5
+        // 26.12.1: versionCode 2678 is not a multiple of 5, so it cannot come from
+        // VERSION_CODE * 5 (560 * 5 = 2800). An explicit build-time override
+        // (-PoverrideVersionCode=2678) wins; without it the * 5 rule still applies.
+        versionCode = (project.findProperty("overrideVersionCode") as String?)?.toIntOrNull()
+            ?: requireMetadata().getProperty("VERSION_CODE").toInt() * 5
     }
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
