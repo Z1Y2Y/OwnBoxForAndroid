@@ -16,9 +16,11 @@ class DrawerMenuOrderContractTest {
         val xml = sourceFile("src/main/res/menu/main_drawer_menu.xml").readText()
         // MyBox .85 drawer order: diagnostics lives in the about group
         // (patch 02), nav_faq was removed upstream, Telegram entry removed.
+        // Patch 26: connections sits directly below the proxy-mode card
+        // (custom routing), before the optional Sing-box dashboard entry.
         val expectedOrder = listOf(
-            "@+id/nav_dashboard",
             "@+id/nav_connections",
+            "@+id/nav_dashboard",
             "@+id/nav_live_graphs",
             "@+id/nav_tools",
             "@+id/nav_logcat",
