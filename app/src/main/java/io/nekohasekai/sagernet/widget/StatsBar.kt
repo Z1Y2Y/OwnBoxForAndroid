@@ -300,9 +300,10 @@ class StatsBar @JvmOverloads constructor(
             alpha = 1f
             isClickable = true
         }
-        if (changed) {
-            onVisualBoundsChanged?.invoke()
-        }
+        // 补丁 25：无条件通知。上面 syncHiddenPosition()/translationY=0 可能在
+        // bounds 未变时修正 translationY（如 insets/高度变化后 hiddenOffset 变了），
+        // 只在 changed 时通知会漏掉 FAB 容器的反向补偿同步。
+        onVisualBoundsChanged?.invoke()
     }
 
     private fun applyBottomBarScale() {

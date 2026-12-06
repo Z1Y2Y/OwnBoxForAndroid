@@ -1143,10 +1143,15 @@ class MainActivity : ThemedActivity(),
                 rightMargin = 0,
                 bottomMargin = 0,
             )
-            if (lastFabScrollTransY != 0f || binding.fabContainer.translationY != 0f) {
-                lastFabScrollTransY = 0f
+            // 补丁 25：经典样式下 FAB 容器锚定底栏顶部，底栏隐藏（断开/滚动）
+            // 时容器随底栏 translationY 下沉，只剩上半圆。.85 的 FAB 带
+            // Behavior 补偿、底栏滑下后完整常驻；这里给容器做反向补偿
+            // -stats.translationY 回到 .85 位置，底栏显隐逻辑本身不动。
+            val desiredTransY = -binding.stats.translationY
+            if (lastFabScrollTransY != desiredTransY || binding.fabContainer.translationY != desiredTransY) {
+                lastFabScrollTransY = desiredTransY
                 binding.fabContainer.animate().cancel()
-                binding.fabContainer.translationY = 0f
+                binding.fabContainer.translationY = desiredTransY
                 binding.fab.translationY = 0f
                 binding.fabProgress.translationY = 0f
             }
