@@ -57,20 +57,23 @@ Python 里用 bytes 而不用 text 模式）——text 模式的通用换行会�
 
 底包换成上游 **v26.12.1.25-preview**，commit `b4a92bc1`（用户 2026-12-06 确认跟进
 preview 线做正式版；相对 v26.12.1 稳定版领先 61 个提交、152 个文件；
-SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.7 / 2685**，formal 分支
-`2cd1f0ae`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f），CI run 47647883188
-成功；补丁 28 给底栏滚动判定加迟滞并锁定切换窗口（只改判定/锁定层，补丁 27 的
-单一进度一体平移不变）。26.12.1.6（formal `875ae7fc`，CI run 47645014122）为上一版；
+SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.8 / 2686**，formal 分支
+`2b94ef63`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f），CI run 47651196441
+成功；补丁 29 由其他 AI 会话直接提交 formal 后补录进补丁集：FAB 容器解锚底栏，
+固定 bottom-gravity 凹槽位、只随同一进度平移，修滚动反向抖动（supersede 补丁 27
+的锚定定位模型；补丁 28 迟滞/切换锁定/短列表常驻不变）。26.12.1.7（formal
+`2cd1f0ae`，CI run 47647883188）为上一版，用户真机反馈上滑再下滑仍抖；
 26.12.1.3（formal `882bed66`，CI run 47620909635）真机启动失败，根因与修复见
 下面补丁 13 与“校验结果”末尾记录。要求清单：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用
 + 第 16–19 项 + 第 20 项 = 补丁 24 隐藏死开关 + 第 21 项 = explicit-nodes 入口常显跟上游
 + 第 22 项 = 补丁 25 FAB 补偿 + 第 23 项 = 补丁 26 侧边栏顺序
-+ 第 24 项 = 补丁 27 底栏/FAB 一体平移 + 第 25 项 = 补丁 28 滚动迟滞/切换锁定）。
++ 第 24 项 = 补丁 27 底栏/FAB 一体平移 + 第 25 项 = 补丁 28 滚动迟滞/切换锁定
++ 第 26 项 = 补丁 29 FAB 解锚底栏）。
 
 应用顺序（v26.12.1.25-preview 底包）：
-`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28`
-（无 12；00 是测试版身份，正式版不贴）。30 块逐块 `git apply` 全部贴上；全贴后与
-正式版 26.12.1.7 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
+`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29`
+（无 12；00 是测试版身份，正式版不贴）。31 块逐块 `git apply` 全部贴上；全贴后与
+正式版 26.12.1.8 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
 
 改编情况（相对 v26.12.1 版补丁文件）：
 
@@ -79,7 +82,7 @@ SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.7 / 2685**，f
 | 干净打上 | 00b、00c、02、04、05、07、08、10、11、13、17、18、19、20、21、22（16 块） |
 | 改编打上 | 00a、01、03、06、09、14、15、16、23（9 块） |
 | 上游已吸收 | 无（0 块） |
-| 新增 | 24（隐藏「从连接中学习」死开关，恢复 v26.12.1 rebase 时丢失的隐藏行）；25（经典底栏隐藏时 FAB 容器反向补偿，恢复 .85 完整常驻）；26（侧边栏「分流连接」移到可选仪表盘之前，紧贴自定义路由下方）；27（底栏/FAB 单一进度一体平移，supersede 补丁 25 运动模型） |
+| 新增 | 24（隐藏「从连接中学习」死开关，恢复 v26.12.1 rebase 时丢失的隐藏行）；25（经典底栏隐藏时 FAB 容器反向补偿，恢复 .85 完整常驻）；26（侧边栏「分流连接」移到可选仪表盘之前，紧贴自定义路由下方）；27（底栏/FAB 单一进度一体平移，supersede 补丁 25 运动模型）；28（滚动迟滞+切换锁定+短列表常驻）；29（FAB 解锚底栏，其他 AI 提交 formal 后补录，supersede 补丁 27 锚定定位） |
 
 改编要点（只列与 v26.12.1 版补丁文件的差异）：
 - **00a**：等效 CRLF→LF 转换（新底包 strings.xml 仍是 CRLF，按新底包重新生成）。
@@ -739,6 +742,56 @@ Stopped 触发隐藏、Connected 再显示，一次切换一次「藏→现」�
 
 ---
 
+## 29-fab-deanchored-from-bottom-bar.patch（正式版修复 26.12.1.8：FAB 解锚底栏）
+
+4 个文件，+78 / -46（另有 workflow 与 nb4a.properties 版本升 26.12.1.8 / 2686
+两个身份文件不进补丁）。来源：用户 2026-12-06 真机反馈 26.12.1.7 上滑再下滑仍有
+录屏中的抖动，让其他 AI 修改；该会话直接提交 formal `2b94ef63`（父 `2cd1f0ae`），
+CI run 47651196441 成功。本补丁由补丁库同步时从该提交的 diff 补录生成，未改动
+其代码。
+
+成因（其他 AI 定位，commit message 原文要点）：CoordinatorLayout 在每次 pre-draw
+把锚定 FAB 容器按底栏平移后的 rect 重新 offset，晚一帧；且静止隐藏 delta 是从
+这个已偏移的 top 量出来的，hide→show 反向时按钮跳。补丁 27 的锚定+反向补偿
+（fabContainerTranslationY = -barTranslationY + (1-progress)·hiddenDelta）正是
+被这一帧延迟污染的路径；补丁 28 的迟滞只减少触发次数，治不了单次反向的跳变。
+
+做法：
+- layout_main.xml：fab_container 去掉 layout_anchor=@id/stats 与
+  layout_anchorGravity，改 layout_gravity=bottom|center_horizontal，布局位置
+  固定在凹槽位，不再是底栏的锚定子 view。
+- MainActivity.syncFabPositionForBottomBar：updateLp 改 anchorId=NO_ID、
+  gravity=BOTTOM|CENTER_HORIZONTAL、bottomMargin =
+  BottomBarMotion.notchBottomMarginPx(barBottomMargin, barHeight, fabHeight)
+  （容器中心对齐底栏静止顶边）；几何只用布局值算（parentH - margin - fabH），
+  不再读可能晚一帧的 live top；hiddenDelta 仍动画中途不重算、静止重算；
+  translationY 改 fabTranslationY(progress, hiddenDelta) =
+  (1-progress)·hiddenDelta，与底栏同一进度同一曲线。
+- BottomBarMotion：删 fabContainerTranslationY，新增 fabTranslationY 与
+  notchBottomMarginPx（coerceAtLeast(0)）。
+- MainActivity 新增 fabContainer layout-change 监听：自身高度变化（首帧布局、
+  缩放）时 post 重新 sync 定位。
+- 单测：一体平移用例改断言 bar/fab 各自 (1-progress)·offset；新增
+  fabTranslation 与底栏 translation 无关、notch margin 居中两用例。
+
+与 27/28 的关系：supersede 补丁 27 的锚定定位模型（锚定+取消底栏平移），保留
+补丁 27 的单一进度动画器、两静止位（凹槽位/底部完整位）、240/200ms
+FastOutSlowIn；补丁 28 全部保留（滚动迟滞、切换锁定、内容冻结、几何固定、
+短列表常驻、测试去重，StatsBar 未动）；补丁 22/23/24/26 不动，全局动效保持关。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/res/layout/layout_main.xml | fab_container 解锚，bottom|center_horizontal 固定重力 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | 固定凹槽 margin 定位、布局值几何、fabTranslationY、高度变化监听 |
+| app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt | fabTranslationY + notchBottomMarginPx，删锚定补偿函数 |
+| app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt | 一体平移断言改写 + 解锚独立性/notch margin 用例 |
+
+真机验收：长列表上滑再下滑（含 hide→show 反向）图标不跳不抖；连接中切换代理
+底栏图标不动；短列表常驻；断开图标完整停最底部、连接升入凹槽；手动停止正常
+滑下。待用户装 26.12.1.8 确认。
+
+---
+
 ## 拆分说明（成功拆分的 hunk）
 
 - **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
@@ -1000,3 +1053,17 @@ Stopped 触发隐藏、Connected 再显示，一次切换一次「藏→现」�
   com.ownbox.fork、应用名 MyBox、versionName 26.12.1.7、versionCode 2685、
   证书 a9094d2f、仅 lib/arm64-v8a/libgojni.so。`verify_dex.py` 对 26.12.1.6：
   0 findings（174 个变更方法检查干净），BottomBarMotion$ScrollState/ScrollResult 与切换锁方法在场；DEX 标记 motionIntensity / expandFromButton / commitVisible / commitHidden / motion_effect_level / bottom_bar_style / renderSubscriptionInfo / groupTrafficProgress 缺席，subscriptionUpdateConnectionMode / balancerLearnFromConnections 在场。未真机测试，待用户装机验收上下滑不抖、切换不抖、短列表常驻。
+
+- **26.12.1.8 补丁 29 复验（2026-12-06，补丁库同步）**：用户反馈 26.12.1.7
+  上滑再下滑仍抖，其他 AI 直接提交 formal `2b94ef63`（父 `2cd1f0ae`）出
+  26.12.1.8 / 2686，CI run 47651196441 成功。补丁 29 从该提交 diff 补录
+  （4 代码文件 +78 / -46；workflow/nb4a 版本身份不进补丁）：FAB 容器解锚
+  底栏、固定 bottom-gravity 凹槽位、translationY 只随同一进度，supersede
+  补丁 27 锚定定位，补丁 28 迟滞/切换锁定/短列表常驻不变。本地正式树已同步
+  至 `2b94ef63` 状态（6 文件逐文件增删行数与远端提交一致）。31 块补丁对全新
+  .25-preview 底包逐块 `git apply --check` 后贴上全部成功，与正式版树仅差
+  9 个身份文件（workflow、Constants.kt、OwnBoxWidgetProvider.kt、
+  OwnBoxWidgets.kt、values/strings.xml、values-zh-rCN/strings.xml、
+  shortcuts.xml、DashboardManagerTest.kt、nb4a.properties），集合未变；
+  底包→补丁集规模 125 文件、+10522 / -5373。未重建 APK（.8 已由 CI 构建，
+  用户已有）；未真机测试，待用户验收反向滑动不抖。

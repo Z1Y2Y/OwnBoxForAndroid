@@ -1,0 +1,191 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+index 2febecf..31c2528 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+@@ -129,6 +129,13 @@ class MainActivity : ThemedActivity(),
+                 syncFabPositionForBottomBar()
+             }
+         }
++        // Patch 29: the FAB is no longer anchored to the bar, so re-place it
++        // whenever its own measured height changes (first layout, scale).
++        binding.fabContainer.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
++            if ((bottom - top) != (oldBottom - oldTop) && !isDestroyed && !isFinishing) {
++                binding.fabContainer.post { syncFabPositionForBottomBar() }
++            }
++        }
+         val bottomFactor = UiScaleManager.bottomBarFactor()
+         if (bottomFactor != 1.0f) {
+             binding.fabContainer.scaleX = bottomFactor
+@@ -1141,39 +1148,44 @@ class MainActivity : ThemedActivity(),
+             if (binding.fab.compatElevation != targetFabElev) binding.fab.compatElevation = targetFabElev
+             val targetProgElev = dp(1).toFloat()
+             if (binding.fabProgress.elevation != targetProgElev) binding.fabProgress.elevation = targetProgElev
++            // Patch 29: fixed (non-anchored) layout position at the notch.
++            // Anchoring to the bar let CoordinatorLayout re-offset the FAB to
++            // the bar's translated rect one frame late on every pre-draw,
++            // which is what made the button shake on scroll reversals.
++            val fabH = binding.fabContainer.height.takeIf { it > 0 } ?: dp(72)
++            val barH = binding.stats.height.takeIf { it > 0 } ?: dp(60)
++            val notchBottomMargin = BottomBarMotion.notchBottomMarginPx(
++                barBottomMarginPx = binding.stats.currentBottomMarginPx(),
++                barHeightPx = barH,
++                fabContainerHeightPx = fabH,
++            )
+             updateLp(
+-                anchorId = R.id.stats,
+-                anchorGravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+-                gravity = Gravity.NO_GRAVITY,
++                anchorId = View.NO_ID,
++                anchorGravity = Gravity.NO_GRAVITY,
++                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+                 leftMargin = 0,
+                 rightMargin = 0,
+-                bottomMargin = 0,
++                bottomMargin = notchBottomMargin,
+             )
+-            // Patch 27 (supersedes patch 25's discrete compensation):
+-            // StatsBar owns one progress animator. Every frame, place the
+-            // FAB from that same progress: notch position when shown, and
+-            // a complete bottom rest position when hidden. This follows
+-            // NekoBox's anchored-FAB idea without letting BottomAppBar
+-            // Behavior or FAB show/hide scaling move it independently.
+-            val effectiveFabHeight =
+-                binding.fabContainer.height * binding.fabContainer.scaleY
+-            val notchVisualTop = binding.fabContainer.top +
+-                (binding.fabContainer.height - effectiveFabHeight) / 2f
++            // Geometry from layout values only (never the live top, which can
++            // lag a frame behind a margin change).
++            val effectiveFabHeight = fabH * binding.fabContainer.scaleY
++            val parentH = binding.coordinator.height
++            val notchVisualTop = (parentH - notchBottomMargin - fabH) +
++                (fabH - effectiveFabHeight) / 2f
+             val computedHiddenDelta = BottomBarMotion.hiddenDeltaPx(
+-                parentHeightPx = binding.coordinator.height,
++                parentHeightPx = parentH,
+                 notchVisualTopPx = notchVisualTop,
+                 effectiveFabHeightPx = effectiveFabHeight,
+                 bottomGapPx = (binding.stats.currentNavBottomInsetPx() + dp(12)).toFloat(),
+             )
+             if (fabHiddenDeltaPx == null || !binding.stats.isVisibilityAnimating()) {
+-                // Recalculate at rest/endpoints (layout, insets, height);
+-                // keep the captured delta through a reversal so the FAB
+-                // height never jumps mid-animation.
++                // Recalculate at rest; keep the captured delta through a
++                // mid-flight reversal so the curve never changes scale.
+                 fabHiddenDeltaPx = computedHiddenDelta
+             }
+-            val desiredTransY = BottomBarMotion.fabContainerTranslationY(
++            val desiredTransY = BottomBarMotion.fabTranslationY(
+                 progress = binding.stats.currentVisibilityProgress,
+-                barTranslationY = binding.stats.translationY,
+                 hiddenDeltaPx = fabHiddenDeltaPx ?: computedHiddenDelta,
+             )
+             lastFabScrollTransY = desiredTransY
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
+index 4f7c34e..d3dba4c 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
+@@ -168,18 +168,31 @@ internal object BottomBarMotion {
+     }
+ 
+     /**
+-     * The FAB container is anchored to the bar, so its layout position moves
+-     * by [barTranslationY]. This translation cancels that anchor movement
+-     * except for [hiddenDeltaPx], leaving the FAB screen position at
+-     * notch + (1 - progress) * hiddenDeltaPx.
++     * Patch 29: the FAB container is no longer a CoordinatorLayout anchor
++     * child of the bar. CoordinatorLayout re-offsets anchored children to
++     * the anchor's *translated* rect on every pre-draw, one frame after the
++     * animator wrote the bar's translation, and the at-rest hidden delta was
++     * measured from that already-shifted top. Both made the FAB jump when a
++     * scroll reversal started a new slide. The container now has a fixed
++     * layout position (the notch) and this is its only movement:
++     * (1 - progress) * [hiddenDeltaPx] below the notch, driven by the same
++     * progress and curve as the bar.
+      */
+-    fun fabContainerTranslationY(
+-        progress: Float,
+-        barTranslationY: Float,
+-        hiddenDeltaPx: Float,
+-    ): Float {
+-        return -barTranslationY +
+-            (1f - progress.coerceIn(0f, 1f)) * hiddenDeltaPx.coerceAtLeast(0f)
++    fun fabTranslationY(progress: Float, hiddenDeltaPx: Float): Float {
++        return (1f - progress.coerceIn(0f, 1f)) * hiddenDeltaPx.coerceAtLeast(0f)
++    }
++
++    /**
++     * Bottom margin that puts the FAB container's centre on the bar's
++     * resting top edge (the notch), for a bottom-gravity container.
++     */
++    fun notchBottomMarginPx(
++        barBottomMarginPx: Int,
++        barHeightPx: Int,
++        fabContainerHeightPx: Int,
++    ): Int {
++        return (barBottomMarginPx + barHeightPx - fabContainerHeightPx / 2)
++            .coerceAtLeast(0)
+     }
+ 
+     /**
+diff --git a/app/src/main/res/layout/layout_main.xml b/app/src/main/res/layout/layout_main.xml
+index 3426b0d..e47d747 100644
+--- a/app/src/main/res/layout/layout_main.xml
++++ b/app/src/main/res/layout/layout_main.xml
+@@ -330,8 +330,7 @@
+             android:clipChildren="false"
+             android:clipToPadding="false"
+             android:elevation="10dp"
+-            app:layout_anchor="@id/stats"
+-            app:layout_anchorGravity="top|center_horizontal">
++            android:layout_gravity="bottom|center_horizontal">
+ 
+             <!-- We double trackThickness as half of it will be invisible -->
+             <com.google.android.material.progressindicator.CircularProgressIndicator
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt b/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
+index 64f19b4..03c71d8 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
+@@ -70,21 +70,30 @@ class BottomBarMotionTest {
+         val hiddenDelta = 56f
+         for (progress in listOf(0f, 0.25f, 0.5f, 0.75f, 1f)) {
+             val barY = BottomBarMotion.barTranslationY(progress, hiddenOffset)
+-            val fabContainerY = BottomBarMotion.fabContainerTranslationY(
+-                progress,
+-                barY,
+-                hiddenDelta,
+-            )
+-            // Anchor movement (barY) + container translation must leave the
+-            // FAB exactly (1 - progress) * hiddenDelta below the notch.
+-            assertEquals(
+-                (1f - progress) * hiddenDelta,
+-                barY + fabContainerY,
+-                0.001f,
+-            )
++            val fabY = BottomBarMotion.fabTranslationY(progress, hiddenDelta)
++            // Same progress drives both: shown = both at rest, hidden = both
++            // at their full offset, linear in between (same curve).
++            assertEquals((1f - progress) * hiddenOffset, barY, 0.001f)
++            assertEquals((1f - progress) * hiddenDelta, fabY, 0.001f)
+         }
+     }
+ 
++    @Test
++    fun fabTranslationIsIndependentOfBarTranslation() {
++        // Patch 29: FAB position depends only on progress + delta, never on
++        // the bar's current translation, so a mid-slide reversal is smooth.
++        assertEquals(28f, BottomBarMotion.fabTranslationY(0.5f, 56f), 0.001f)
++        assertEquals(0f, BottomBarMotion.fabTranslationY(1.2f, 56f), 0.001f)
++        assertEquals(56f, BottomBarMotion.fabTranslationY(-0.1f, 56f), 0.001f)
++    }
++
++    @Test
++    fun notchMarginCentresFabOnBarTopEdge() {
++        // bar 0 margin, 80 tall, fab container 72 tall -> centre 80 from bottom
++        assertEquals(44, BottomBarMotion.notchBottomMarginPx(0, 80, 72))
++        assertEquals(0, BottomBarMotion.notchBottomMarginPx(0, 10, 72))
++    }
++
+     @Test
+     fun hiddenDeltaKeepsFabCompleteAboveBottomGap() {
+         val parentHeight = 1000

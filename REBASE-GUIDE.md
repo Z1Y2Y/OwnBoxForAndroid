@@ -1,7 +1,7 @@
 # 换底包操作手册（OwnBox 补丁集 rebase 指南）
 
 本手册讲：上游 OwnBox 出新版时，如何把 MyBox 的 15 项移植改动 + 正式版修复/撤销
-补丁（15–28）贴到新底包上，不用从头重做。
+补丁（15–29）贴到新底包上，不用从头重做。
 
 - 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.12.1.25-preview**，
   commit `b4a92bc1`（2026-12-06 由 v26.12.1 稳定版 `1e1e4731` 跟进 preview 线
@@ -9,19 +9,20 @@
 - .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
   commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
-- 正式版修复后状态：26.12.1.7 / 2685，formal 分支 HEAD `2cd1f0ae`
-  （补丁 28 底栏滚动迟滞+切换锁定，只改判定/锁定层；补丁 27 单一进度一体
-  平移不变，设计参考 NekoBoxForAndroid 1.4.2-rev-24，见 README 补丁 27/28 节。
+- 正式版修复后状态：26.12.1.8 / 2686，formal 分支 HEAD `2b94ef63`
+  （补丁 29 FAB 解锚底栏，由其他 AI 会话直接提交 formal 后补录进补丁集；
+  supersede 补丁 27 锚定定位，补丁 28 滚动迟滞+切换锁定不变，设计参考
+  NekoBoxForAndroid 1.4.2-rev-24，见 README 补丁 27/28/29 节。
   26.12.1.3 / 2681 真机启动失败：补丁 13 的 DNS reject 规则带
   route-only `disable_cache`，被 sing-box alpha.16 严格解码拒绝；修复已折进补丁 13）
-  （15、16、17、18、19、20、21、22、23、24、25、26、27、28 十四块补丁，见第 0 节；另有 00b、00c 两个前置补丁）
+  （15、16、17、18、19、20、21、22、23、24、25、26、27、28、29 十五块补丁，见第 0 节；另有 00b、00c 两个前置补丁）
 - 补丁目录：`~/workspace/ownbox/patches/`（本文件同目录）
-- 要求原文：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用 + 第 16–25 项）
+- 要求原文：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用 + 第 16–26 项）
 
 ## 0. 补丁一览与顺序
 
 按顺序贴（文件名即顺序）。00a 必须最先；00 是测试版身份，正式版见第 5 节；
-15、16、17、18、19、20、21、22、23、24、25、26、27、28 是正式版修复/撤销，必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 的顺序贴。
+15、16、17、18、19、20、21、22、23、24、25、26、27、28、29 是正式版修复/撤销，必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29 的顺序贴。
 
 | 顺序 | 补丁 | 对应要求 | 说明 |
 |---|---|---|---|
@@ -56,10 +57,11 @@
 | 29 | 26-drawer-connections-order.patch | 正式版调整 26.12.1.5 | 2 文件：侧边栏 `nav_connections` 移到可选 `nav_dashboard` 之前，紧贴自定义路由下方；同步顺序契约测试 |
 | 30 | 27-bottom-bar-fab-unified-motion.patch | 正式版优化 26.12.1.6（要求 24） | 4 文件：StatsBar 单一 ValueAnimator 进度（显示 240ms/隐藏 200ms/FastOutSlowIn）一体平移底栏与 FAB，Connecting/Stopping 保持目标，Behavior slide/hide-on-scroll 与 FAB show/hide 缩放禁用；supersede 补丁 25 运动模型；BottomBarMotion 数学+单测 |
 | 31 | 28-bottom-bar-scroll-hysteresis-switch-lock.patch | 正式版修复 26.12.1.7（要求 25） | 6 文件：滚动判定迟滞（隐藏 32dp/显示 20dp/fling 显示 40dp/400ms 方向锁/64dp 破锁/到顶与不可滚动强制显示，短列表常驻），切换锁定窗口吸收 reload 中间态 Stopped（6000ms 超时、手动停止豁免），内容冻结，status_title/status_ip 几何固定，silent 测试三路去重 |
+| 32 | 29-fab-deanchored-from-bottom-bar.patch | 正式版修复 26.12.1.8（要求 26） | 4 文件：FAB 容器解锚底栏（layout_gravity bottom|center 固定凹槽位），translationY=(1-progress)·hiddenDelta 只随同一进度，几何只用布局值；supersede 补丁 27 锚定定位，补丁 28 不变；其他 AI 提交 formal 后补录 |
 
 无 12 号补丁：要求 12（连接时间）底包→test6 净 diff 为 0（.24 自带，test6 恢复），
 换底包时无需操作。无 15 号补丁：要求 15（从连接中学习）已搁置，见 README。
-15、16、17、18、19、20、21、22、23、24、25、26、27、28 不是要求编号，是正式版修复/撤销补丁（26.11.24.1 / 26.11.24.2 / 26.11.24.3 / 26.11.24.4 / 26.11.24.5 / 26.12.1 / 26.12.1.1 / 26.12.1.2 / 26.12.1.3 / 26.12.1.5 / 26.12.1.6 / 26.12.1.7），
+15、16、17、18、19、20、21、22、23、24、25、26、27、28、29 不是要求编号，是正式版修复/撤销补丁（26.11.24.1 / 26.11.24.2 / 26.11.24.3 / 26.11.24.4 / 26.11.24.5 / 26.12.1 / 26.12.1.1 / 26.12.1.2 / 26.12.1.3 / 26.12.1.5 / 26.12.1.6 / 26.12.1.7 / 26.12.1.8），
 正式版身份（包名/应用名/版本号）不含在内，见第 5 节。
 
 ## 1. 拉新版上游
@@ -91,7 +93,8 @@ for p in 00a-strings-crlf-to-lf 00b-versioncode-override 00c-arm64-only-splits \
          22-revert-bottom-bar-styles 23-revert-motion-intensity \
          24-hide-learn-switch 25-fab-classic-compensation \
          26-drawer-connections-order 27-bottom-bar-fab-unified-motion \
-         28-bottom-bar-scroll-hysteresis-switch-lock; do
+         28-bottom-bar-scroll-hysteresis-switch-lock \
+         29-fab-deanchored-from-bottom-bar; do
   echo "== $p =="
   git apply --check "$PATCHES/$p.patch" || { echo "$p 贴不上，先停下处理冲突"; break; }
   git apply "$PATCHES/$p.patch"
@@ -190,10 +193,10 @@ git status --short | head -30
    是否都有对应改动（对照表见同目录 `README.md`），没有文件被漏贴、没有多余改动。
    可用 `git diff --stat <新底包> HEAD` 看改动规模是否与旧的底包→test6 规模
    （102 文件、+9089 / -3883）大致相当；明显偏小说明有块没贴上，明显偏大说明
-   混入了无关改动。贴了 15、16、17、18、19、20、21、22、23、24、25、26、27、28 十四块后，规模应与底包→正式版 26.12.1.7
-   （125 文件、+10496 / -5380，补丁集部分）大致相当；与正式版树对比时，仅 9 个正式版身份文件
+   混入了无关改动。贴了 15、16、17、18、19、20、21、22、23、24、25、26、27、28、29 十五块后，规模应与底包→正式版 26.12.1.8
+   （125 文件、+10522 / -5373，补丁集部分）大致相当；与正式版树对比时，仅 9 个正式版身份文件
    可以不同（见 README“校验结果”），其余文件必须一致。
-   **最严的校验**：把 29 块补丁按顺序贴到全新底包副本上，再与 rebase 工作树
+   **最严的校验**：把 31 块补丁按顺序贴到全新底包副本上，再与 rebase 工作树
    `diff -r`——应当仅差 9 个正式版身份文件；多出任何差异都说明某块补丁文件
    与实际改动不一致（v26.12.1 这次就是这么验出来的）。
 2. **DEX 检查**：构建出 APK 后跑 `~/workspace/adfinger/verify_dex.py`
