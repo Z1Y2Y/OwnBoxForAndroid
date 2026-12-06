@@ -10,8 +10,9 @@
 - .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
   commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
-- 正式版修复后状态：26.12.1.9 / 2687，formal 分支 HEAD `f37004c1`（父 `2b94ef63`；
-  代码 rebase 完成后工作流版本升级待权限，见第 3 节第 6 条）
+- 正式版修复后状态：26.12.1.9 / 2687，formal 分支 HEAD `4e9e342b`（链：`2b94ef63`
+  → `f37004c1` rebase → `3b096681` 工作流版本期望 → `4e9e342b` nb4a 身份修正），
+  CI run 47678144990 成功，APK `MyBox-26.12.1.9-arm64-v8a`（SHA256 a454f21a…d5d4cdb）
   （补丁 29 FAB 解锚底栏由其他 AI 会话直接提交 formal 后补录；supersede 补丁 27
   锚定定位，补丁 28 滚动迟滞+切换锁定不变，设计参考 NekoBoxForAndroid 1.4.2-rev-24，
   见 README 补丁 27/28/29 节。26.12.1.3 / 2681 真机启动失败：补丁 13 的 DNS reject
@@ -201,6 +202,14 @@ git status --short | head -30
   3. **上游 .26 的“清理不可用节点”是纯新增**：`ConfigurationFragment` 只改对话框
      里的批量删除 + 刷新节点数卡片，与补丁 28 的滚动透传不同区，不需改编；契约测试
      `SpeedTestAndroidContractTest` 上游同步放宽了断言，跟着底包走即可。
+  4. **rebase 时把上游 nb4a.properties 带进正式版 = 白跑一轮 CI**：formal 第一版
+     rebase 提交里 nb4a 仍是 `com.ownbox.app` / `26.12.1.27`，而 applicationId 由
+     `buildSrc/.../Helpers.kt` 读根目录 `nb4a.properties` 的 PACKAGE_NAME 生成，
+     所以编译、签名、DEX 全过，只在最后的 APK 身份自检报
+     `Unexpected package (com.ownbox.app); expected com.ownbox.fork`（同时 versionName
+     也会对不上）。dispatch 前先 `git diff <新底包> HEAD -- nb4a.properties`，确认
+     只剩 PACKAGE_NAME / VERSION_NAME 两类改动（VERSION_CODE 保留上游值、靠
+     `-PoverrideVersionCode` 覆盖）。
 
 ## 4. 跑验包检查
 

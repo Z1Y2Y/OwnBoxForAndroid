@@ -175,12 +175,22 @@ SINGBOX_VERSION 升 **v1.15.0-alpha.17**）。正式版状态：**26.12.1.9 / 26
 `EXPECTED_VERSION_CODE`、`FINAL_APK` 名、artifact 名、summary）按惯例同步升到
 26.12.1.9 / 2687。
 
-**风险/阻塞（2026-12-07）**：`.github/workflows/*` 的改动被 GitHub 拒绝——Pickle 的
-GitHub App 安装没有 `workflows` 权限（`git push` 与 Contents API 都返回
-`refusing to allow a GitHub App to create or update workflow ... without workflows
-permission`）。因此 `f37004c1` 只含代码 rebase（工作流文件仍是 26.12.1.8 / 2686 的旧
-版），工作流的版本升级与随后的正式版构建要等用户授予该权限（或由用户自行改这 10 行）
-后再做。授予后只差一个小提交 + 一次 workflow_dispatch。
+**最终结果（2026-12-07）**：formal `4e9e342b`（链：`2b94ef63` → `f37004c1` rebase →
+`3b096681` 工作流版本期望（用户推的） → `4e9e342b` nb4a 身份修正）。CI run
+**47678144990** 成功（LibCore alpha.17、单元测试、APK 自检均过），artifact
+`MyBox-26.12.1.9-arm64-v8a`，APK 23,446,432 字节，SHA256
+`a454f21a5b7369d0c1c97e8eef9cc5402e4e74f535f266698c380c465d5d4cdb`；包名
+com.ownbox.fork、应用名 MyBox、versionName 26.12.1.9、versionCode 2687、证书
+a9094d2f、仅 lib/arm64-v8a/libgojni.so。**未真机测试**，待用户装上验收。
+
+**踩坑（本轮唯一一次回炉）**：rebase 提交把上游的 `nb4a.properties` 一起带进了正式版
+（PACKAGE_NAME=com.ownbox.app、VERSION_NAME=26.12.1.27）。applicationId 由
+`buildSrc/src/main/kotlin/Helpers.kt:153/158` 读根目录 `nb4a.properties` 的
+PACKAGE_NAME 生成，所以首轮 CI（run 47676838644）编译、签名、DEX 全过，只在最后的
+身份自检被 `Unexpected package (com.ownbox.app); expected com.ownbox.fork` 拦下。
+**教训：换底包时先确认提交树里 nb4a.properties 的 PACKAGE_NAME / VERSION_NAME 已是
+正式版值，再 dispatch**（可先 `git diff <新底包> HEAD -- nb4a.properties` 看是否只有
+package/version 两类改动）。
 
 ## 00a-strings-crlf-to-lf.patch（前置，非要求）
 
@@ -1134,7 +1144,7 @@ FastOutSlowIn；补丁 28 全部保留（滚动迟滞、切换锁定、内容冻
   按顺序对全新 v26.12.1.27-preview 底包（`3eebbc85`）逐块 `git apply --check` → `git apply`，
   **全部成功，零冲突、零 .rej**；本轮补丁内容唯一的改动是 09 的版本化目录名
   alpha.16 → alpha.17（8 处路径行），没有任何 hunk 需要改编。
-- 全贴后与正式版 26.12.1.9 树（formal `f37004c1`）对比：仅差 9 个正式版身份文件
+- 全贴后与正式版 26.12.1.9 树（formal `4e9e342b`）对比：仅差 9 个正式版身份文件
   （`.github/workflows/test1-artifact-only.yml`、`Constants.kt`、`OwnBoxWidgetProvider.kt`、
   `OwnBoxWidgets.kt`、`values/strings.xml`、`values-zh-rCN/strings.xml`、`shortcuts.xml`、
   `DashboardManagerTest.kt`、`nb4a.properties`），与 .25-preview 那轮集合完全一致。
@@ -1145,10 +1155,21 @@ FastOutSlowIn；补丁 28 全部保留（滚动迟滞、切换锁定、内容冻
   全部 ok（0.02s 级）；`libcore` 在 alpha.17 下 `go mod tidy` + `go build ./...` 通过，
   `go test ./protocol/appsticky ./protocol/autoselect ./protocol/loadbalance ./protocol/urltest`
   全部 ok（urltest 10.5s）。即 alpha.17 的依赖上抬不需要改 libcore 或两个补丁。
-- 未做：正式版 APK 构建。`.github/workflows/*` 的版本升级被 GitHub 拒绝（Pickle 的
-  GitHub App 无 `workflows` 权限，`git push` 与 Contents API 均 403），工作流仍是
-  26.12.1.8 / 2686 的期望值，无法直接对 26.12.1.9 出包。授予权限（或用户自改那 10 行）
-  后只差：① 一个小提交把 `test1-artifact-only.yml` 的 `-PoverrideVersionCode`、
-  `EXPECTED_VERSION_NAME/CODE`、`FINAL_APK`、artifact 名、summary 改成 26.12.1.9 / 2687；
-  ② `gh workflow run test1-artifact-only.yml --ref formal`。
-- 未真机测试。
+- 正式版 APK：CI run **47678144990** 成功（head `4e9e342b`；LibCore alpha.17、
+  `app:testPreviewDebugUnitTest`、APK 自检均过），artifact `MyBox-26.12.1.9-arm64-v8a`
+  （id 16000410836）。APK 23,446,432 字节，SHA256
+  `a454f21a5b7369d0c1c97e8eef9cc5402e4e74f535f266698c380c465d5d4cdb`（与 CI 的
+  sha256sums.txt 一致），包名 com.ownbox.fork、LABEL MyBox、versionName 26.12.1.9、
+  versionCode 2687、证书 a9094d2f…616bf、仅 lib/arm64-v8a/libgojni.so（42,353,168 字节）。
+  DEX/资源抽查：motionEffectLevel / MotionIntensityDialog / bottom_bar_style /
+  motion_effect_level / motion_intensity / renderSubscriptionInfo /
+  groupTrafficProgress 均 0；subscriptionUpdateConnectionMode、appIconSettings /
+  AppIconManager、timeStamp2Text、countryMatchMode、legacyStrategy、stickyByApp、
+  BottomBarMotion、fabTranslationY 均在位；AndroidManifest 无 com.ownbox.app / 26.12.1.27。
+- 首轮 CI run 47676838644 失败（`Unexpected package (com.ownbox.app)`）：rebase 提交把上游
+  `nb4a.properties` 带进了正式版，`4e9e342b` 已修正；失败轮已按惯例删除，只留成功轮。
+- 工作流残余：使用时用户已把 `.github/workflows/test1-artifact-only.yml` 升到
+  26.12.1.9 / 2687（`3b096681`，9 行）；该文件第 5 行的底包注释仍写
+  v26.12.1.25-preview（b4a92bc1），纯注释、不影响构建。`preview.yml` / `release.yml`
+  的上游 dependabot 版本上抬因 App 无 `workflows` 权限未推，与出包无关。
+- 未真机测试，待用户装机验收。
