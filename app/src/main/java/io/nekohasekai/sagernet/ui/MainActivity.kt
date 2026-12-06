@@ -335,10 +335,13 @@ class MainActivity : ThemedActivity(),
                     }
                 }
                 state == BaseService.State.Stopping -> {
+                    // Patch 28: manual stop must not enter the switch lock.
+                    binding.stats.markManualStopIntent()
                     SagerNet.stopService()
                     resyncServiceStateAsync()
                 }
                 state.canStop -> {
+                    binding.stats.markManualStopIntent()
                     SagerNet.stopService()
                     if (connection.service == null) {
                         changeState(BaseService.State.Stopped, animate = true)
@@ -1321,8 +1324,8 @@ class MainActivity : ThemedActivity(),
         (fragment as? ConfigurationFragment)?.refreshProfileState()
     }
 
-    fun driveBottomBar(scrollDy: Int) {
-        binding.stats.onListScrolled(scrollDy)
+    fun driveBottomBar(scrollDy: Int, touch: Boolean, atTop: Boolean, scrollable: Boolean) {
+        binding.stats.onListScrolled(scrollDy, touch, atTop, scrollable)
     }
 
     fun openConnectionsWithSearch(query: String) {

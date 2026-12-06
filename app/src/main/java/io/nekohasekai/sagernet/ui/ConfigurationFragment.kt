@@ -5724,28 +5724,65 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         private fun setupBottomBarScrollDriver() {
             val mainActivity = activity as? MainActivity ?: return
+
+            // Patch 28: feed the hysteresis machine everything it needs —
+            // dy, touch-drag vs fling, at-top, and whether the list can
+            // scroll at all. A list that fits one screen (few nodes) is
+            // not scrollable, which force-shows the bar instead of letting
+            // distance thresholds strand it hidden.
+            fun notifyListState(dy: Int, touch: Boolean) {
+                val atTop = !configurationListView.canScrollVertically(-1)
+                val scrollable = configurationListView.canScrollVertically(-1) ||
+                    configurationListView.canScrollVertically(1)
+                mainActivity.driveBottomBar(dy, touch, atTop, scrollable)
+            }
+
+            var dragging = false
             configurationListView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    dragging = newState == RecyclerView.SCROLL_STATE_DRAGGING
+                }
+
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                    if (dy != 0) mainActivity.driveBottomBar(dy)
+                    if (dy != 0) notifyListState(dy, touch = dragging)
                 }
             })
 
-            val touchSlop = ViewConfiguration.get(requireContext()).scaledTouchSlop
-            var lastRawY = 0f
+            // Data changes can shrink a long list into a short one (group
+            // switch, search, deletions): re-evaluate after layout so the
+            // bar comes back immediately instead of waiting for a scroll
+            // that can no longer happen.
+            adapter?.registerAdapterDataObserver(object : RecyclerView.AdapterDataObserver() {
+                override fun onChanged() {
+                    scheduleListStateNotify()
+                }
+
+                override fun onItemRangeInserted(positionStart: Int, itemCount: Int) {
+                    scheduleListStateNotify()
+                }
+
+                override fun onItemRangeRemoved(positionStart: Int, itemCount: Int) {
+                    scheduleListStateNotify()
+                }
+
+                override fun onItemRangeMoved(fromPosition: Int, toPosition: Int, itemCount: Int) {
+                    scheduleListStateNotify()
+                }
+
+                private fun scheduleListStateNotify() {
+                    configurationListView.post { notifyListState(dy = 0, touch = true) }
+                }
+            })
+            configurationListView.post { notifyListState(dy = 0, touch = true) }
+
+            // Short-list touch fallback, repurposed: touching a list that
+            // cannot scroll only re-asserts the force-show, it no longer
+            // drives hide/show by finger distance.
             configurationListView.setOnTouchListener { recyclerView, event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> lastRawY = event.rawY
-                    MotionEvent.ACTION_MOVE -> {
-                        val cannotScroll = !recyclerView.canScrollVertically(-1) &&
-                                !recyclerView.canScrollVertically(1)
-                        if (cannotScroll) {
-                            val fingerDy = event.rawY - lastRawY
-                            if (abs(fingerDy) >= touchSlop) {
-                                mainActivity.driveBottomBar(-fingerDy.toInt())
-                                lastRawY = event.rawY
-                            }
-                        }
-                    }
+                if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+                    val cannotScroll = !recyclerView.canScrollVertically(-1) &&
+                        !recyclerView.canScrollVertically(1)
+                    if (cannotScroll) notifyListState(dy = 0, touch = true)
                 }
                 false
             }
