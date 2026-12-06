@@ -74,6 +74,7 @@ import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SubscriptionBean
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
 import io.nekohasekai.sagernet.databinding.LayoutMainBinding
+import io.nekohasekai.sagernet.widget.BottomBarMotion
 import io.nekohasekai.sagernet.utils.Theme
 import io.nekohasekai.sagernet.utils.LandingIpManager
 import io.nekohasekai.sagernet.utils.UiScaleManager
@@ -1080,6 +1081,8 @@ class MainActivity : ThemedActivity(),
     }
 
     private var lastFabScrollTransY: Float = 0f
+    private var fabHiddenDeltaPx: Float? = null
+    private var fabHidePending = false
 
     private fun applyBottomBarLayoutStyle() {
         // 补丁 22：底部控制栏样式已撤销（设置项已删），写死经典凹槽样式（2）。
@@ -1143,17 +1146,48 @@ class MainActivity : ThemedActivity(),
                 rightMargin = 0,
                 bottomMargin = 0,
             )
-            // 补丁 25：经典样式下 FAB 容器锚定底栏顶部，底栏隐藏（断开/滚动）
-            // 时容器随底栏 translationY 下沉，只剩上半圆。.85 的 FAB 带
-            // Behavior 补偿、底栏滑下后完整常驻；这里给容器做反向补偿
-            // -stats.translationY 回到 .85 位置，底栏显隐逻辑本身不动。
-            val desiredTransY = -binding.stats.translationY
-            if (lastFabScrollTransY != desiredTransY || binding.fabContainer.translationY != desiredTransY) {
-                lastFabScrollTransY = desiredTransY
-                binding.fabContainer.animate().cancel()
+            // Patch 27 (supersedes patch 25's discrete compensation):
+            // StatsBar owns one progress animator. Every frame, place the
+            // FAB from that same progress: notch position when shown, and
+            // a complete bottom rest position when hidden. This follows
+            // NekoBox's anchored-FAB idea without letting BottomAppBar
+            // Behavior or FAB show/hide scaling move it independently.
+            val effectiveFabHeight =
+                binding.fabContainer.height * binding.fabContainer.scaleY
+            val notchVisualTop = binding.fabContainer.top +
+                (binding.fabContainer.height - effectiveFabHeight) / 2f
+            val computedHiddenDelta = BottomBarMotion.hiddenDeltaPx(
+                parentHeightPx = binding.coordinator.height,
+                notchVisualTopPx = notchVisualTop,
+                effectiveFabHeightPx = effectiveFabHeight,
+                bottomGapPx = binding.stats.currentNavBottomInsetPx() + dp(12),
+            )
+            if (fabHiddenDeltaPx == null || !binding.stats.isVisibilityAnimating()) {
+                // Recalculate at rest/endpoints (layout, insets, height);
+                // keep the captured delta through a reversal so the FAB
+                // height never jumps mid-animation.
+                fabHiddenDeltaPx = computedHiddenDelta
+            }
+            val desiredTransY = BottomBarMotion.fabContainerTranslationY(
+                progress = binding.stats.currentVisibilityProgress,
+                barTranslationY = binding.stats.translationY,
+                hiddenDeltaPx = fabHiddenDeltaPx ?: computedHiddenDelta,
+            )
+            lastFabScrollTransY = desiredTransY
+            if (binding.fabContainer.translationY != desiredTransY) {
                 binding.fabContainer.translationY = desiredTransY
-                binding.fab.translationY = 0f
-                binding.fabProgress.translationY = 0f
+            }
+            binding.fab.translationY = 0f
+            binding.fabProgress.translationY = 0f
+            if (binding.fab.scaleX != 1f) binding.fab.scaleX = 1f
+            if (binding.fab.scaleY != 1f) binding.fab.scaleY = 1f
+            if (binding.fab.alpha != 1f) binding.fab.alpha = 1f
+            if (fabHidePending &&
+                !binding.stats.isVisibilityAnimating() &&
+                binding.stats.currentVisibilityProgress == 0f
+            ) {
+                fabHidePending = false
+                binding.fab.visibility = View.INVISIBLE
             }
         } else {
             val statsActive = binding.stats.isConnectedAndAllowed()
@@ -1248,17 +1282,34 @@ class MainActivity : ThemedActivity(),
             animate,
         )
         syncFabPositionForBottomBar()
-        binding.fabContainer.animate().cancel()
-        binding.fab.animate().cancel()
         if (showControls) {
+            fabHidePending = false
             binding.fabContainer.translationX = 0f
             binding.fabContainer.visibility = View.VISIBLE
-            binding.fab.show()
+            // Patch 27: never use FAB show()/hide() scaling here. The FAB
+            // is always complete; only the unified bar/FAB translation
+            // changes its height.
+            if (binding.fab.visibility != View.VISIBLE) {
+                binding.fab.visibility = View.VISIBLE
+            }
+            if (binding.fab.scaleX != 1f) binding.fab.scaleX = 1f
+            if (binding.fab.scaleY != 1f) binding.fab.scaleY = 1f
+            if (binding.fab.alpha != 1f) binding.fab.alpha = 1f
         } else {
             binding.fab.hideProgress(false)
-            if (animate && binding.fab.isLaidOut) {
-                binding.fab.hide()
+            if (binding.stats.isVisibilityAnimating() ||
+                binding.stats.currentVisibilityProgress > 0f
+            ) {
+                // Let the FAB ride the same slide to its bottom rest
+                // position first; syncFabPositionForBottomBar hides it at
+                // the endpoint instead of making it vanish mid-slide.
+                fabHidePending = true
+                binding.fab.visibility = View.VISIBLE
+                if (binding.fab.scaleX != 1f) binding.fab.scaleX = 1f
+                if (binding.fab.scaleY != 1f) binding.fab.scaleY = 1f
+                if (binding.fab.alpha != 1f) binding.fab.alpha = 1f
             } else {
+                fabHidePending = false
                 binding.fab.visibility = View.INVISIBLE
             }
         }
