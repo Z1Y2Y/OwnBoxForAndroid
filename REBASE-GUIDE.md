@@ -9,7 +9,9 @@
 - .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
   commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
-- 正式版修复后状态：26.12.1.3 / 2681，formal 分支 HEAD `882bed66`
+- 正式版修复后状态：26.12.1.4 / 2682，formal 分支 HEAD `c55b0830`
+  （26.12.1.3 / 2681 真机启动失败：补丁 13 的 DNS reject 规则带 route-only
+  `disable_cache`，被 sing-box alpha.16 严格解码拒绝；修复已折进补丁 13）
   （15、16、17、18、19、20、21、22、23、24 十块补丁，见第 0 节；另有 00b、00c 两个前置补丁）
 - 补丁目录：`~/workspace/ownbox/patches/`（本文件同目录）
 - 要求原文：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用 + 第 16–21 项）
@@ -36,7 +38,7 @@
 | 13 | 09-connection-chain.patch | 9 代理链显示 | 11 文件（版本化 libcore 补丁目录名随 SINGBOX_VERSION：26.12.1 是 alpha.15） |
 | 14 | 10-connection-icons-layout.patch | 10 图标/布局 | 4 文件 |
 | 15 | 11-connection-traffic.patch | 11 流量显示 | 1 文件（仅核心函数，其余行随 10/09，见 README） |
-| 16 | 13-ipv6.patch | 13 IPv6 | 5 文件 |
+| 16 | 13-ipv6.patch | 13 IPv6 | 5 文件；AAAA reject 规则不得带 server/disable_cache/rewrite_ttl/rcode（alpha.16 严格解码，26.12.1.4 修复） |
 | 17 | 14-smart-routing.patch | 14 分应用智能分流 | 11 文件 |
 | 18 | 15-play-routing-fixes.patch | 正式版修复 26.11.24.1 | 6 文件：去内置 Play 路由规则、去 getRules() 整段；“多选”图标 hunk 在 v26.12.1 上游已修，不再含 |
 | 19 | 16-blist-routing-fixes.patch | 正式版修复 26.11.24.2 | 15 文件：QUIC 全套删、DNS 隔离去 AdGuard + 补规则 7、reject 提前桶删、Telegram 补全删、下载分裂删、Play DNS 改 append |
@@ -164,6 +166,13 @@ git status --short | head -30
   4. **有意排除在补丁集外的行也会丢**：「从连接中学习」隐藏行曾有意排除，
      v26.12.1 rebase 时丢失、死开关在 26.12.1.2 可见；现收进补丁 24。
      任何要保留的行为都必须进补丁集，没有“残留”例外。
+  5. **sing-box 升版会把宽容解码变严格**：补丁 13 的 AAAA reject DNS 规则带
+     route-only 的 `disable_cache`，alpha.15 忽略未知字段所以能启动，alpha.16
+     改 UnmarshalContextDisallowUnknownFields 后 26.12.1.3 真机启动直接
+     `decode config ... unknown field "disable_cache"`。以后 sing-box 升版，
+     逐个核对每种 action 的字段归属（reject/predefined/respond 不得带
+     server/disable_cache/rewrite_ttl 等 route-only 字段，克隆规则要显式清掉
+     继承值）；无 action 的隐含 route/server 规则带 disable_cache 合法，不要误删。
 
 ## 4. 跑验包检查
 
@@ -173,8 +182,8 @@ git status --short | head -30
    是否都有对应改动（对照表见同目录 `README.md`），没有文件被漏贴、没有多余改动。
    可用 `git diff --stat <新底包> HEAD` 看改动规模是否与旧的底包→test6 规模
    （102 文件、+9089 / -3883）大致相当；明显偏小说明有块没贴上，明显偏大说明
-   混入了无关改动。贴了 15、16、17、18、19、20、21、22、23、24 十块后，规模应与底包→正式版 26.12.1.3
-   （123 文件、+9459 / -5108，补丁集部分）大致相当；与正式版树对比时，仅 9 个正式版身份文件
+   混入了无关改动。贴了 15、16、17、18、19、20、21、22、23、24 十块后，规模应与底包→正式版 26.12.1.4
+   （123 文件、+9477 / -5108，补丁集部分）大致相当；与正式版树对比时，仅 9 个正式版身份文件
    可以不同（见 README“校验结果”），其余文件必须一致。
    **最严的校验**：把 26 块补丁按顺序贴到全新底包副本上，再与 rebase 工作树
    `diff -r`——应当仅差 9 个正式版身份文件；多出任何差异都说明某块补丁文件

@@ -57,15 +57,16 @@ Python 里用 bytes 而不用 text 模式）——text 模式的通用换行会�
 
 底包换成上游 **v26.12.1.25-preview**，commit `b4a92bc1`（用户 2026-12-06 确认跟进
 preview 线做正式版；相对 v26.12.1 稳定版领先 61 个提交、152 个文件；
-SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.3 / 2681**，formal 分支
-`882bed66`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f），CI run 47620909635
-成功。要求清单：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用
+SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.4 / 2682**，formal 分支
+`c55b0830`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f），CI run 47628192048
+成功。26.12.1.3（formal `882bed66`，CI run 47620909635）真机启动失败，根因与修复见
+下面补丁 13 与“校验结果”末尾的 26.12.1.4 记录。要求清单：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用
 + 第 16–19 项 + 第 20 项 = 补丁 24 隐藏死开关 + 第 21 项 = explicit-nodes 入口常显跟上游）。
 
 应用顺序（v26.12.1.25-preview 底包）：
 `00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24`
 （无 12；00 是测试版身份，正式版不贴）。26 块逐块 `git apply` 全部贴上；全贴后与
-正式版 26.12.1.3 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
+正式版 26.12.1.4 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
 
 改编情况（相对 v26.12.1 版补丁文件）：
 
@@ -322,7 +323,18 @@ v26.12.1 换底包时丢了，导致 CI 构建出 2800（560×5）与期望 2678
 
 ## 13-ipv6.patch（要求 13：IPv6 节点可测速、可用，同 .85）
 
-5 个文件，+332 / -13。
+5 个文件，+350 / -13。
+
+26.12.1.4 紧急修复折进本补丁：`DirectIpv6DnsPolicy` 克隆 dns-direct 规则生成 AAAA
+`action="reject"` 规则时曾发射 `disable_cache=true`。该字段只属于 DNS route/server
+动作，不属于 reject（reject 只有 method/no_drop）；sing-box alpha.15 对未知字段宽容，
+alpha.16 改为严格解码（UnmarshalContextDisallowUnknownFields）后直接报
+`decode config: dns.rules[5].disable_cache: json: unknown field "disable_cache"`，
+26.12.1.3 真机启动失败。修复为显式清掉克隆可能继承的 `server` / `disable_cache` /
+`rewrite_ttl` / `rcode`，AAAA reject 语义不变；单测让源 direct 规则带
+`disable_cache=true` / `rewrite_ttl=60` / `rcode=NOERROR`，断言 reject 对象与序列化
+map 均不含这些字段，且源 route 规则的 `disable_cache` 仍保留。上游 ConfigBuilder
+3 处无 action 的隐含 route/server DNS 规则带 `disable_cache` 是合法的，未动。
 
 | 文件 | 说明 |
 |---|---|
@@ -753,3 +765,24 @@ MotionIntensityDialog、TouchOriginTracker），5 档强度（0 关闭、3 标�
 - 已知限制：BalancerBean v12 降级回 26.12.1.2 读取未验证（旧代码读 v12 预计
   读 legacy + 4 布尔并忽略尾部 countryMatchMode 字符串，未真机验证）；
   preview 底包本身的风险按用户决定承担。未真机测试。
+
+- **26.12.1.4 紧急修复复验（2026-12-06）**：26.12.1.3 真机启动报
+  `decode config: dns.rules[5].disable_cache: json: unknown field "disable_cache"`，
+  底栏/FAB 不显示判断为启动失败连带/遮挡，未改 UI。根因是补丁 13 的
+  `DirectIpv6DnsPolicy` 给 DNS reject 规则发射 route-only 的 `disable_cache`；
+  alpha.15 忽略未知字段、alpha.16 严格拒绝。修复折进补丁 13（清
+  server/disable_cache/rewrite_ttl/rcode，单测覆盖克隆继承与序列化缺席），
+  版本升 26.12.1.4 / 2682，formal `c55b0830`。26 块补丁对全新 .25-preview
+  底包重放全部成功，与正式版树仅差 9 个身份文件（workflow、Constants.kt、
+  OwnBoxWidgetProvider.kt、OwnBoxWidgets.kt、values/strings.xml、
+  values-zh-rCN/strings.xml、shortcuts.xml、DashboardManagerTest.kt、
+  nb4a.properties）；底包→补丁集规模 123 文件、+9477 / -5108。CI run
+  47628192048 一次成功（libcore、单元测试、APK 自检均过），本周期无失败 run。
+  APK 23,393,085 字节，SHA256
+  `887cdcbb0b8354e2f5134d431f741553819ea7d43c8aa2972bd04d962b56c2fc`
+  （与 CI sha256sums.txt 一致），包名 com.ownbox.fork、应用名 MyBox、
+  versionName 26.12.1.4、versionCode 2682、证书 a9094d2f、仅
+  lib/arm64-v8a/libgojni.so；`verify_dex.py` 对 26.12.1.3 为 0 findings
+  （9 个方法代码变化）；motion/bottom_bar_style/renderSubscriptionInfo 标记
+  缺席，subscriptionUpdateConnectionMode/appIconSettings 在场，补丁 24 隐藏行
+  与 OR 拆分源码在场。未真机测试，待用户装机确认启动与底栏/FAB 恢复。
