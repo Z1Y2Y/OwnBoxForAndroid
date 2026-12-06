@@ -57,20 +57,20 @@ Python 里用 bytes 而不用 text 模式）——text 模式的通用换行会�
 
 底包换成上游 **v26.12.1.25-preview**，commit `b4a92bc1`（用户 2026-12-06 确认跟进
 preview 线做正式版；相对 v26.12.1 稳定版领先 61 个提交、152 个文件；
-SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.6 / 2684**，formal 分支
-`875ae7fc`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f），CI run 47645014122
-成功；补丁 27 把经典底栏与 FAB 改为单一进度一体平移（supersede 补丁 25 的离散
-补偿运动模型）。26.12.1.5（formal `610fa078`，CI run 47630865251）为上一版；
+SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.7 / 2685**，formal 分支
+`2cd1f0ae`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f），CI run 47647883188
+成功；补丁 28 给底栏滚动判定加迟滞并锁定切换窗口（只改判定/锁定层，补丁 27 的
+单一进度一体平移不变）。26.12.1.6（formal `875ae7fc`，CI run 47645014122）为上一版；
 26.12.1.3（formal `882bed66`，CI run 47620909635）真机启动失败，根因与修复见
 下面补丁 13 与“校验结果”末尾记录。要求清单：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用
 + 第 16–19 项 + 第 20 项 = 补丁 24 隐藏死开关 + 第 21 项 = explicit-nodes 入口常显跟上游
 + 第 22 项 = 补丁 25 FAB 补偿 + 第 23 项 = 补丁 26 侧边栏顺序
-+ 第 24 项 = 补丁 27 底栏/FAB 一体平移）。
++ 第 24 项 = 补丁 27 底栏/FAB 一体平移 + 第 25 项 = 补丁 28 滚动迟滞/切换锁定）。
 
 应用顺序（v26.12.1.25-preview 底包）：
-`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27`
-（无 12；00 是测试版身份，正式版不贴）。29 块逐块 `git apply` 全部贴上；全贴后与
-正式版 26.12.1.6 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
+`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28`
+（无 12；00 是测试版身份，正式版不贴）。30 块逐块 `git apply` 全部贴上；全贴后与
+正式版 26.12.1.7 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
 
 改编情况（相对 v26.12.1 版补丁文件）：
 
@@ -683,6 +683,62 @@ NekoBox 参考采纳/未采纳（设计借鉴，代码为原创实现，未整�
 
 ---
 
+
+## 28-bottom-bar-scroll-hysteresis-switch-lock.patch（正式版修复 26.12.1.7：滚动迟滞+切换锁定）
+
+6 个文件，+545 / -78。来源：用户 2026-12-06 真机录屏反馈 26.12.1.6「上滑再下滑
+这种还是抖动，还有连接中并切换时也是」，并追问节点数量不够滑不动、正好卡在一屏
+时怎么办。只改判定/锁定层，不动补丁 27 的单一动画器、两静止位与全局动效关；
+补丁 22/23/24/26 行为不动。
+
+成因一（上下滑抖动）：滚动判定只有 8dp 单阈值，方向反转累积清零、反向 8dp 即
+翻转显隐，无迟滞/最小停留/fling 区分/到顶强制显示，上下滚动约每秒切换；动画
+中途反向速度归零，半显中间态停留久（裁字压列表）。
+成因二（切换抖动）：全量 reload 序列 Connected→Stopping→Stopped→Connecting→
+Connected，stopRunner 无条件广播 Stopped，补丁 27 只保持 Connecting/Stopping，
+Stopped 触发隐藏、Connected 再显示，一次切换一次「藏→现」；延迟文案清零+多路
+测试触发二次跳变；status_title/status_ip GONE↔VISIBLE 改底栏高度、锚点移位。
+
+做法：
+- 滚动判定状态机抽为 BottomBarMotion 纯函数：非对称累积阈值隐藏 32dp / 显示
+  20dp；切换后 400ms 方向锁定（锁定期反向累积保留不清零、到期由下一次 dy
+  评估、无定时器；反向累积 ≥64dp 破锁立即切换）；到顶强制显示并清累积；
+  fling（非触摸 dy）显示阈值 40dp、隐藏不变。
+- 短列表兜底：列表不可滚动（节点少不足一屏/正好一屏）或到顶时底栏强制常驻
+  显示、图标停凹槽位；ConfigurationFragment 透传 dy+触摸拖动（DRAGGING）+
+  到顶+可滚动性，数据变化（换分组/搜索/删除变短）经 AdapterDataObserver 在
+  布局后主动恢复显示；原不可滚动触摸兜底改为只重申强制显示，不再按手指距离
+  驱动显隐。距离阈值只管可正常滚动的长列表。嵌套滚动路径用 type
+  （TYPE_TOUCH/TYPE_NON_TOUCH）+目标到顶/可滚动判断。
+- 切换锁定（UI 层，不动服务层广播）：Stopping 且此前 Connected 进锁定窗口，
+  窗口内 Stopped/Idle 不改显隐目标，Connected 到达解除并统一 sync 一次；超时
+  6000ms 未重连解除正常隐藏并补跑冻结的重置。手动停止不进锁定（FAB 点击
+  canStop/Stopping 分支预先标记停止意图）。
+- 内容冻结：锁定内不清零延迟文案、不 resetDisconnectedViews、不清落地 IP
+  缓存，旧延迟保留至新结果直接替换，不再闪「测试中…」；真断开/超时再清零。
+- 几何固定：status_title 恒预留一行（INVISIBLE 代替 GONE，minLines=1）；
+  status_ip 在落地 IP 开关开启时预留一行（INVISIBLE），关闭时才 GONE，高度只
+  随开关变，hiddenOffset/Δ/锚点全程不变。
+- 测试触发去重：cbSelectorUpdate、PROFILE_ID 变化、changeState(Connected)
+  三路 silent 测试共用 3s 冷却（resetAutoTestBackoff 只清失败退避、不再清冷却
+  起点），一次切换最多一次文案更新；落地 IP auto 刷新不重启进行中的查询。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt | 滚动迟滞状态机纯函数、切换锁目标语义、参数常量 |
+| app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt | 判定接线、切换锁定窗口/超时、内容冻结、几何固定、测试去重 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt | 透传拖动/fling/到顶/可滚动性；数据变短恢复显示；短列表触摸兜底改强制显示 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | driveBottomBar 透传；FAB 手动停止标记意图 |
+| app/src/main/res/layout/layout_main.xml | status_title 预留一行改 invisible；status_ip minLines=1 |
+| app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt | 微反转序列、迟滞阈值、方向锁/破锁、fling 阈值、短列表/到顶强制显示、切换锁目标单测 |
+
+真机验收：长列表上滑再下滑底栏不反复弹进弹出；持续下滑够距离才隐藏、回滑
+显示；连接中切换代理底栏与图标完全不动、延迟文案不闪「测试中…」；节点少
+滑不动或正好一屏时底栏常驻、图标在凹槽位；长列表切到短分组立即恢复显示；
+手动点停止底栏正常滑下不迟藏。
+
+---
+
 ## 拆分说明（成功拆分的 hunk）
 
 - **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
@@ -930,3 +986,17 @@ NekoBox 参考采纳/未采纳（设计借鉴，代码为原创实现，未整�
   expandFromButton / commitVisible / commitHidden 缺席；
   subscriptionUpdateConnectionMode / balancerLearnFromConnections 在场。
   未真机测试，待用户装机验收一体滑动与切换不跳。
+
+- **26.12.1.7 补丁 28 复验（2026-12-06）**：用户录屏反馈上下滑抖动与连接中
+  切换抖动。补丁 28 滚动迟滞（隐藏 32dp/显示 20dp/fling 显示 40dp/400ms
+  方向锁/64dp 破锁/到顶与不可滚动强制显示）+ 切换锁定（Stopping 进窗、
+  Stopped/Idle 保持、6000ms 超时、手动停止豁免）+ 内容冻结 + 几何固定 +
+  测试去重；短列表（不足一屏/正好一屏）底栏常驻、数据变短立即恢复。版本升
+  26.12.1.7 / 2685，formal `2cd1f0ae`（父 `875ae7fc`，push-tree VERIFIED
+  1403 文件）。CI run 47647883188 成功（libcore、单元测试含补丁 28 新增用例、APK 自检均过），本周期无失败 run，无需删除。30 块补丁对全新 .25-preview
+  底包重放全部成功，与正式版树仅差 9 个身份文件；底包→补丁集规模 125 文件、
+  +10496 / -5380。APK `~/workspace/ownbox/MyBox-26.12.1.7-arm64-v8a.apk`，
+  23,396,847 字节，SHA256 `0ae398ea462c535f226a501f7480f43ac7b75d013c6f0cfc2776e146b13f8c85`（与 CI sha256sums.txt 一致），包名
+  com.ownbox.fork、应用名 MyBox、versionName 26.12.1.7、versionCode 2685、
+  证书 a9094d2f、仅 lib/arm64-v8a/libgojni.so。`verify_dex.py` 对 26.12.1.6：
+  0 findings（174 个变更方法检查干净），BottomBarMotion$ScrollState/ScrollResult 与切换锁方法在场；DEX 标记 motionIntensity / expandFromButton / commitVisible / commitHidden / motion_effect_level / bottom_bar_style / renderSubscriptionInfo / groupTrafficProgress 缺席，subscriptionUpdateConnectionMode / balancerLearnFromConnections 在场。未真机测试，待用户装机验收上下滑不抖、切换不抖、短列表常驻。

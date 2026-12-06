@@ -1,0 +1,928 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
+index 422c030..b61b110 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
+@@ -5724,28 +5724,65 @@ class ConfigurationFragment @JvmOverloads constructor(
+ 
+         private fun setupBottomBarScrollDriver() {
+             val mainActivity = activity as? MainActivity ?: return
++
++            // Patch 28: feed the hysteresis machine everything it needs —
++            // dy, touch-drag vs fling, at-top, and whether the list can
++            // scroll at all. A list that fits one screen (few nodes) is
++            // not scrollable, which force-shows the bar instead of letting
++            // distance thresholds strand it hidden.
++            fun notifyListState(dy: Int, touch: Boolean) {
++                val atTop = !configurationListView.canScrollVertically(-1)
++                val scrollable = configurationListView.canScrollVertically(-1) ||
++                    configurationListView.canScrollVertically(1)
++                mainActivity.driveBottomBar(dy, touch, atTop, scrollable)
++            }
++
++            var dragging = false
+             configurationListView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
++                override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
++                    dragging = newState == RecyclerView.SCROLL_STATE_DRAGGING
++                }
++
+                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+-                    if (dy != 0) mainActivity.driveBottomBar(dy)
++                    if (dy != 0) notifyListState(dy, touch = dragging)
++                }
++            })
++
++            // Data changes can shrink a long list into a short one (group
++            // switch, search, deletions): re-evaluate after layout so the
++            // bar comes back immediately instead of waiting for a scroll
++            // that can no longer happen.
++            adapter?.registerAdapterDataObserver(object : RecyclerView.AdapterDataObserver() {
++                override fun onChanged() {
++                    scheduleListStateNotify()
++                }
++
++                override fun onItemRangeInserted(positionStart: Int, itemCount: Int) {
++                    scheduleListStateNotify()
++                }
++
++                override fun onItemRangeRemoved(positionStart: Int, itemCount: Int) {
++                    scheduleListStateNotify()
++                }
++
++                override fun onItemRangeMoved(fromPosition: Int, toPosition: Int, itemCount: Int) {
++                    scheduleListStateNotify()
++                }
++
++                private fun scheduleListStateNotify() {
++                    configurationListView.post { notifyListState(dy = 0, touch = true) }
+                 }
+             })
++            configurationListView.post { notifyListState(dy = 0, touch = true) }
+ 
+-            val touchSlop = ViewConfiguration.get(requireContext()).scaledTouchSlop
+-            var lastRawY = 0f
++            // Short-list touch fallback, repurposed: touching a list that
++            // cannot scroll only re-asserts the force-show, it no longer
++            // drives hide/show by finger distance.
+             configurationListView.setOnTouchListener { recyclerView, event ->
+-                when (event.actionMasked) {
+-                    MotionEvent.ACTION_DOWN -> lastRawY = event.rawY
+-                    MotionEvent.ACTION_MOVE -> {
+-                        val cannotScroll = !recyclerView.canScrollVertically(-1) &&
+-                                !recyclerView.canScrollVertically(1)
+-                        if (cannotScroll) {
+-                            val fingerDy = event.rawY - lastRawY
+-                            if (abs(fingerDy) >= touchSlop) {
+-                                mainActivity.driveBottomBar(-fingerDy.toInt())
+-                                lastRawY = event.rawY
+-                            }
+-                        }
+-                    }
++                if (event.actionMasked == MotionEvent.ACTION_MOVE) {
++                    val cannotScroll = !recyclerView.canScrollVertically(-1) &&
++                        !recyclerView.canScrollVertically(1)
++                    if (cannotScroll) notifyListState(dy = 0, touch = true)
+                 }
+                 false
+             }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+index 302b901..2febecf 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+@@ -335,10 +335,13 @@ class MainActivity : ThemedActivity(),
+                     }
+                 }
+                 state == BaseService.State.Stopping -> {
++                    // Patch 28: manual stop must not enter the switch lock.
++                    binding.stats.markManualStopIntent()
+                     SagerNet.stopService()
+                     resyncServiceStateAsync()
+                 }
+                 state.canStop -> {
++                    binding.stats.markManualStopIntent()
+                     SagerNet.stopService()
+                     if (connection.service == null) {
+                         changeState(BaseService.State.Stopped, animate = true)
+@@ -1321,8 +1324,8 @@ class MainActivity : ThemedActivity(),
+         (fragment as? ConfigurationFragment)?.refreshProfileState()
+     }
+ 
+-    fun driveBottomBar(scrollDy: Int) {
+-        binding.stats.onListScrolled(scrollDy)
++    fun driveBottomBar(scrollDy: Int, touch: Boolean, atTop: Boolean, scrollable: Boolean) {
++        binding.stats.onListScrolled(scrollDy, touch, atTop, scrollable)
+     }
+ 
+     fun openConnectionsWithSearch(query: String) {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
+index 8f92429..4f7c34e 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
+@@ -18,6 +18,113 @@ internal object BottomBarMotion {
+     const val SHOW_DURATION_MS = 240L
+     const val HIDE_DURATION_MS = 200L
+ 
++    // Patch 28: scroll hysteresis. The old single 8dp threshold flipped
++    // visibility on every small direction reversal, so scrolling up then
++    // down made the bar pop in and out about once a second.
++    const val SCROLL_HIDE_THRESHOLD_DP = 32f
++    const val SCROLL_SHOW_THRESHOLD_DP = 20f
++    const val SCROLL_FLING_SHOW_THRESHOLD_DP = 40f
++    const val SCROLL_BREAK_LOCK_DP = 64f
++    const val SCROLL_DIRECTION_LOCK_MS = 400L
++
++    /** How long a reload/switch may hold the bar before it counts as a real disconnect. */
++    const val SWITCH_LOCK_TIMEOUT_MS = 6_000L
++
++    /**
++     * Scroll-hysteresis state. [accumulatedPx] is signed (positive hides,
++     * negative shows) and only ever accumulates in one direction at a
++     * time; [lockUntilMs] is the direction-lock deadline after a toggle.
++     */
++    data class ScrollState(
++        val hidden: Boolean = false,
++        val accumulatedPx: Int = 0,
++        val lockUntilMs: Long = 0L,
++    )
++
++    data class ScrollResult(
++        val state: ScrollState,
++        /** True when [ScrollState.hidden] flipped and the bar must animate. */
++        val toggled: Boolean,
++    )
++
++    /**
++     * One scroll sample through the hysteresis machine.
++     *
++     * - Not scrollable (few nodes / exactly one screen) or at the top:
++     *   force shown and clear accumulation, so a short list can never
++     *   strand the bar hidden. Distance thresholds only govern lists
++     *   that actually scroll.
++     * - Hide needs [hideThresholdPx] of accumulated downward scroll,
++     *   show needs [showThresholdPx] upward ([flingShowThresholdPx] for
++     *   non-touch fling samples, so inertia tails don't pop the bar back).
++     * - After a toggle, reverse scroll is locked out for
++     *   [SCROLL_DIRECTION_LOCK_MS]: it still accumulates (not cleared),
++     *   the first sample after the lock expires evaluates the retained
++     *   accumulation, and [breakLockPx] of reverse scroll breaks the
++     *   lock immediately for a deliberate fast reversal.
++     */
++    fun onScroll(
++        state: ScrollState,
++        dyPx: Int,
++        touch: Boolean,
++        atTop: Boolean,
++        scrollable: Boolean,
++        nowMs: Long,
++        hideThresholdPx: Int,
++        showThresholdPx: Int,
++        flingShowThresholdPx: Int,
++        breakLockPx: Int,
++    ): ScrollResult {
++        if (!scrollable || atTop) {
++            val forced = ScrollState(hidden = false)
++            return ScrollResult(forced, toggled = state.hidden)
++        }
++        if (dyPx == 0) return ScrollResult(state, toggled = false)
++
++        val wantHidden = dyPx > 0
++        if (wantHidden == state.hidden) {
++            // Scrolling further in the direction the bar already settled:
++            // drop any reverse accumulation, nothing to toggle.
++            return ScrollResult(state.copy(accumulatedPx = 0), toggled = false)
++        }
++
++        val locked = nowMs < state.lockUntilMs
++        // Retained accumulation only counts while it points the same way
++        // as this sample; a fresh reversal outside the lock restarts.
++        val retained = if ((state.accumulatedPx > 0) == wantHidden) {
++            state.accumulatedPx
++        } else {
++            0
++        }
++        val accumulated = (retained + dyPx).coerceIn(-breakLockPx, breakLockPx)
++        val threshold = when {
++            wantHidden -> hideThresholdPx
++            touch -> showThresholdPx
++            else -> flingShowThresholdPx
++        }
++        val reached = if (wantHidden) {
++            accumulated >= threshold
++        } else {
++            accumulated <= -threshold
++        }
++        val breaksLock = if (wantHidden) {
++            accumulated >= breakLockPx
++        } else {
++            accumulated <= -breakLockPx
++        }
++        if (reached && (!locked || breaksLock)) {
++            return ScrollResult(
++                ScrollState(
++                    hidden = wantHidden,
++                    accumulatedPx = 0,
++                    lockUntilMs = nowMs + SCROLL_DIRECTION_LOCK_MS,
++                ),
++                toggled = true,
++            )
++        }
++        return ScrollResult(state.copy(accumulatedPx = accumulated), toggled = false)
++    }
++
+     /**
+      * Returns the target visibility progress, or null when the current
+      * target must be held. Connecting/Stopping are transient states during
+@@ -28,14 +135,19 @@ internal object BottomBarMotion {
+         state: BaseService.State,
+         showWhenConnected: Boolean,
+         scrollHidden: Boolean,
++        switchLocked: Boolean = false,
+     ): Float? {
+         if (!showControls) return 0f
+         return when (state) {
+             BaseService.State.Connected -> if (scrollHidden) 0f else 1f
+             BaseService.State.Connecting,
+             BaseService.State.Stopping -> null
++            // Patch 28: a full reload broadcasts Stopped between Stopping
++            // and Connecting. Inside the switch-lock window that Stopped
++            // (or Idle) is an intermediate state, not a disconnect, so it
++            // holds the current target instead of hiding then re-showing.
+             BaseService.State.Idle,
+-            BaseService.State.Stopped,
++            BaseService.State.Stopped -> if (switchLocked) null else 0f
+             BaseService.State.Suspended -> 0f
+         }
+     }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
+index 9cae5fc..4b54680 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
+@@ -35,7 +35,6 @@ import io.nekohasekai.sagernet.ui.MainActivity
+ import io.nekohasekai.sagernet.utils.LandingIpManager
+ import io.nekohasekai.sagernet.utils.Theme
+ import io.nekohasekai.sagernet.utils.UiScaleManager
+-import kotlin.math.abs
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
+@@ -50,7 +49,6 @@ class StatsBar @JvmOverloads constructor(
+     defStyleAttr: Int = R.attr.bottomAppBarStyle,
+ ) : BottomAppBar(context, attrs, defStyleAttr) {
+     companion object {
+-        private const val SCROLL_TOGGLE_THRESHOLD_DP = 8f
+         private const val AUTO_LANDING_IP_DEBOUNCE_MS = 350L
+         private const val SILENT_TEST_COOLDOWN_MS = 3_000L
+         private const val SILENT_TEST_FAILURE_BACKOFF_MS = 10_000L
+@@ -119,11 +117,91 @@ class StatsBar @JvmOverloads constructor(
+     private var pendingDisconnectedReset = false
+     private var landingIpJob: Job? = null
+ 
+-    private var scrollHidden = false
+-    private var scrollDirection = 0 // 1 = hide (dy>0), -1 = show (dy<0), 0 = none
+-    private var scrollAccumulatedDy = 0
+-    private val scrollToggleThresholdPx =
+-        (SCROLL_TOGGLE_THRESHOLD_DP * resources.displayMetrics.density).toInt().coerceAtLeast(8)
++    // Patch 28: scroll hysteresis state (asymmetric thresholds, direction
++    // lock, at-top / not-scrollable force-show) lives in BottomBarMotion.
++    private var scrollState = BottomBarMotion.ScrollState()
++    private val scrollHidden: Boolean
++        get() = scrollState.hidden
++
++    private fun dpToPx(dp: Float): Int =
++        (dp * resources.displayMetrics.density).toInt().coerceAtLeast(1)
++
++    // Patch 28: reload/switch lock. Entering Stopping from Connected
++    // (without a manual-stop intent from the FAB) opens a window in which
++    // the intermediate Stopped/Idle broadcasts and content resets are
++    // held; Connected closes it, the timeout treats it as a disconnect.
++    private var switchLockUntilMs = 0L
++    private var manualStopIntent = false
++    private var lastKnownState = BaseService.State.Idle
++    private val switchLockTimeout = Runnable { onSwitchLockTimeout() }
++
++    private fun isSwitchLocked(): Boolean =
++        android.os.SystemClock.elapsedRealtime() < switchLockUntilMs
++
++    /** FAB manual stop: the coming Stopping/Stopped is a real disconnect. */
++    fun markManualStopIntent() {
++        runOnUi {
++            manualStopIntent = true
++            exitSwitchLock()
++        }
++    }
++
++    private fun updateSwitchLock(state: BaseService.State) {
++        val previous = lastKnownState
++        lastKnownState = state
++        when {
++            state == BaseService.State.Connected -> {
++                manualStopIntent = false
++                exitSwitchLock()
++            }
++            state == BaseService.State.Stopping &&
++                previous == BaseService.State.Connected &&
++                !manualStopIntent -> {
++                if (!isSwitchLocked()) {
++                    switchLockUntilMs = android.os.SystemClock.elapsedRealtime() +
++                        BottomBarMotion.SWITCH_LOCK_TIMEOUT_MS
++                    mainHandler.removeCallbacks(switchLockTimeout)
++                    mainHandler.postDelayed(
++                        switchLockTimeout,
++                        BottomBarMotion.SWITCH_LOCK_TIMEOUT_MS,
++                    )
++                }
++            }
++            manualStopIntent &&
++                (state == BaseService.State.Stopping ||
++                    state == BaseService.State.Stopped ||
++                    state == BaseService.State.Idle) -> {
++                manualStopIntent = false
++                exitSwitchLock()
++            }
++            state == BaseService.State.Suspended -> exitSwitchLock()
++        }
++    }
++
++    private fun exitSwitchLock() {
++        switchLockUntilMs = 0L
++        mainHandler.removeCallbacks(switchLockTimeout)
++    }
++
++    private fun onSwitchLockTimeout() {
++        if (currentState == BaseService.State.Connected ||
++            DataStore.serviceState.connected
++        ) {
++            exitSwitchLock()
++            return
++        }
++        // No reconnect inside the window: this was a real disconnect.
++        // Run the content reset that was frozen, then hide normally.
++        exitSwitchLock()
++        resetLatencyState()
++        landingIpJob?.cancel()
++        landingIpJob = null
++        LandingIpManager.clearCache(resetBackoff = true)
++        pendingDisconnectedReset = true
++        scrollState = BottomBarMotion.ScrollState()
++        animateVisibilityTo(0f, animated = true)
++        if (!isVisibilityAnimating()) resetDisconnectedViews()
++    }
+ 
+     var useExternalScrollDriver = false
+         set(value) {
+@@ -295,7 +373,17 @@ class StatsBar @JvmOverloads constructor(
+             // Patch 27: do not let HideBottomViewOnScrollBehavior move the
+             // bar directly. Feed the same threshold/animator used by the
+             // configuration list so every scroll source behaves identically.
+-            if (!useExternalScrollDriver) handleScrollDy(dyConsumed)
++            // Patch 28: nested scroll carries its touch/fling type and the
++            // target's top/scrollable state into the hysteresis machine.
++            if (!useExternalScrollDriver) {
++                handleScrollDy(
++                    dy = dyConsumed,
++                    touch = type == ViewCompat.TYPE_TOUCH,
++                    atTop = !target.canScrollVertically(-1),
++                    scrollable = target.canScrollVertically(-1) ||
++                        target.canScrollVertically(1),
++                )
++            }
+         }
+ 
+         override fun onStopNestedScroll(
+@@ -390,6 +478,9 @@ class StatsBar @JvmOverloads constructor(
+             baseTxTextSizePx = txText.textSize
+             baseRxTextSizePx = rxText.textSize
+             applyBottomBarScale()
++            // Patch 28: reserve title/IP row heights from the start.
++            setStatusTitleVisible(false)
++            setStatusIpVisible(false)
+ 
+             val onCardClick = View.OnClickListener { v ->
+                 if (DataStore.hapticFeedback) {
+@@ -604,7 +695,7 @@ class StatsBar @JvmOverloads constructor(
+                 animate().rotationBy(360f).setDuration(400).start()
+             }
+             statusIpText.text = context.getString(R.string.landing_ip_querying)
+-            statusIpText.visibility = View.VISIBLE
++            setStatusIpVisible(true)
+             modernIpText?.text = context.getString(R.string.landing_ip_querying)
+             refreshLandingIp(forceRefresh = true)
+         } else {
+@@ -612,7 +703,7 @@ class StatsBar @JvmOverloads constructor(
+                 animate().rotationBy(360f).setDuration(400).start()
+             }
+             btnIpDetail?.visibility = View.GONE
+-            statusIpText.visibility = View.GONE
++            setStatusIpVisible(false)
+         }
+         retestLatencyInPlace()
+     }
+@@ -632,6 +723,24 @@ class StatsBar @JvmOverloads constructor(
+         TooltipCompat.setTooltipText(this, text)
+     }
+ 
++    // Patch 28: fixed geometry. status_title/status_ip used to flip
++    // GONE<->VISIBLE during a switch, changing the bar height (and with it
++    // hiddenOffset, the FAB delta and the anchor) twice per switch. The
++    // title row is now always reserved (INVISIBLE when empty); the IP row
++    // is reserved whenever the landing-IP switch is on and only collapses
++    // when that switch is off, so height depends on the switch alone.
++    private fun setStatusTitleVisible(visible: Boolean) {
++        statusTitleText.visibility = if (visible) View.VISIBLE else View.INVISIBLE
++    }
++
++    private fun setStatusIpVisible(visible: Boolean) {
++        statusIpText.visibility = when {
++            visible && DataStore.showLandingIp -> View.VISIBLE
++            DataStore.showLandingIp -> View.INVISIBLE
++            else -> View.GONE
++        }
++    }
++
+     private fun updateHideOnScroll() {
+         // Patch 27: BottomAppBar's own hide-on-scroll translation is always
+         // disabled. Scroll input is routed to handleScrollDy instead.
+@@ -643,37 +752,36 @@ class StatsBar @JvmOverloads constructor(
+     }
+ 
+     private fun resetScrollDriverState() {
+-        scrollDirection = 0
+-        scrollAccumulatedDy = 0
++        scrollState = scrollState.copy(accumulatedPx = 0, lockUntilMs = 0L)
+     }
+ 
+-    fun onListScrolled(dy: Int) {
++    fun onListScrolled(dy: Int, touch: Boolean, atTop: Boolean, scrollable: Boolean) {
+         if (!useExternalScrollDriver) return
+-        handleScrollDy(dy)
++        handleScrollDy(dy, touch, atTop, scrollable)
+     }
+ 
+-    private fun handleScrollDy(dy: Int) {
+-        if (!shouldShow() || dy == 0) return
+-
+-        val direction = if (dy > 0) 1 else -1
+-        if (direction != scrollDirection) {
+-            scrollDirection = direction
+-            scrollAccumulatedDy = 0
+-        }
+-        scrollAccumulatedDy += dy
+-
+-        val wantHidden = scrollAccumulatedDy > 0
+-        if (wantHidden == scrollHidden) {
+-            if (abs(scrollAccumulatedDy) > scrollToggleThresholdPx) {
+-                scrollAccumulatedDy = direction * scrollToggleThresholdPx
+-            }
+-            return
++    private fun handleScrollDy(dy: Int, touch: Boolean, atTop: Boolean, scrollable: Boolean) {
++        if (!shouldShow()) return
++        val result = BottomBarMotion.onScroll(
++            state = scrollState,
++            dyPx = dy,
++            touch = touch,
++            atTop = atTop,
++            scrollable = scrollable,
++            nowMs = android.os.SystemClock.elapsedRealtime(),
++            hideThresholdPx = dpToPx(BottomBarMotion.SCROLL_HIDE_THRESHOLD_DP),
++            showThresholdPx = dpToPx(BottomBarMotion.SCROLL_SHOW_THRESHOLD_DP),
++            flingShowThresholdPx = dpToPx(BottomBarMotion.SCROLL_FLING_SHOW_THRESHOLD_DP),
++            breakLockPx = dpToPx(BottomBarMotion.SCROLL_BREAK_LOCK_DP),
++        )
++        scrollState = result.state
++        if (result.toggled) {
++            animateVisibilityTo(if (scrollState.hidden) 0f else 1f, animated = true)
++        } else if ((!scrollable || atTop) && targetVisibilityProgress != 1f) {
++            // Short list / at top while the bar was heading hidden for
++            // another reason: settle shown, never strand it hidden.
++            animateVisibilityTo(1f, animated = true)
+         }
+-        if (abs(scrollAccumulatedDy) < scrollToggleThresholdPx) return
+-
+-        scrollHidden = wantHidden
+-        scrollAccumulatedDy = 0
+-        animateVisibilityTo(if (wantHidden) 0f else 1f, animated = true)
+     }
+ 
+     fun syncMainControls(
+@@ -683,25 +791,31 @@ class StatsBar @JvmOverloads constructor(
+         animate: Boolean,
+     ) {
+         runOnUi {
++            updateSwitchLock(state)
+             currentState = state
+             allowShow = showControls
+             updateHideOnScroll()
+-            if (state == BaseService.State.Idle ||
+-                state == BaseService.State.Stopped ||
+-                state == BaseService.State.Suspended
++            val locked = isSwitchLocked()
++            if (!locked &&
++                (state == BaseService.State.Idle ||
++                    state == BaseService.State.Stopped ||
++                    state == BaseService.State.Suspended)
+             ) {
+                 // A later connection starts from the shown state again.
+-                scrollHidden = false
+-                resetScrollDriverState()
++                // Inside the switch lock the scroll state is kept as-is so
++                // the bar returns exactly where it was after the switch.
++                scrollState = BottomBarMotion.ScrollState()
+             }
+             val target = BottomBarMotion.targetProgress(
+                 showControls = showControls,
+                 state = state,
+                 showWhenConnected = showWhenConnected,
+                 scrollHidden = scrollHidden,
++                switchLocked = locked,
+             )
+             if (target == null) {
+-                // Connecting/Stopping (including reload while connected):
++                // Connecting/Stopping (including reload while connected)
++                // and the switch-lock window's intermediate Stopped/Idle:
+                 // hold the current target. An already-running animation
+                 // continues to that same target; no hide/show cycle starts.
+                 refreshVisibilityPosition()
+@@ -830,7 +944,10 @@ class StatsBar @JvmOverloads constructor(
+     private var latencyTestSeq: Int = 0
+ 
+     fun resetAutoTestBackoff() {
+-        lastSilentTestStartTime = 0L
++        // Patch 28: only the failure backoff resets on a profile change.
++        // The silent-test start time is the shared cooldown that dedupes
++        // the selector / PROFILE_ID / Connected triggers into one test
++        // (and one latency text update) per switch, so it must survive.
+         lastSilentTestFailTime = 0L
+     }
+ 
+@@ -853,20 +970,26 @@ class StatsBar @JvmOverloads constructor(
+ 
+     private fun updateStatusViews(latency: Int = lastMeasuredLatency, customStatus: CharSequence? = null) {
+         runOnUi {
++            // Patch 28: inside the switch lock the old latency/IP text is
++            // frozen until the new result replaces it in one update; the
++            // intermediate Stopping/Stopped states must not blank it.
++            if (isSwitchLocked() && currentState != BaseService.State.Connected) {
++                return@runOnUi
++            }
+             initViews()
+             if (currentState == BaseService.State.Connected || DataStore.serviceState.connected) {
+                 val cached = LandingIpManager.getCachedInfo()
+                 if (DataStore.showLandingIp && cached != null && cached.ip.isNotBlank()) {
+                     statusIpText.text = "${cached.countryFlag} ${cached.countryCode} ${cached.ip}"
+-                    statusIpText.visibility = View.VISIBLE
++                    setStatusIpVisible(true)
+                 } else if (DataStore.showLandingIp && LandingIpManager.isCurrentlyQuerying()) {
+                     statusIpText.text = context.getString(R.string.landing_ip_querying)
+-                    statusIpText.visibility = View.VISIBLE
++                    setStatusIpVisible(true)
+                 } else if (DataStore.showLandingIp) {
+                     statusIpText.text = LandingIpManager.getProfileFallbackDisplay(DataStore.selectedProxy)
+-                    statusIpText.visibility = View.VISIBLE
++                    setStatusIpVisible(true)
+                 } else {
+-                    statusIpText.visibility = View.GONE
++                    setStatusIpVisible(false)
+                 }
+ 
+                 val isHttps = DataStore.connectionTestURL.startsWith("https://", ignoreCase = true)
+@@ -874,23 +997,23 @@ class StatsBar @JvmOverloads constructor(
+ 
+                 if (customStatus != null) {
+                     statusTitleText.text = "$handshakeType 握手延迟"
+-                    statusTitleText.visibility = View.VISIBLE
++                    setStatusTitleVisible(true)
+                     statusText.text = customStatus
+                 } else if (isTestingRealLatency) {
+                     statusTitleText.text = "$handshakeType 握手延迟"
+-                    statusTitleText.visibility = View.VISIBLE
++                    setStatusTitleVisible(true)
+                     statusText.text = context.getString(R.string.connection_test_testing)
+                 } else if (latency > 0) {
+                     statusTitleText.text = "$handshakeType 握手延迟"
+-                    statusTitleText.visibility = View.VISIBLE
++                    setStatusTitleVisible(true)
+                     statusText.text = "${latency}ms"
+                 } else {
+-                    statusTitleText.visibility = View.GONE
++                    setStatusTitleVisible(false)
+                     statusText.text = app.getString(R.string.vpn_connected)
+                 }
+             } else {
+-                statusTitleText.visibility = View.GONE
+-                statusIpText.visibility = View.GONE
++                setStatusTitleVisible(false)
++                setStatusIpVisible(false)
+                 statusText.text = customStatus ?: context.getText(
+                     when (currentState) {
+                         BaseService.State.Connecting -> R.string.connecting
+@@ -936,9 +1059,12 @@ class StatsBar @JvmOverloads constructor(
+ 
+     fun resetForPendingSwitch() {
+         runOnUi {
++            // Patch 28: keep the frozen latency/IP text through the switch;
++            // only the stale landing-IP job is dropped.
++            if (isSwitchLocked()) return@runOnUi
+             landingIpJob?.cancel()
+             landingIpJob = null
+-            updateStatusViews()
++            if (lastMeasuredLatency <= 0) updateStatusViews()
+         }
+     }
+ 
+@@ -963,6 +1089,8 @@ class StatsBar @JvmOverloads constructor(
+ 
+     private fun resetDisconnectedViews() {
+         if (!pendingDisconnectedReset) return
++        // Patch 28: never clear frozen switch content at a hide endpoint.
++        if (isSwitchLocked()) return
+         pendingDisconnectedReset = false
+         if (currentState != BaseService.State.Connected && !DataStore.serviceState.connected) {
+             btnIpDetail?.visibility = View.GONE
+@@ -973,6 +1101,7 @@ class StatsBar @JvmOverloads constructor(
+ 
+     fun changeState(state: BaseService.State) {
+         runOnUi {
++            updateSwitchLock(state)
+             currentState = state
+             updateHideOnScroll()
+             if (state == BaseService.State.Connected) {
+@@ -983,6 +1112,11 @@ class StatsBar @JvmOverloads constructor(
+                     refreshLandingIp(forceRefresh = false, isAutoRefresh = true)
+                 }
+                 testConnection(silent = true)
++            } else if (isSwitchLocked()) {
++                // Patch 28: reload/switch intermediate state. Freeze the
++                // latency/IP content (no reset, no cache clear) until
++                // Connected replaces it or the lock timeout disconnects.
++                pendingDisconnectedReset = false
+             } else {
+                 resetLatencyState()
+                 landingIpJob?.cancel()
+@@ -999,12 +1133,19 @@ class StatsBar @JvmOverloads constructor(
+ 
+     fun refreshLandingIp(forceRefresh: Boolean = false, isAutoRefresh: Boolean = false) {
+         runOnUi {
++            // Patch 28: no IP text churn inside the switch lock, and an
++            // auto refresh never restarts a query already in flight
++            // (selector/PROFILE_ID/Connected triggers dedupe to one).
++            if (isSwitchLocked() && currentState != BaseService.State.Connected) {
++                return@runOnUi
++            }
++            if (isAutoRefresh && landingIpJob?.isActive == true) return@runOnUi
+             if (currentState != BaseService.State.Connected && !DataStore.serviceState.connected) return@runOnUi
+             if (!DataStore.showLandingIp) {
+                 landingIpJob?.cancel()
+                 landingIpJob = null
+                 btnIpDetail?.visibility = View.GONE
+-                statusIpText.visibility = View.GONE
++                setStatusIpVisible(false)
+                 updateStatusViews()
+                 return@runOnUi
+             }
+@@ -1026,7 +1167,7 @@ class StatsBar @JvmOverloads constructor(
+             if (forceRefresh || cached == null) {
+                 val queryingText = context.getString(R.string.landing_ip_querying)
+                 statusIpText.text = queryingText
+-                statusIpText.visibility = View.VISIBLE
++                setStatusIpVisible(true)
+                 modernIpText?.text = queryingText
+             }
+ 
+@@ -1049,7 +1190,7 @@ class StatsBar @JvmOverloads constructor(
+                         if ((currentState == BaseService.State.Connected || DataStore.serviceState.connected) && DataStore.showLandingIp) {
+                             val display = "${intermediateInfo.countryFlag} ${intermediateInfo.countryCode} ${intermediateInfo.ip}"
+                             statusIpText.text = display
+-                            statusIpText.visibility = View.VISIBLE
++                            setStatusIpVisible(true)
+                             modernIpText?.text = display
+                         }
+                     }
+@@ -1057,7 +1198,7 @@ class StatsBar @JvmOverloads constructor(
+                 if (currentState != BaseService.State.Connected && !DataStore.serviceState.connected) return@launch
+                 if (!DataStore.showLandingIp) {
+                     btnIpDetail?.visibility = View.GONE
+-                    statusIpText.visibility = View.GONE
++                    setStatusIpVisible(false)
+                     updateStatusViews()
+                     return@launch
+                 }
+@@ -1118,7 +1259,13 @@ class StatsBar @JvmOverloads constructor(
+                 if (lastSilentTestFailTime > 0L && now - lastSilentTestFailTime < SILENT_TEST_FAILURE_BACKOFF_MS) {
+                     return@runOnUi
+                 }
+-                if (now - lastSilentTestStartTime < SILENT_TEST_COOLDOWN_MS && lastMeasuredLatency > 0) {
++                // Patch 28: shared cooldown for every silent trigger,
++                // regardless of whether a latency is already shown. With
++                // the frozen old latency this makes a switch update the
++                // text exactly once, when the new result lands.
++                if (lastSilentTestStartTime > 0L &&
++                    now - lastSilentTestStartTime < SILENT_TEST_COOLDOWN_MS
++                ) {
+                     return@runOnUi
+                 }
+                 lastSilentTestStartTime = now
+diff --git a/app/src/main/res/layout/layout_main.xml b/app/src/main/res/layout/layout_main.xml
+index 5400e54..3426b0d 100644
+--- a/app/src/main/res/layout/layout_main.xml
++++ b/app/src/main/res/layout/layout_main.xml
+@@ -115,8 +115,9 @@
+                                 android:ellipsize="end"
+                                 android:gravity="end"
+                                 android:maxLines="1"
++                                android:minLines="1"
+                                 android:textSize="11sp"
+-                                android:visibility="gone"
++                                android:visibility="invisible"
+                                 app:autoSizeMaxTextSize="11sp"
+                                 app:autoSizeMinTextSize="8sp"
+                                 app:autoSizeStepGranularity="0.5sp"
+@@ -165,6 +166,7 @@
+                     android:layout_marginTop="4dp"
+                     android:ellipsize="end"
+                     android:maxLines="2"
++                    android:minLines="1"
+                     android:textSize="13sp"
+                     android:textStyle="bold"
+                     android:visibility="gone"
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt b/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
+index 3608507..64f19b4 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
+@@ -2,7 +2,9 @@ package io.nekohasekai.sagernet.widget
+ 
+ import io.nekohasekai.sagernet.bg.BaseService
+ import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
+ import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
+ import org.junit.Test
+ 
+ class BottomBarMotionTest {
+@@ -102,4 +104,168 @@ class BottomBarMotionTest {
+             0.001f,
+         )
+     }
++    // Patch 28 scroll hysteresis. Thresholds in px at density 1 for tests:
++    // hide 32, show 20, fling-show 40, break-lock 64.
++    private fun scroll(
++        state: BottomBarMotion.ScrollState,
++        dy: Int,
++        touch: Boolean = true,
++        atTop: Boolean = false,
++        scrollable: Boolean = true,
++        nowMs: Long = 10_000L,
++    ) = BottomBarMotion.onScroll(
++        state = state,
++        dyPx = dy,
++        touch = touch,
++        atTop = atTop,
++        scrollable = scrollable,
++        nowMs = nowMs,
++        hideThresholdPx = 32,
++        showThresholdPx = 20,
++        flingShowThresholdPx = 40,
++        breakLockPx = 64,
++    )
++
++    @Test
++    fun microReversalsDoNotToggle() {
++        // The reported jitter: up/down wiggles around the old 8dp
++        // threshold flipped visibility about once a second.
++        var state = BottomBarMotion.ScrollState(hidden = false)
++        for (dy in listOf(10, -12, 14, -9, 11, -15, 13, -10)) {
++            val result = scroll(state, dy)
++            assertFalse(result.toggled)
++            state = result.state
++        }
++        assertFalse(state.hidden)
++
++        state = BottomBarMotion.ScrollState(hidden = true)
++        for (dy in listOf(-10, 12, -14, 9, -11, 15, -13, 10)) {
++            val result = scroll(state, dy)
++            assertFalse(result.toggled)
++            state = result.state
++        }
++        assertTrue(state.hidden)
++    }
++
++    @Test
++    fun asymmetricThresholdsAccumulate() {
++        var state = BottomBarMotion.ScrollState(hidden = false)
++        var result = scroll(state, 20)
++        assertFalse(result.toggled)
++        result = scroll(result.state, 11)
++        assertFalse(result.toggled)
++        result = scroll(result.state, 1)
++        assertTrue(result.toggled)
++        assertTrue(result.state.hidden)
++
++        // Show threshold is lower: 20px up after the lock expires.
++        state = result.state
++        result = scroll(state, -19, nowMs = 10_000L + 401L)
++        assertFalse(result.toggled)
++        result = scroll(result.state, -1, nowMs = 10_000L + 402L)
++        assertTrue(result.toggled)
++        assertFalse(result.state.hidden)
++    }
++
++    @Test
++    fun directionLockHoldsThenRetainedAccumulationEvaluates() {
++        val hidden = scroll(BottomBarMotion.ScrollState(hidden = false), 32).state
++        assertTrue(hidden.hidden)
++        // Reverse 25px inside the 400ms lock: past the 20px show
++        // threshold but locked, and the accumulation is retained.
++        var result = scroll(hidden, -25, nowMs = 10_100L)
++        assertFalse(result.toggled)
++        assertEquals(-25, result.state.accumulatedPx)
++        // First sample after expiry evaluates the retained accumulation.
++        result = scroll(result.state, -1, nowMs = 10_401L)
++        assertTrue(result.toggled)
++        assertFalse(result.state.hidden)
++    }
++
++    @Test
++    fun breakLockOnDeliberateFastReversal() {
++        val hidden = scroll(BottomBarMotion.ScrollState(hidden = false), 32).state
++        val result = scroll(hidden, -64, nowMs = 10_050L)
++        assertTrue(result.toggled)
++        assertFalse(result.state.hidden)
++    }
++
++    @Test
++    fun flingShowThresholdIsHigher() {
++        val hidden = BottomBarMotion.ScrollState(hidden = true)
++        var result = scroll(hidden, -39, touch = false)
++        assertFalse(result.toggled)
++        result = scroll(result.state, -1, touch = false)
++        assertTrue(result.toggled)
++        // Hide threshold is the same for fling.
++        result = scroll(BottomBarMotion.ScrollState(hidden = false), 32, touch = false)
++        assertTrue(result.toggled)
++        assertTrue(result.state.hidden)
++    }
++
++    @Test
++    fun shortListAndTopForceShow() {
++        val hidden = BottomBarMotion.ScrollState(hidden = true, accumulatedPx = -5)
++        // Few nodes / exactly one screen: cannot scroll, bar stays shown.
++        var result = scroll(hidden, dy = 0, scrollable = false)
++        assertTrue(result.toggled)
++        assertFalse(result.state.hidden)
++        assertEquals(0, result.state.accumulatedPx)
++        // At the top of a long list: force show as well.
++        result = scroll(hidden, dy = -3, atTop = true)
++        assertTrue(result.toggled)
++        assertFalse(result.state.hidden)
++        // Already shown short list: no toggle, no accumulation banking.
++        result = scroll(BottomBarMotion.ScrollState(hidden = false), dy = 50, scrollable = false)
++        assertFalse(result.toggled)
++        assertFalse(result.state.hidden)
++        assertEquals(0, result.state.accumulatedPx)
++    }
++
++    @Test
++    fun switchLockHoldsIntermediateStoppedAndIdle() {
++        for (state in listOf(BaseService.State.Stopped, BaseService.State.Idle)) {
++            assertNull(
++                BottomBarMotion.targetProgress(
++                    showControls = true,
++                    state = state,
++                    showWhenConnected = false,
++                    scrollHidden = false,
++                    switchLocked = true,
++                )
++            )
++            assertEquals(
++                0f,
++                BottomBarMotion.targetProgress(
++                    showControls = true,
++                    state = state,
++                    showWhenConnected = false,
++                    scrollHidden = false,
++                    switchLocked = false,
++                ),
++            )
++        }
++        // Suspended is a real state change, never held by the lock.
++        assertEquals(
++            0f,
++            BottomBarMotion.targetProgress(
++                showControls = true,
++                state = BaseService.State.Suspended,
++                showWhenConnected = false,
++                scrollHidden = false,
++                switchLocked = true,
++            ),
++        )
++        // Hiding controls still wins inside the lock.
++        assertEquals(
++            0f,
++            BottomBarMotion.targetProgress(
++                showControls = false,
++                state = BaseService.State.Stopped,
++                showWhenConnected = false,
++                scrollHidden = false,
++                switchLocked = true,
++            ),
++        )
++    }
+ }
