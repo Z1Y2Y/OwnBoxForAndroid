@@ -1,0 +1,865 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+index 9204eea..302b901 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+@@ -74,6 +74,7 @@ import io.nekohasekai.sagernet.database.ProxyGroup
+ import io.nekohasekai.sagernet.database.SubscriptionBean
+ import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
+ import io.nekohasekai.sagernet.databinding.LayoutMainBinding
++import io.nekohasekai.sagernet.widget.BottomBarMotion
+ import io.nekohasekai.sagernet.utils.Theme
+ import io.nekohasekai.sagernet.utils.LandingIpManager
+ import io.nekohasekai.sagernet.utils.UiScaleManager
+@@ -1080,6 +1081,8 @@ class MainActivity : ThemedActivity(),
+     }
+ 
+     private var lastFabScrollTransY: Float = 0f
++    private var fabHiddenDeltaPx: Float? = null
++    private var fabHidePending = false
+ 
+     private fun applyBottomBarLayoutStyle() {
+         // 补丁 22：底部控制栏样式已撤销（设置项已删），写死经典凹槽样式（2）。
+@@ -1143,17 +1146,48 @@ class MainActivity : ThemedActivity(),
+                 rightMargin = 0,
+                 bottomMargin = 0,
+             )
+-            // 补丁 25：经典样式下 FAB 容器锚定底栏顶部，底栏隐藏（断开/滚动）
+-            // 时容器随底栏 translationY 下沉，只剩上半圆。.85 的 FAB 带
+-            // Behavior 补偿、底栏滑下后完整常驻；这里给容器做反向补偿
+-            // -stats.translationY 回到 .85 位置，底栏显隐逻辑本身不动。
+-            val desiredTransY = -binding.stats.translationY
+-            if (lastFabScrollTransY != desiredTransY || binding.fabContainer.translationY != desiredTransY) {
+-                lastFabScrollTransY = desiredTransY
+-                binding.fabContainer.animate().cancel()
++            // Patch 27 (supersedes patch 25's discrete compensation):
++            // StatsBar owns one progress animator. Every frame, place the
++            // FAB from that same progress: notch position when shown, and
++            // a complete bottom rest position when hidden. This follows
++            // NekoBox's anchored-FAB idea without letting BottomAppBar
++            // Behavior or FAB show/hide scaling move it independently.
++            val effectiveFabHeight =
++                binding.fabContainer.height * binding.fabContainer.scaleY
++            val notchVisualTop = binding.fabContainer.top +
++                (binding.fabContainer.height - effectiveFabHeight) / 2f
++            val computedHiddenDelta = BottomBarMotion.hiddenDeltaPx(
++                parentHeightPx = binding.coordinator.height,
++                notchVisualTopPx = notchVisualTop,
++                effectiveFabHeightPx = effectiveFabHeight,
++                bottomGapPx = (binding.stats.currentNavBottomInsetPx() + dp(12)).toFloat(),
++            )
++            if (fabHiddenDeltaPx == null || !binding.stats.isVisibilityAnimating()) {
++                // Recalculate at rest/endpoints (layout, insets, height);
++                // keep the captured delta through a reversal so the FAB
++                // height never jumps mid-animation.
++                fabHiddenDeltaPx = computedHiddenDelta
++            }
++            val desiredTransY = BottomBarMotion.fabContainerTranslationY(
++                progress = binding.stats.currentVisibilityProgress,
++                barTranslationY = binding.stats.translationY,
++                hiddenDeltaPx = fabHiddenDeltaPx ?: computedHiddenDelta,
++            )
++            lastFabScrollTransY = desiredTransY
++            if (binding.fabContainer.translationY != desiredTransY) {
+                 binding.fabContainer.translationY = desiredTransY
+-                binding.fab.translationY = 0f
+-                binding.fabProgress.translationY = 0f
++            }
++            binding.fab.translationY = 0f
++            binding.fabProgress.translationY = 0f
++            if (binding.fab.scaleX != 1f) binding.fab.scaleX = 1f
++            if (binding.fab.scaleY != 1f) binding.fab.scaleY = 1f
++            if (binding.fab.alpha != 1f) binding.fab.alpha = 1f
++            if (fabHidePending &&
++                !binding.stats.isVisibilityAnimating() &&
++                binding.stats.currentVisibilityProgress == 0f
++            ) {
++                fabHidePending = false
++                binding.fab.visibility = View.INVISIBLE
+             }
+         } else {
+             val statsActive = binding.stats.isConnectedAndAllowed()
+@@ -1248,17 +1282,34 @@ class MainActivity : ThemedActivity(),
+             animate,
+         )
+         syncFabPositionForBottomBar()
+-        binding.fabContainer.animate().cancel()
+-        binding.fab.animate().cancel()
+         if (showControls) {
++            fabHidePending = false
+             binding.fabContainer.translationX = 0f
+             binding.fabContainer.visibility = View.VISIBLE
+-            binding.fab.show()
++            // Patch 27: never use FAB show()/hide() scaling here. The FAB
++            // is always complete; only the unified bar/FAB translation
++            // changes its height.
++            if (binding.fab.visibility != View.VISIBLE) {
++                binding.fab.visibility = View.VISIBLE
++            }
++            if (binding.fab.scaleX != 1f) binding.fab.scaleX = 1f
++            if (binding.fab.scaleY != 1f) binding.fab.scaleY = 1f
++            if (binding.fab.alpha != 1f) binding.fab.alpha = 1f
+         } else {
+             binding.fab.hideProgress(false)
+-            if (animate && binding.fab.isLaidOut) {
+-                binding.fab.hide()
++            if (binding.stats.isVisibilityAnimating() ||
++                binding.stats.currentVisibilityProgress > 0f
++            ) {
++                // Let the FAB ride the same slide to its bottom rest
++                // position first; syncFabPositionForBottomBar hides it at
++                // the endpoint instead of making it vanish mid-slide.
++                fabHidePending = true
++                binding.fab.visibility = View.VISIBLE
++                if (binding.fab.scaleX != 1f) binding.fab.scaleX = 1f
++                if (binding.fab.scaleY != 1f) binding.fab.scaleY = 1f
++                if (binding.fab.alpha != 1f) binding.fab.alpha = 1f
+             } else {
++                fabHidePending = false
+                 binding.fab.visibility = View.INVISIBLE
+             }
+         }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
+new file mode 100644
+index 0000000..8f92429
+--- /dev/null
++++ b/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
+@@ -0,0 +1,89 @@
++package io.nekohasekai.sagernet.widget
++
++import io.nekohasekai.sagernet.bg.BaseService
++import kotlin.math.abs
++import kotlin.math.roundToLong
++
++/**
++ * Patch 27: one progress value drives the classic bottom bar and the FAB.
++ *
++ * The FAB rest positions follow the same idea as NekoBoxForAndroid
++ * 1.4.2-rev-24: the button is anchored to the BottomAppBar, sits in the
++ * notch while the bar is shown, and settles complete at the bottom while
++ * the bar is hidden. Unlike that implementation, this object only defines
++ * geometry/state math; StatsBar owns the single animator so both views use
++ * exactly the same progress and curve.
++ */
++internal object BottomBarMotion {
++    const val SHOW_DURATION_MS = 240L
++    const val HIDE_DURATION_MS = 200L
++
++    /**
++     * Returns the target visibility progress, or null when the current
++     * target must be held. Connecting/Stopping are transient states during
++     * reload/switching, so they never start a hide/show cycle by themselves.
++     */
++    fun targetProgress(
++        showControls: Boolean,
++        state: BaseService.State,
++        showWhenConnected: Boolean,
++        scrollHidden: Boolean,
++    ): Float? {
++        if (!showControls) return 0f
++        return when (state) {
++            BaseService.State.Connected -> if (scrollHidden) 0f else 1f
++            BaseService.State.Connecting,
++            BaseService.State.Stopping -> null
++            BaseService.State.Idle,
++            BaseService.State.Stopped,
++            BaseService.State.Suspended -> 0f
++        }
++    }
++
++    fun durationMs(startProgress: Float, targetProgress: Float): Long {
++        val distance = abs(targetProgress - startProgress).coerceIn(0f, 1f)
++        if (distance <= 0f) return 0L
++        val fullDuration = if (targetProgress > startProgress) {
++            SHOW_DURATION_MS
++        } else {
++            HIDE_DURATION_MS
++        }
++        return (fullDuration * distance).roundToLong().coerceAtLeast(1L)
++    }
++
++    fun barTranslationY(progress: Float, hiddenOffsetPx: Float): Float {
++        return (1f - progress.coerceIn(0f, 1f)) * hiddenOffsetPx.coerceAtLeast(0f)
++    }
++
++    /**
++     * The FAB container is anchored to the bar, so its layout position moves
++     * by [barTranslationY]. This translation cancels that anchor movement
++     * except for [hiddenDeltaPx], leaving the FAB screen position at
++     * notch + (1 - progress) * hiddenDeltaPx.
++     */
++    fun fabContainerTranslationY(
++        progress: Float,
++        barTranslationY: Float,
++        hiddenDeltaPx: Float,
++    ): Float {
++        return -barTranslationY +
++            (1f - progress.coerceIn(0f, 1f)) * hiddenDeltaPx.coerceAtLeast(0f)
++    }
++
++    /**
++     * Distance from the FAB notch position to its complete bottom rest
++     * position. The bottom rest position keeps [bottomGapPx] below the
++     * effective (scaled) FAB container, so it is never clipped.
++     */
++    fun hiddenDeltaPx(
++        parentHeightPx: Int,
++        notchVisualTopPx: Float,
++        effectiveFabHeightPx: Float,
++        bottomGapPx: Float,
++    ): Float {
++        if (parentHeightPx <= 0 || effectiveFabHeightPx <= 0f) return 0f
++        val hiddenVisualTop = parentHeightPx - bottomGapPx.coerceAtLeast(0f) -
++            effectiveFabHeightPx
++        return (hiddenVisualTop - notchVisualTopPx).coerceAtLeast(0f)
++    }
++}
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
+index 6d543b5..9cae5fc 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
+@@ -1,5 +1,8 @@
+ package io.nekohasekai.sagernet.widget
+ 
++import android.animation.Animator
++import android.animation.AnimatorListenerAdapter
++import android.animation.ValueAnimator
+ import android.annotation.SuppressLint
+ import android.content.Context
+ import android.content.res.ColorStateList
+@@ -12,6 +15,7 @@ import android.text.format.Formatter
+ import android.util.AttributeSet
+ import android.view.View
+ import android.view.ViewOutlineProvider
++import android.view.animation.PathInterpolator
+ import android.widget.ImageView
+ import android.widget.TextView
+ import androidx.appcompat.widget.TooltipCompat
+@@ -47,8 +51,6 @@ class StatsBar @JvmOverloads constructor(
+ ) : BottomAppBar(context, attrs, defStyleAttr) {
+     companion object {
+         private const val SCROLL_TOGGLE_THRESHOLD_DP = 8f
+-        private const val SHOW_ANIM_DURATION_MS = 225L
+-        private const val HIDE_ANIM_DURATION_MS = 175L
+         private const val AUTO_LANDING_IP_DEBOUNCE_MS = 350L
+         private const val SILENT_TEST_COOLDOWN_MS = 3_000L
+         private const val SILENT_TEST_FAILURE_BACKOFF_MS = 10_000L
+@@ -64,13 +66,6 @@ class StatsBar @JvmOverloads constructor(
+         }
+     }
+ 
+-    private enum class Transition {
+-        ShowImmediate,
+-        ShowAnimated,
+-        HideImmediate,
+-        HideAnimated,
+-    }
+-
+     private lateinit var statusText: TextView
+     private lateinit var statusTitleText: TextView
+     private lateinit var statusIpText: TextView
+@@ -110,8 +105,17 @@ class StatsBar @JvmOverloads constructor(
+     @Suppress("unused")
+     private lateinit var behavior: YourBehavior
+     private var currentState = BaseService.State.Idle
+-    private var pendingTransition: Transition? = Transition.HideImmediate
+-    private var isAnimatingVisibility = false
++
++    // Patch 27: this single progress value is the only motion model for the
++    // classic bottom bar. MainActivity reads the same progress every frame
++    // to place the FAB, superseding patch 25's discrete compensation.
++    private var visibilityProgress = 0f
++    private var targetVisibilityProgress = 0f
++    private var visibilityAnimator: ValueAnimator? = null
++    private var animationTargetProgress: Float? = null
++    private var animationHiddenOffsetPx = 0f
++    private var pendingVisibilityTarget: Float? = 0f
++    private var pendingVisibilityAnimated = false
+     private var pendingDisconnectedReset = false
+     private var landingIpJob: Job? = null
+ 
+@@ -125,7 +129,6 @@ class StatsBar @JvmOverloads constructor(
+         set(value) {
+             if (field == value) return
+             field = value
+-            syncScrollHiddenFromView()
+             resetScrollDriverState()
+             updateHideOnScroll()
+         }
+@@ -146,13 +149,21 @@ class StatsBar @JvmOverloads constructor(
+             if (systemNavBottomInset != bars.bottom) {
+                 systemNavBottomInset = bars.bottom
+                 applyBottomBarMarginsAndPadding()
+-                onVisualBoundsChanged?.invoke()
++                refreshVisibilityPosition()
+             }
+             insets
+         }
+     }
+ 
+-    fun isVisuallyShowing(): Boolean = shouldShow() && !scrollHidden
++    fun isVisuallyShowing(): Boolean = visibilityProgress > 0f
++
++    val currentVisibilityProgress: Float
++        get() = visibilityProgress
++
++    val visibilityTargetProgress: Float
++        get() = targetVisibilityProgress
++
++    fun isVisibilityAnimating(): Boolean = visibilityAnimator?.isRunning == true
+ 
+     fun isConnectedAndAllowed(): Boolean = shouldShow()
+ 
+@@ -214,6 +225,7 @@ class StatsBar @JvmOverloads constructor(
+         applyBottomBarMarginsAndPadding()
+         updateThemeColors(force = true)
+         updateStatusViews()
++        refreshVisibilityPosition()
+     }
+ 
+     private fun applyBottomBarMarginsAndPadding() {
+@@ -265,45 +277,70 @@ class StatsBar @JvmOverloads constructor(
+             type: Int,
+         ): Boolean {
+             if (useExternalScrollDriver) return false
+-            return super.onStartNestedScroll(
+-                coordinatorLayout,
+-                child,
+-                directTarget,
+-                target,
+-                nestedScrollAxes,
+-                type,
+-            )
++            return shouldShow() &&
++                nestedScrollAxes and ViewCompat.SCROLL_AXIS_VERTICAL != 0
++        }
++
++        override fun onNestedScroll(
++            coordinatorLayout: CoordinatorLayout,
++            child: BottomAppBar,
++            target: View,
++            dxConsumed: Int,
++            dyConsumed: Int,
++            dxUnconsumed: Int,
++            dyUnconsumed: Int,
++            type: Int,
++            consumed: IntArray,
++        ) {
++            // Patch 27: do not let HideBottomViewOnScrollBehavior move the
++            // bar directly. Feed the same threshold/animator used by the
++            // configuration list so every scroll source behaves identically.
++            if (!useExternalScrollDriver) handleScrollDy(dyConsumed)
++        }
++
++        override fun onStopNestedScroll(
++            coordinatorLayout: CoordinatorLayout,
++            child: BottomAppBar,
++            target: View,
++            type: Int,
++        ) {
++            // The unified animator owns the final state; Behavior must not
++            // slide the bar again when the nested scroll stops.
+         }
+ 
+         override fun slideUp(child: BottomAppBar) {
+-            if (!shouldShow()) return
+-            super.slideUp(child)
++            // Disabled: StatsBar's single ValueAnimator owns translationY.
+         }
++
++        override fun slideDown(child: BottomAppBar) {
++            // Disabled: StatsBar's single ValueAnimator owns translationY.
++        }
++    }
++
++    override fun onDetachedFromWindow() {
++        val animator = visibilityAnimator
++        visibilityAnimator = null
++        animationTargetProgress = null
++        animator?.cancel()
++        visibilityProgress = targetVisibilityProgress
++        applyVisibilityProgress()
++        super.onDetachedFromWindow()
+     }
+ 
+     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+         super.onLayout(changed, left, top, right, bottom)
+-        val transition = pendingTransition
+-        if (transition != null) {
+-            pendingTransition = null
+-            applyTransition(transition)
+-            onVisualBoundsChanged?.invoke()
++        val pendingTarget = pendingVisibilityTarget
++        if (pendingTarget != null) {
++            val animated = pendingVisibilityAnimated
++            pendingVisibilityTarget = null
++            pendingVisibilityAnimated = false
++            animateVisibilityTo(pendingTarget, animated)
+             return
+         }
+-        if (isAnimatingVisibility) {
+-            return
+-        }
+-        if (!shouldShow() || scrollHidden) {
+-            syncHiddenPosition()
+-        } else {
+-            translationY = 0f
+-            alpha = 1f
+-            isClickable = true
+-        }
+-        // 补丁 25：无条件通知。上面 syncHiddenPosition()/translationY=0 可能在
+-        // bounds 未变时修正 translationY（如 insets/高度变化后 hiddenOffset 变了），
+-        // 只在 changed 时通知会漏掉 FAB 容器的反向补偿同步。
+-        onVisualBoundsChanged?.invoke()
++        // Layout/insets/height corrections reapply the current progress.
++        // During an animation this uses the hidden offset captured when the
++        // animation started from rest; the endpoint refresh corrects it.
++        refreshVisibilityPosition()
+     }
+ 
+     private fun applyBottomBarScale() {
+@@ -541,6 +578,16 @@ class StatsBar @JvmOverloads constructor(
+         super.onAttachedToWindow()
+         initViews()
+         updateThemeColors()
++        // Patch 27: CoordinatorLayout otherwise instantiates
++        // BottomAppBar.Behavior from the default-behavior annotation,
++        // bypassing YourBehavior's disabled slide/hide-on-scroll.
++        val lp = layoutParams as? CoordinatorLayout.LayoutParams
++        if (lp != null && lp.behavior !== getBehavior()) {
++            lp.behavior = getBehavior()
++            layoutParams = lp
++        }
++        hideOnScroll = false
++        refreshVisibilityPosition()
+     }
+ 
+     fun onIpDetailClicked() {
+@@ -586,8 +633,9 @@ class StatsBar @JvmOverloads constructor(
+     }
+ 
+     private fun updateHideOnScroll() {
+-        hideOnScroll =
+-            !useExternalScrollDriver && allowShow && currentState == BaseService.State.Connected
++        // Patch 27: BottomAppBar's own hide-on-scroll translation is always
++        // disabled. Scroll input is routed to handleScrollDy instead.
++        if (hideOnScroll) hideOnScroll = false
+     }
+ 
+     private fun shouldShow(): Boolean {
+@@ -599,13 +647,13 @@ class StatsBar @JvmOverloads constructor(
+         scrollAccumulatedDy = 0
+     }
+ 
+-    private fun syncScrollHiddenFromView() {
+-        if (!isLaidOut || height <= 0) return
+-        scrollHidden = translationY >= hiddenOffset() / 2f
++    fun onListScrolled(dy: Int) {
++        if (!useExternalScrollDriver) return
++        handleScrollDy(dy)
+     }
+ 
+-    fun onListScrolled(dy: Int) {
+-        if (!useExternalScrollDriver || !shouldShow() || dy == 0) return
++    private fun handleScrollDy(dy: Int) {
++        if (!shouldShow() || dy == 0) return
+ 
+         val direction = if (dy > 0) 1 else -1
+         if (direction != scrollDirection) {
+@@ -625,8 +673,7 @@ class StatsBar @JvmOverloads constructor(
+ 
+         scrollHidden = wantHidden
+         scrollAccumulatedDy = 0
+-        if (wantHidden) commitHidden(animated = true) else commitVisible(animated = true)
+-        onVisualBoundsChanged?.invoke()
++        animateVisibilityTo(if (wantHidden) 0f else 1f, animated = true)
+     }
+ 
+     fun syncMainControls(
+@@ -636,157 +683,138 @@ class StatsBar @JvmOverloads constructor(
+         animate: Boolean,
+     ) {
+         runOnUi {
+-            val wasShowing =
+-                allowShow && !scrollHidden && isLaidOut && alpha > 0f && translationY < hiddenOffset() - 1f
+-            val alreadyAnimatingHide = isAnimatingVisibility && scrollHidden
+             currentState = state
+             allowShow = showControls
+-            when {
+-                !showControls || state != BaseService.State.Connected -> {
+-                    if (animate && alreadyAnimatingHide) return@runOnUi
+-                    applyTransition(
+-                        if (animate && wasShowing) Transition.HideAnimated else Transition.HideImmediate
+-                    )
+-                }
+-
+-                showWhenConnected -> applyTransition(
+-                    if (animate) Transition.ShowAnimated else Transition.ShowImmediate
+-                )
+-                !isAnimatingVisibility && !scrollHidden && isLaidOut -> commitVisible(animated = false)
++            updateHideOnScroll()
++            if (state == BaseService.State.Idle ||
++                state == BaseService.State.Stopped ||
++                state == BaseService.State.Suspended
++            ) {
++                // A later connection starts from the shown state again.
++                scrollHidden = false
++                resetScrollDriverState()
+             }
+-        }
+-    }
+-
+-    private fun applyTransition(transition: Transition) {
+-        cancelPendingTransition()
+-        if (!isLaidOut || height == 0) {
+-            pendingTransition = transition
+-            if (transition == Transition.HideImmediate || transition == Transition.HideAnimated) {
+-                alpha = 0f
+-                isClickable = false
++            val target = BottomBarMotion.targetProgress(
++                showControls = showControls,
++                state = state,
++                showWhenConnected = showWhenConnected,
++                scrollHidden = scrollHidden,
++            )
++            if (target == null) {
++                // Connecting/Stopping (including reload while connected):
++                // hold the current target. An already-running animation
++                // continues to that same target; no hide/show cycle starts.
++                refreshVisibilityPosition()
+             } else {
+-                alpha = 1f
++                animateVisibilityTo(target, animate)
+             }
+-            return
+-        }
+-        pendingTransition = null
+-        when (transition) {
+-            Transition.ShowImmediate -> commitVisible(animated = false)
+-            Transition.ShowAnimated -> commitVisible(animated = true, expandFromButton = true)
+-            Transition.HideImmediate -> commitHidden(animated = false)
+-            Transition.HideAnimated -> commitHidden(animated = true)
+         }
+     }
+ 
+-    private fun commitVisible(animated: Boolean, expandFromButton: Boolean = false) {
+-        scrollHidden = false
+-        resetScrollDriverState()
+-        isClickable = true
+-        alpha = 1f
+-        getBehavior().slideUp(this)
+-        animate().setListener(null).withEndAction(null).cancel()
+-        (getTag(R.id.motion_tag_spring_ty) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+-        (getTag(R.id.motion_tag_spring_x) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+-        (getTag(R.id.motion_tag_spring_y) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+-
+-        val shouldAnimate = animated &&
+-            io.nekohasekai.sagernet.ui.motion.SmoothMotion.isEnabled() &&
+-            isLaidOut &&
+-            height > 0
+-        if (!shouldAnimate) {
+-            isAnimatingVisibility = false
+-            scaleX = 1f
+-            scaleY = 1f
+-            translationY = 0f
++    private fun animateVisibilityTo(target: Float, animated: Boolean) {
++        val normalizedTarget = target.coerceIn(0f, 1f)
++        targetVisibilityProgress = normalizedTarget
++        if (!isLaidOut || height == 0) {
++            pendingVisibilityTarget = normalizedTarget
++            pendingVisibilityAnimated = animated
++            applyVisibilityProgress()
+             onVisualBoundsChanged?.invoke()
+             return
+         }
+-        isAnimatingVisibility = true
+-        if (!expandFromButton && translationY < 1f) translationY = hiddenOffset()
+-        io.nekohasekai.sagernet.ui.motion.SmoothMotion.run {
+-            animateBarShow(
+-                expandFromButton = expandFromButton,
+-                expandFromRight = bottomBarStyle == 0,
+-            ) {
+-                isAnimatingVisibility = false
+-                if (shouldShow() && !scrollHidden) {
+-                    translationY = 0f
+-                    scaleX = 1f
+-                    scaleY = 1f
+-                    alpha = 1f
+-                    isClickable = true
+-                } else {
+-                    syncHiddenPosition()
+-                }
+-                onVisualBoundsChanged?.invoke()
+-            }
+-        }
+-        onVisualBoundsChanged?.invoke()
+-    }
++        pendingVisibilityTarget = null
++        pendingVisibilityAnimated = false
+ 
+-    private fun commitHidden(animated: Boolean) {
+-        scrollHidden = true
+-        resetScrollDriverState()
+-        isClickable = false
+-        animate().setListener(null).withEndAction(null).cancel()
+-        (getTag(R.id.motion_tag_spring_ty) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+-        (getTag(R.id.motion_tag_spring_x) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+-        (getTag(R.id.motion_tag_spring_y) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
++        val runningAnimator = visibilityAnimator?.takeIf { it.isRunning }
++        if (runningAnimator != null && animationTargetProgress == normalizedTarget) {
++            // Already travelling to this exact target; keep the curve.
++            return
++        }
+ 
+-        val shouldAnimate = animated &&
+-            io.nekohasekai.sagernet.ui.motion.SmoothMotion.isEnabled() &&
+-            isLaidOut &&
+-            height > 0
+-        if (!shouldAnimate) {
+-            scaleX = 1f
+-            scaleY = 1f
+-            syncHiddenPosition()
++        cancelCompetingAnimations()
++        if (!animated || visibilityProgress == normalizedTarget) {
++            val oldAnimator = visibilityAnimator
++            visibilityAnimator = null
++            animationTargetProgress = null
++            oldAnimator?.cancel()
++            visibilityProgress = normalizedTarget
++            applyVisibilityProgress()
+             onVisualBoundsChanged?.invoke()
++            if (normalizedTarget == 0f) resetDisconnectedViews()
+             return
+         }
+-        isAnimatingVisibility = true
+-        val p = io.nekohasekai.sagernet.ui.motion.SmoothMotion.params()
+-        val targetY = hiddenOffset()
+-        pivotX = width * 0.5f
+-        pivotY = height * 0.9f
+-        animate()
+-            .translationY(targetY)
+-            .scaleX(0.92f)
+-            .scaleY(0.92f)
+-            .alpha(0f)
+-            .setDuration(p.popupCollapseDurationMs.coerceAtLeast(150L))
+-            .setInterpolator(io.nekohasekai.sagernet.ui.motion.SmoothMotion.smoothInInterpolator)
+-            .withEndAction {
+-                isAnimatingVisibility = false
+-                scaleX = 1f
+-                scaleY = 1f
+-                if (!shouldShow() || scrollHidden) {
+-                    syncHiddenPosition()
+-                } else {
+-                    commitVisible(animated = false)
+-                }
++
++        val wasAnimating = runningAnimator != null
++        if (!wasAnimating) {
++            // Capture geometry only when starting from rest. Reversing in
++            // mid-flight keeps the same hidden offset, so neither the bar
++            // nor the FAB jumps; the endpoint refresh applies corrections.
++            animationHiddenOffsetPx = hiddenOffset()
++        }
++        val oldAnimator = visibilityAnimator
++        visibilityAnimator = null
++        animationTargetProgress = null
++        oldAnimator?.cancel()
++
++        val animator = ValueAnimator.ofFloat(visibilityProgress, normalizedTarget).apply {
++            duration = BottomBarMotion.durationMs(visibilityProgress, normalizedTarget)
++            // FastOutSlowIn, matching the Material bottom-bar slide curve
++            // used by NekoBox, with no spring, overshoot, fade or scale.
++            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
++            addUpdateListener { animation ->
++                visibilityProgress = animation.animatedValue as Float
++                applyVisibilityProgress()
+                 onVisualBoundsChanged?.invoke()
+             }
+-            .start()
++            addListener(object : AnimatorListenerAdapter() {
++                override fun onAnimationEnd(animation: Animator) {
++                    if (visibilityAnimator !== animation) return
++                    visibilityAnimator = null
++                    animationTargetProgress = null
++                    visibilityProgress = normalizedTarget
++                    applyVisibilityProgress()
++                    onVisualBoundsChanged?.invoke()
++                    if (normalizedTarget == 0f) resetDisconnectedViews()
++                }
++
++                override fun onAnimationCancel(animation: Animator) {
++                    if (visibilityAnimator === animation) {
++                        visibilityAnimator = null
++                        animationTargetProgress = null
++                    }
++                }
++            })
++        }
++        visibilityAnimator = animator
++        animationTargetProgress = normalizedTarget
++        applyVisibilityProgress()
+         onVisualBoundsChanged?.invoke()
++        animator.start()
+     }
+ 
+-    private fun syncHiddenPosition() {
+-        isAnimatingVisibility = false
+-        getBehavior().slideDown(this)
+-        animate().setListener(null).withEndAction(null).cancel()
+-        (getTag(R.id.motion_tag_spring_ty) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
++    private fun applyVisibilityProgress() {
++        val hiddenOffset = if (visibilityAnimator?.isRunning == true) {
++            animationHiddenOffsetPx
++        } else {
++            hiddenOffset()
++        }
++        translationY = BottomBarMotion.barTranslationY(
++            visibilityProgress,
++            hiddenOffset,
++        )
++        // Opaque while any part is sliding, like NekoBox's BottomAppBar
++        // slide; alpha only turns off at the fully hidden endpoint.
++        alpha = if (visibilityProgress > 0f) 1f else 0f
++        isClickable = targetVisibilityProgress == 1f && visibilityProgress > 0f
+         if (scaleX != 1f) scaleX = 1f
+         if (scaleY != 1f) scaleY = 1f
+-        if (alpha != 0f) alpha = 0f
+-        if (isClickable) isClickable = false
+-        if (pendingDisconnectedReset) resetDisconnectedViews()
+-        val targetY = hiddenOffset()
+-        if (translationY != targetY) translationY = targetY
+     }
+ 
+-    private fun cancelPendingTransition() {
+-        isAnimatingVisibility = false
++    private fun refreshVisibilityPosition() {
++        applyVisibilityProgress()
++        onVisualBoundsChanged?.invoke()
++    }
++
++    private fun cancelCompetingAnimations() {
+         animate().setListener(null).withEndAction(null).cancel()
+         (getTag(R.id.motion_tag_spring_ty) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+         (getTag(R.id.motion_tag_spring_x) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
+@@ -961,9 +989,8 @@ class StatsBar @JvmOverloads constructor(
+                 landingIpJob = null
+                 LandingIpManager.clearCache(resetBackoff = true)
+                 pendingDisconnectedReset = true
+-                val isVisiblyOnScreen =
+-                    isLaidOut && alpha > 0f && translationY < hiddenOffset() - 1f
+-                if (!isVisiblyOnScreen && !isAnimatingVisibility) {
++                val isVisiblyOnScreen = isLaidOut && visibilityProgress > 0f
++                if (!isVisiblyOnScreen && !isVisibilityAnimating()) {
+                     resetDisconnectedViews()
+                 }
+             }
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt b/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
+new file mode 100644
+index 0000000..3608507
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
+@@ -0,0 +1,105 @@
++package io.nekohasekai.sagernet.widget
++
++import io.nekohasekai.sagernet.bg.BaseService
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++class BottomBarMotionTest {
++
++    @Test
++    fun transientStatesHoldCurrentTarget() {
++        assertNull(
++            BottomBarMotion.targetProgress(
++                showControls = true,
++                state = BaseService.State.Connecting,
++                showWhenConnected = false,
++                scrollHidden = false,
++            )
++        )
++        assertNull(
++            BottomBarMotion.targetProgress(
++                showControls = true,
++                state = BaseService.State.Stopping,
++                showWhenConnected = false,
++                scrollHidden = false,
++            )
++        )
++    }
++
++    @Test
++    fun connectedAndDisconnectedTargetsAreStable() {
++        assertEquals(
++            1f,
++            BottomBarMotion.targetProgress(true, BaseService.State.Connected, true, false),
++        )
++        assertEquals(
++            0f,
++            BottomBarMotion.targetProgress(true, BaseService.State.Connected, true, true),
++        )
++        for (state in listOf(
++            BaseService.State.Idle,
++            BaseService.State.Stopped,
++            BaseService.State.Suspended,
++        )) {
++            assertEquals(
++                0f,
++                BottomBarMotion.targetProgress(true, state, false, false),
++            )
++        }
++        assertEquals(
++            0f,
++            BottomBarMotion.targetProgress(false, BaseService.State.Connected, true, false),
++        )
++    }
++
++    @Test
++    fun durationScalesWithRemainingDistance() {
++        assertEquals(240L, BottomBarMotion.durationMs(0f, 1f))
++        assertEquals(200L, BottomBarMotion.durationMs(1f, 0f))
++        assertEquals(120L, BottomBarMotion.durationMs(0.5f, 1f))
++        assertEquals(100L, BottomBarMotion.durationMs(0.5f, 0f))
++        assertEquals(0L, BottomBarMotion.durationMs(0.5f, 0.5f))
++    }
++
++    @Test
++    fun barAndFabUseSameProgress() {
++        val hiddenOffset = 180f
++        val hiddenDelta = 56f
++        for (progress in listOf(0f, 0.25f, 0.5f, 0.75f, 1f)) {
++            val barY = BottomBarMotion.barTranslationY(progress, hiddenOffset)
++            val fabContainerY = BottomBarMotion.fabContainerTranslationY(
++                progress,
++                barY,
++                hiddenDelta,
++            )
++            // Anchor movement (barY) + container translation must leave the
++            // FAB exactly (1 - progress) * hiddenDelta below the notch.
++            assertEquals(
++                (1f - progress) * hiddenDelta,
++                barY + fabContainerY,
++                0.001f,
++            )
++        }
++    }
++
++    @Test
++    fun hiddenDeltaKeepsFabCompleteAboveBottomGap() {
++        val parentHeight = 1000
++        val notchTop = 850f
++        val fabHeight = 64f
++        val bottomGap = 36f
++        val delta = BottomBarMotion.hiddenDeltaPx(
++            parentHeight,
++            notchTop,
++            fabHeight,
++            bottomGap,
++        )
++        assertEquals(50f, delta, 0.001f)
++        assertEquals(
++            parentHeight - bottomGap,
++            notchTop + delta + fabHeight,
++            0.001f,
++        )
++    }
++}

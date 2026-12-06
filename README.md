@@ -57,19 +57,20 @@ Python 里用 bytes 而不用 text 模式）——text 模式的通用换行会�
 
 底包换成上游 **v26.12.1.25-preview**，commit `b4a92bc1`（用户 2026-12-06 确认跟进
 preview 线做正式版；相对 v26.12.1 稳定版领先 61 个提交、152 个文件；
-SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.5 / 2683**，formal 分支
-`610fa078`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f），CI run 47630865251
-成功；补丁 25 修经典底栏隐藏时 FAB 半圆，补丁 26 把侧边栏「分流连接」移到可选
-仪表盘之前。26.12.1.4（formal `c55b0830`，CI run 47628192048）为上一版；
+SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.6 / 2684**，formal 分支
+`875ae7fc`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f），CI run 47645014122
+成功；补丁 27 把经典底栏与 FAB 改为单一进度一体平移（supersede 补丁 25 的离散
+补偿运动模型）。26.12.1.5（formal `610fa078`，CI run 47630865251）为上一版；
 26.12.1.3（formal `882bed66`，CI run 47620909635）真机启动失败，根因与修复见
 下面补丁 13 与“校验结果”末尾记录。要求清单：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用
 + 第 16–19 项 + 第 20 项 = 补丁 24 隐藏死开关 + 第 21 项 = explicit-nodes 入口常显跟上游
-+ 第 22 项 = 补丁 25 FAB 补偿 + 第 23 项 = 补丁 26 侧边栏顺序）。
++ 第 22 项 = 补丁 25 FAB 补偿 + 第 23 项 = 补丁 26 侧边栏顺序
++ 第 24 项 = 补丁 27 底栏/FAB 一体平移）。
 
 应用顺序（v26.12.1.25-preview 底包）：
-`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26`
-（无 12；00 是测试版身份，正式版不贴）。28 块逐块 `git apply` 全部贴上；全贴后与
-正式版 26.12.1.5 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
+`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27`
+（无 12；00 是测试版身份，正式版不贴）。29 块逐块 `git apply` 全部贴上；全贴后与
+正式版 26.12.1.6 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
 
 改编情况（相对 v26.12.1 版补丁文件）：
 
@@ -78,7 +79,7 @@ SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.5 / 2683**，f
 | 干净打上 | 00b、00c、02、04、05、07、08、10、11、13、17、18、19、20、21、22（16 块） |
 | 改编打上 | 00a、01、03、06、09、14、15、16、23（9 块） |
 | 上游已吸收 | 无（0 块） |
-| 新增 | 24（隐藏「从连接中学习」死开关，恢复 v26.12.1 rebase 时丢失的隐藏行）；25（经典底栏隐藏时 FAB 容器反向补偿，恢复 .85 完整常驻）；26（侧边栏「分流连接」移到可选仪表盘之前，紧贴自定义路由下方） |
+| 新增 | 24（隐藏「从连接中学习」死开关，恢复 v26.12.1 rebase 时丢失的隐藏行）；25（经典底栏隐藏时 FAB 容器反向补偿，恢复 .85 完整常驻）；26（侧边栏「分流连接」移到可选仪表盘之前，紧贴自定义路由下方）；27（底栏/FAB 单一进度一体平移，supersede 补丁 25 运动模型） |
 
 改编要点（只列与 v26.12.1 版补丁文件的差异）：
 - **00a**：等效 CRLF→LF 转换（新底包 strings.xml 仍是 CRLF，按新底包重新生成）。
@@ -635,6 +636,53 @@ Sing-box 仪表盘（仅 Clash API 开启时可见）→分流连接→流量图
 
 ---
 
+## 27-bottom-bar-fab-unified-motion.patch（正式版优化 26.12.1.6：底栏+FAB 一体平移）
+
+4 个文件，+468 / -196。来源：用户 2026-12-06 真机反馈 26.12.1.5 底栏/飞机图标
+滑动不丝滑，要求上滑时飞机图标在最底部、与底栏一体滑出，连接中切换代理统一
+不跳，图标高度不乱跳；并补充参考 NekoBoxForAndroid 1.4.2-rev-24
+（starifly/NekoBoxForAndroid，tag commit `a4c5072040329a68cc139d8823d016f8aeba6094`）
+的底栏/FAB 静止与滑动设计。本补丁 supersede 补丁 25 的运动模型（离散反向补偿），
+补丁 22/23/24/26 行为不动，全局动效保持关（SmoothMotion level 仍为 0）。
+
+成因：StatsBar 显隐动画门控 SmoothMotion.isEnabled()，补丁 23 后恒假，显隐全是
+translationY/alpha 瞬切；补丁 25 补偿离散同步，FAB 只在起止点跳；reload 切换
+Connected→Connecting→Connected 被 syncMainControls 一律 Hide 再 Show，两次瞬跳；
+Behavior slideUp、fab.show() 缩放、补丁 25 补偿三套机制抢 translationY。
+
+做法：StatsBar 持单一 ValueAnimator 驱动进度 f（0 隐藏，1 显示；显示 240ms、
+隐藏 200ms、FastOutSlowIn，无弹簧无过冲无淡入淡出无缩放）。底栏
+translationY=(1-f)·H；MainActivity 每帧按同一 f 把 FAB 容器放到
+凹槽位+(1-f)·Δ，Δ 按父高/凹槽位/FAB 有效高/导航栏 inset+12dp 动态算，隐藏时
+FAB 完整贴近最底部永不裁切，动画中途不重算、终点校正。静止位全状态仅两处：
+断开/滚动隐藏=底部完整位，连接显示=凹槽位。Connecting/Stopping 保持当前目标
+不触发显隐（已连接 reload 底栏不动；断开初连保持隐藏、Connected 后一体滑出）；
+只有 Idle/Stopped/Suspended 滑下。滚动（配置列表外部驱动与其它页嵌套滚动）走
+同一动画器正/反向，中途反向从当前进度续播、时长按剩余距离缩放，阈值仍 8dp。
+BottomAppBar Behavior 的 slideUp/slideDown 与 hide-on-scroll 全部禁用，
+translationY 只归统一动画器；去掉 expandFromButton 缩放与 fab.show()/hide()
+缩放。状态/几何数学隔离在 BottomBarMotion 并带单元测试。
+
+NekoBox 参考采纳/未采纳（设计借鉴，代码为原创实现，未整段复制；同为 GPL 谱系）：
+采纳——FAB 锚定底栏的一体平移、两个静止位（凹槽位/底部完整位）、滑动全程
+不透明纯平移、8dp 滚动阈值与外部滚动驱动、进度环随容器移动。
+未采纳——Material Behavior 自带动画器（与统一进度抢 translationY，FAB 无法
+同进度同曲线）；100ms 延迟隐藏；非 Connected 一律隐藏（Connecting 闪烁，与
+验收标准冲突）；fab.show()/hide() 缩放；嵌套滚动直译。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt | 单一进度动画器、Behavior 滑动禁用、Connecting/Stopping 保持、滚动统一驱动 |
+| app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt | 新增：目标进度/时长/几何公式（纯数学，可单测） |
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | 每帧按同一进度放 FAB 容器；去掉 fab.show()/hide() 缩放；页面切换时 FAB 随滑到底再隐藏 |
+| app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt | 新增：状态目标、时长缩放、几何方程单测 |
+
+真机验收：上滑底栏与飞机图标一体滑出（图标从最底部升到凹槽位）；下滑一体
+滑下、图标完整停在最底部；连接中切换代理/reload 底栏与图标不动；断开初连
+连接成功后一体滑出；真正断开一体滑下；图标高度任何状态不跳。
+
+---
+
 ## 拆分说明（成功拆分的 hunk）
 
 - **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
@@ -861,3 +909,24 @@ Sing-box 仪表盘（仅 Clash API 开启时可见）→分流连接→流量图
   AppIconManager 在场；补丁 24 隐藏行与 OR 拆分源码在场。未真机测试，待用户装机
   确认关闭代理后飞机按钮完整常驻、连接后底栏正常、侧边栏顺序正确。
 
+- **26.12.1.6 补丁 27 复验（2026-12-06）**：用户反馈底栏/FAB 滑动不丝滑并补充
+  参考 NekoBoxForAndroid 1.4.2-rev-24。补丁 27 单一 ValueAnimator 进度
+  （显示 240ms、隐藏 200ms、FastOutSlowIn）一体平移底栏与 FAB，Connecting/
+  Stopping 保持目标，Behavior 滑动与 FAB 缩放禁用，supersede 补丁 25 运动
+  模型；采纳/未采纳清单见补丁 27 一节。版本升 26.12.1.6 / 2684，formal
+  `875ae7fc`（父 `8214d936`，push-tree VERIFIED 1403 文件）。首轮 CI run
+  47644317884（head `8214d936`）单测步编译失败：StatsBar 重复
+  onAttachedToWindow、MainActivity bottomGapPx Int/Float 类型错误；合并修复
+  折进补丁 27 后 CI run 47645014122 成功（libcore、单元测试含新增
+  BottomBarMotionTest、APK 自检均过），失败 run 已删除，本周期只留成功轮。
+  29 块补丁对全新 .25-preview 底包重放全部成功，与正式版树仅差 9 个身份
+  文件；底包→补丁集规模 125 文件、+9951 / -5302。APK
+  `~/workspace/ownbox/MyBox-26.12.1.6-arm64-v8a.apk`，23,393,224 字节，SHA256
+  `e4b257a72f0105df5b35b9b8d8ffa08d1ea6dbf86d920bca474e4970a41409db`
+  （与 CI sha256sums.txt 一致），包名 com.ownbox.fork、应用名 MyBox、
+  versionName 26.12.1.6、versionCode 2684、证书 a9094d2f、仅
+  lib/arm64-v8a/libgojni.so。`verify_dex.py` 对 26.12.1.5：0 findings，
+  BottomBarMotion 在场、StatsBar$Transition 已删。DEX 标记：motionIntensity /
+  expandFromButton / commitVisible / commitHidden 缺席；
+  subscriptionUpdateConnectionMode / balancerLearnFromConnections 在场。
+  未真机测试，待用户装机验收一体滑动与切换不跳。
