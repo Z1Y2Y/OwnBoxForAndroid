@@ -305,11 +305,11 @@ index 0000000..29b17e5
 +        assertEquals("—:443", ConnectionAddressFormatter.format(metadata))
 +    }
 +}
-diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.16/active-outbound-runtime.patch b/buildScript/lib/core/patches/v1.15.0-alpha.16/active-outbound-runtime.patch
+diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.17/active-outbound-runtime.patch b/buildScript/lib/core/patches/v1.15.0-alpha.17/active-outbound-runtime.patch
 new file mode 100644
 index 0000000..d550d48
 --- /dev/null
-+++ b/buildScript/lib/core/patches/v1.15.0-alpha.16/active-outbound-runtime.patch
++++ b/buildScript/lib/core/patches/v1.15.0-alpha.17/active-outbound-runtime.patch
 @@ -0,0 +1,123 @@
 +diff --git a/adapter/inbound.go b/adapter/inbound.go
 +index 3027f1e..02340e1 100644
@@ -434,11 +434,11 @@ index 0000000..d550d48
 + 	metadataCopy := *metadata
 + 	result.NewTracker = func() tun.FlowTracker {
 + 		r.logger.InfoContext(ctx, "pre-match: forward ", metadataCopy.Network, " connection from ", metadataCopy.Source, " to ", metadataCopy.Destination, " via outbound/", outbound.Type(), "[", outbound.Tag(), "]")
-diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.16/experimental/clashapi/connections_active_outbound_test.go b/buildScript/lib/core/patches/v1.15.0-alpha.16/experimental/clashapi/connections_active_outbound_test.go
+diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.17/experimental/clashapi/connections_active_outbound_test.go b/buildScript/lib/core/patches/v1.15.0-alpha.17/experimental/clashapi/connections_active_outbound_test.go
 new file mode 100644
 index 0000000..73a2972
 --- /dev/null
-+++ b/buildScript/lib/core/patches/v1.15.0-alpha.16/experimental/clashapi/connections_active_outbound_test.go
++++ b/buildScript/lib/core/patches/v1.15.0-alpha.17/experimental/clashapi/connections_active_outbound_test.go
 @@ -0,0 +1,36 @@
 +package clashapi
 +
@@ -476,11 +476,11 @@ index 0000000..73a2972
 +		t.Fatalf("expected active outbound %q, got %q", "美国02", result.ActiveOutbound)
 +	}
 +}
-diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.16/route-outbound-group-handler.patch b/buildScript/lib/core/patches/v1.15.0-alpha.16/route-outbound-group-handler.patch
+diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.17/route-outbound-group-handler.patch b/buildScript/lib/core/patches/v1.15.0-alpha.17/route-outbound-group-handler.patch
 new file mode 100644
 index 0000000..4637c34
 --- /dev/null
-+++ b/buildScript/lib/core/patches/v1.15.0-alpha.16/route-outbound-group-handler.patch
++++ b/buildScript/lib/core/patches/v1.15.0-alpha.17/route-outbound-group-handler.patch
 @@ -0,0 +1,24 @@
 +diff --git a/route/route.go b/route/route.go
 +index d5d06e7..4ee5b06 100644
@@ -506,11 +506,11 @@ index 0000000..4637c34
 + 		outbound = group.Selected(network)
 + 		if outbound == nil {
 + 			return nil, E.New(strings.ToUpper(network), " is not supported by outbound: ", group.Tag())
-diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.16/route/resolve_outbound_test.go b/buildScript/lib/core/patches/v1.15.0-alpha.16/route/resolve_outbound_test.go
+diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.17/route/resolve_outbound_test.go b/buildScript/lib/core/patches/v1.15.0-alpha.17/route/resolve_outbound_test.go
 new file mode 100644
 index 0000000..a0b961d
 --- /dev/null
-+++ b/buildScript/lib/core/patches/v1.15.0-alpha.16/route/resolve_outbound_test.go
++++ b/buildScript/lib/core/patches/v1.15.0-alpha.17/route/resolve_outbound_test.go
 @@ -0,0 +1,100 @@
 +package route
 +

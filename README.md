@@ -122,6 +122,66 @@ SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.8 / 2686**，f
 上游新行为正常带入：路由规则多条件 OR 逻辑（.23）、断流卡顿修复与策略加固、
 sing-box alpha.16、VLESS Reality 握手 EOF 兼容、Hysteria2 证书 pinning 等。
 
+## v26.12.1.27-preview 换底包（2026-12-07）
+
+底包换成上游 **v26.12.1.27-preview**，commit `3eebbc85`（用户 2026-12-07 要求跟进
+上游最新 release；相对 v26.12.1.25-preview 领先 11 个提交、10 个文件；
+SINGBOX_VERSION 升 **v1.15.0-alpha.17**）。正式版状态：**26.12.1.9 / 2687**，formal
+分支 `f37004c1`（父 `2b94ef63`；包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f）。
+
+应用顺序（v26.12.1.27-preview 底包）：与 .25-preview 完全相同，
+`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29`。
+31 块逐块 `git apply --check` → `git apply` **全部干净贴上，无一处冲突、无 .rej**
+（本轮不需要任何 hunk 改编）。
+
+改编情况（相对 .25-preview 版补丁文件）：
+
+| 情况 | 补丁 |
+|---|---|
+| 干净打上 | 00a、00b、00c、01–11、13–29（全部 31 块） |
+| 改编打上 | 09（仅版本化 libcore 补丁目录改名 alpha.16 → alpha.17，补丁内容 0 改动） |
+| 上游已吸收 | 无 |
+| 新增 | 无 |
+
+上游 .25→.27 带来的变化（都已正常带入）：
+- **.26 清理不可用节点**：`ConfigurationFragment` 的「删除不可用」对话框改为批量
+  `SagerDatabase.proxyDao.deleteProxy(toClear)`，删除后按组刷新节点数卡片
+  （`updateSubscriptionInfoCard()`），`SpeedTestAndroidContractTest` 同步放宽断言。
+  与补丁 28 在该文件的滚动透传改动不在同一区域，`git apply` 干净。
+- **sing-box v1.15.0-alpha.17**：`libcore/go.mod` 依赖整体上抬（sing v0.9.7-20261206、
+  sing-tun、sing-quic、protobuf 1.36.12、x/* 等）。**版本化 libcore 补丁目录必须同步
+  改名**（见下），否则 CI 的 `get_source.sh` / `test_patches.sh` 找不到目录直接失败。
+- `.github/dependabot.yml`、`preview.yml`、`release.yml`（gradle/actions 4→6、
+  setup-go 5→7、action-gh-release 2→3，dependabot 每月一次且关掉 gradle PR）、
+  `CHANGELOG.md`、`RELEASE_NOTES.md`、`contributors/contributors.json`。
+- `nb4a.properties`：VERSION_NAME 26.12.1.27、VERSION_CODE 587、SINGBOX_VERSION alpha.17
+  （正式版只改 PACKAGE_NAME / VERSION_NAME，见下节风险条目）。
+
+改编要点：
+- **09**：`buildScript/lib/core/patches/v1.15.0-alpha.16/` → `v1.15.0-alpha.17/`，补丁文件
+  里 8 处 `diff --git` / `+++` 路径同步改写；两个 libcore 补丁（active-outbound-runtime、
+  route-outbound-group-handler）与两个回归测试对 alpha.17 **原样适用**，无需改编内容。
+- 其余补丁一律未改：`strings.xml` 仍是 CRLF 且内容与 .25 完全一致，00a 照贴；
+  `BalancerBean`、`ConfigBuilder`、`StatsBar`、`MainActivity`、`ConnectionsFragment`
+  等上游一行未动。
+
+**正式版身份（9 个文件，同前）**：`.github/workflows/test1-artifact-only.yml`、
+`Constants.kt`、`OwnBoxWidgetProvider.kt`、`OwnBoxWidgets.kt`、`values/strings.xml`、
+`values-zh-rCN/strings.xml`、`shortcuts.xml`、`DashboardManagerTest.kt`、
+`nb4a.properties`。其中 nb4a 本轮为 `PACKAGE_NAME=com.ownbox.fork` /
+`VERSION_NAME=26.12.1.9`（VERSION_CODE 保留上游 587，实际 code 由
+`-PoverrideVersionCode=2687` 指定；PRE_VERSION_NAME 保留 26.12.1.27-preview）。
+工作流里的版本期望（`-PoverrideVersionCode`、`EXPECTED_VERSION_NAME`、
+`EXPECTED_VERSION_CODE`、`FINAL_APK` 名、artifact 名、summary）按惯例同步升到
+26.12.1.9 / 2687。
+
+**风险/阻塞（2026-12-07）**：`.github/workflows/*` 的改动被 GitHub 拒绝——Pickle 的
+GitHub App 安装没有 `workflows` 权限（`git push` 与 Contents API 都返回
+`refusing to allow a GitHub App to create or update workflow ... without workflows
+permission`）。因此 `f37004c1` 只含代码 rebase（工作流文件仍是 26.12.1.8 / 2686 的旧
+版），工作流的版本升级与随后的正式版构建要等用户授予该权限（或由用户自行改这 10 行）
+后再做。授予后只差一个小提交 + 一次 workflow_dispatch。
+
 ## 00a-strings-crlf-to-lf.patch（前置，非要求）
 
 | 文件 | + / - |
@@ -294,7 +354,7 @@ v26.12.1 换底包时丢了，导致 CI 构建出 2800（560×5）与期望 2678
 | app/src/main/res/menu/connections.xml（新增） | 连接页菜单（刷新 + 全部关闭） |
 | app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionAddressFormatterTest.kt（新增） | 测试 |
 | libcore/box.go | ActiveOutbound 字段（链显示的 libcore 侧） |
-| buildScript/lib/core/patches/v1.15.0-alpha.15/active-outbound-runtime.patch 等 4 个（新增） | libcore 补丁：active-outbound、clashapi connections 测试、route outbound group handler、resolve_outbound 测试（目录名随 SINGBOX_VERSION：.24 底包是 alpha.13，26.12.1 底包是 alpha.15） |
+| buildScript/lib/core/patches/v1.15.0-alpha.17/active-outbound-runtime.patch 等 4 个（新增） | libcore 补丁：active-outbound、clashapi connections 测试、route outbound group handler、resolve_outbound 测试（目录名随 SINGBOX_VERSION：.24 底包是 alpha.13，v26.12.1 是 alpha.15，.25-preview 是 alpha.16，.27-preview 是 **alpha.17**；换底包升 sing-box 时只改目录名，两个补丁内容对 alpha.15→alpha.17 一直原样适用） |
 | app/src/main/res/values/strings.xml、values-zh-rCN/strings.xml | connections_* 通用键整块（各 +35，见“混合说明”） |
 
 ## 10-connection-icons-layout.patch（要求 10：应用图标准确、行距拉开、无截断）
@@ -1067,3 +1127,28 @@ FastOutSlowIn；补丁 28 全部保留（滚动迟滞、切换锁定、内容冻
   shortcuts.xml、DashboardManagerTest.kt、nb4a.properties），集合未变；
   底包→补丁集规模 125 文件、+10522 / -5373。未重建 APK（.8 已由 CI 构建，
   用户已有）；未真机测试，待用户验收反向滑动不抖。
+
+## 校验结果（v26.12.1.27-preview 底包，2026-12-07）
+
+- 31 块补丁（00a、00b、00c、01–11、13–29；00-test-identity 不在内，正式版不贴）
+  按顺序对全新 v26.12.1.27-preview 底包（`3eebbc85`）逐块 `git apply --check` → `git apply`，
+  **全部成功，零冲突、零 .rej**；本轮补丁内容唯一的改动是 09 的版本化目录名
+  alpha.16 → alpha.17（8 处路径行），没有任何 hunk 需要改编。
+- 全贴后与正式版 26.12.1.9 树（formal `f37004c1`）对比：仅差 9 个正式版身份文件
+  （`.github/workflows/test1-artifact-only.yml`、`Constants.kt`、`OwnBoxWidgetProvider.kt`、
+  `OwnBoxWidgets.kt`、`values/strings.xml`、`values-zh-rCN/strings.xml`、`shortcuts.xml`、
+  `DashboardManagerTest.kt`、`nb4a.properties`），与 .25-preview 那轮集合完全一致。
+- 底包→正式版树规模：131 文件、+10815 / -5386（补丁集 + 9 个身份文件）。
+- **libcore 对 alpha.17 的验证（本地，2026-12-07）**：两个版本化补丁对
+  SagerNet/sing-box `v1.15.0-alpha.17`（`fcb5e9c`）`git apply --check` 均通过；
+  贴补丁 + 装入 2 个回归测试后，`go test ./adapter ./experimental/clashapi ./route`
+  全部 ok（0.02s 级）；`libcore` 在 alpha.17 下 `go mod tidy` + `go build ./...` 通过，
+  `go test ./protocol/appsticky ./protocol/autoselect ./protocol/loadbalance ./protocol/urltest`
+  全部 ok（urltest 10.5s）。即 alpha.17 的依赖上抬不需要改 libcore 或两个补丁。
+- 未做：正式版 APK 构建。`.github/workflows/*` 的版本升级被 GitHub 拒绝（Pickle 的
+  GitHub App 无 `workflows` 权限，`git push` 与 Contents API 均 403），工作流仍是
+  26.12.1.8 / 2686 的期望值，无法直接对 26.12.1.9 出包。授予权限（或用户自改那 10 行）
+  后只差：① 一个小提交把 `test1-artifact-only.yml` 的 `-PoverrideVersionCode`、
+  `EXPECTED_VERSION_NAME/CODE`、`FINAL_APK`、artifact 名、summary 改成 26.12.1.9 / 2687；
+  ② `gh workflow run test1-artifact-only.yml --ref formal`。
+- 未真机测试。

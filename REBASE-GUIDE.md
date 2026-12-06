@@ -3,21 +3,21 @@
 本手册讲：上游 OwnBox 出新版时，如何把 MyBox 的 15 项移植改动 + 正式版修复/撤销
 补丁（15–29）贴到新底包上，不用从头重做。
 
-- 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.12.1.25-preview**，
-  commit `b4a92bc1`（2026-12-06 由 v26.12.1 稳定版 `1e1e4731` 跟进 preview 线
-  而来，用户确认；旧版记录见本文件 git 历史）
+- 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.12.1.27-preview**，
+  commit `3eebbc85`（2026-12-07 由 v26.12.1.25-preview `b4a92bc1` 跟进上游最新
+  release 而来，用户 2026-12-07 提出；SINGBOX_VERSION v1.15.0-alpha.17；旧版记录见
+  本文件 git 历史）
 - .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
   commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
-- 正式版修复后状态：26.12.1.8 / 2686，formal 分支 HEAD `2b94ef63`
-  （补丁 29 FAB 解锚底栏，由其他 AI 会话直接提交 formal 后补录进补丁集；
-  supersede 补丁 27 锚定定位，补丁 28 滚动迟滞+切换锁定不变，设计参考
-  NekoBoxForAndroid 1.4.2-rev-24，见 README 补丁 27/28/29 节。
-  26.12.1.3 / 2681 真机启动失败：补丁 13 的 DNS reject 规则带
-  route-only `disable_cache`，被 sing-box alpha.16 严格解码拒绝；修复已折进补丁 13）
+- 正式版修复后状态：26.12.1.9 / 2687，formal 分支 HEAD `f37004c1`（父 `2b94ef63`；
+  代码 rebase 完成后工作流版本升级待权限，见第 3 节第 6 条）
+  （补丁 29 FAB 解锚底栏由其他 AI 会话直接提交 formal 后补录；supersede 补丁 27
+  锚定定位，补丁 28 滚动迟滞+切换锁定不变，设计参考 NekoBoxForAndroid 1.4.2-rev-24，
+  见 README 补丁 27/28/29 节。26.12.1.3 / 2681 真机启动失败：补丁 13 的 DNS reject
+  规则带 route-only `disable_cache`，被 sing-box alpha.16 严格解码拒绝；修复已折进补丁 13）
   （15、16、17、18、19、20、21、22、23、24、25、26、27、28、29 十五块补丁，见第 0 节；另有 00b、00c 两个前置补丁）
-- 补丁目录：`~/workspace/ownbox/patches/`（本文件同目录）
-- 要求原文：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用 + 第 16–26 项）
+- 补丁目录：本文件同目录（patches 分支根目录）
 
 ## 0. 补丁一览与顺序
 
@@ -38,7 +38,7 @@
 | 10 | 06-dead-features.patch | 6 死功能修复 | 6 文件 |
 | 11 | 07-settings-title.patch | 7 标题改名 | 1 文件 |
 | 12 | 08-sticky-switches.patch | 8 粘性开关位置 | 3 文件 |
-| 13 | 09-connection-chain.patch | 9 代理链显示 | 11 文件（版本化 libcore 补丁目录名随 SINGBOX_VERSION：26.12.1 是 alpha.15） |
+| 13 | 09-connection-chain.patch | 9 代理链显示 | 11 文件（版本化 libcore 补丁目录名随 SINGBOX_VERSION：v26.12.1 是 alpha.15，.25-preview 是 alpha.16，.27-preview 是 alpha.17） |
 | 14 | 10-connection-icons-layout.patch | 10 图标/布局 | 4 文件 |
 | 15 | 11-connection-traffic.patch | 11 流量显示 | 1 文件（仅核心函数，其余行随 10/09，见 README） |
 | 16 | 13-ipv6.patch | 13 IPv6 | 5 文件；AAAA reject 规则不得带 server/disable_cache/rewrite_ttl/rcode（alpha.16 严格解码，26.12.1.4 修复） |
@@ -184,6 +184,23 @@ git status --short | head -30
      逐个核对每种 action 的字段归属（reject/predefined/respond 不得带
      server/disable_cache/rewrite_ttl 等 route-only 字段，克隆规则要显式清掉
      继承值）；无 action 的隐含 route/server 规则带 disable_cache 合法，不要误删。
+- **v26.12.1.27-preview 跟进（2026-12-07，本轮零冲突）：**
+  1. **升 sing-box 只改目录名就够**：.27-preview 从 alpha.16 升到 alpha.17
+     （依赖整体上抬，sing-tun / sing-quic / protobuf / x/* 全变），但两个版本化
+     libcore 补丁与两个回归测试**一行未改**，对 alpha.17 原样适用。可靠性靠本地
+     先验：克隆官方 tag → 贴两个补丁 → `go test ./adapter ./experimental/clashapi
+     ./route`；其次 `libcore` 目录 `go mod tidy && go build ./...` 与
+     `go test ./protocol/{appsticky,autoselect,loadbalance,urltest}`。四者全过再推。
+  2. **`.github/workflows/*` 写入会被 GitHub App 权限拦住**：Pickle 的 GitHub App
+     没 `workflows` 权限，`git push` 与 Contents API 都报
+     `refusing to allow a GitHub App to create or update workflow ... without
+     workflows permission`。所以正式版构建工作流里的版本期望（`-PoverrideVersionCode`、
+     `EXPECTED_VERSION_NAME/CODE`、`FINAL_APK`/artifact 名）无法自己改。要么把这三类
+     文件的变化从提交里剔出、先推代码（本轮做法），要么请用户授予权限/自改这 10 行；
+     **不要为了绕过它而把版本号改回旧值**（会与已装版本重名，用户分不清）。
+  3. **上游 .26 的“清理不可用节点”是纯新增**：`ConfigurationFragment` 只改对话框
+     里的批量删除 + 刷新节点数卡片，与补丁 28 的滚动透传不同区，不需改编；契约测试
+     `SpeedTestAndroidContractTest` 上游同步放宽了断言，跟着底包走即可。
 
 ## 4. 跑验包检查
 
@@ -193,8 +210,8 @@ git status --short | head -30
    是否都有对应改动（对照表见同目录 `README.md`），没有文件被漏贴、没有多余改动。
    可用 `git diff --stat <新底包> HEAD` 看改动规模是否与旧的底包→test6 规模
    （102 文件、+9089 / -3883）大致相当；明显偏小说明有块没贴上，明显偏大说明
-   混入了无关改动。贴了 15、16、17、18、19、20、21、22、23、24、25、26、27、28、29 十五块后，规模应与底包→正式版 26.12.1.8
-   （125 文件、+10522 / -5373，补丁集部分）大致相当；与正式版树对比时，仅 9 个正式版身份文件
+   混入了无关改动。贴了 15、16、17、18、19、20、21、22、23、24、25、26、27、28、29 十五块后，规模应与底包→正式版 26.12.1.9
+   （131 文件、+10815 / -5386，含 9 个身份文件）大致相当；与正式版树对比时，仅 9 个正式版身份文件
    可以不同（见 README“校验结果”），其余文件必须一致。
    **最严的校验**：把 31 块补丁按顺序贴到全新底包副本上，再与 rebase 工作树
    `diff -r`——应当仅差 9 个正式版身份文件；多出任何差异都说明某块补丁文件
@@ -221,11 +238,14 @@ git push origin rebase-<新版本>     # 推送 rebase 分支
 - 去 GitHub Actions 找到 "Test1 Artifact Only"，手动 dispatch（workflow_dispatch），
   ref 选 `rebase-<新版本>`，等跑完下载 arm64-v8a APK。
 - **正式版**：不要贴 00-test-identity。正式版身份改动（包名改回
-  `com.ownbox.fork`、应用名 MyBox、版本 26.12.1/2678 风格的正式版号）按
+  `com.ownbox.fork`、应用名 MyBox、版本 26.12.1.9/2687 风格的正式版号）按
   formal-26.11.24 的做法单独做：改 `nb4a.properties`（PACKAGE_NAME /
   VERSION_NAME / VERSION_CODE）、两处 strings 的 MyBoxTest→MyBox、
   broadcast / widget / shortcuts 的 targetPackage → com.ownbox.fork。
-  最新正式版是 26.12.1 / 2678（16 项全含）。正式版构建前提醒用户先在
+  最新正式版是 26.12.1.9 / 2687（26 项全含；包名 com.ownbox.fork、证书 a9094d2f）。
+  工作流里的版本期望（`-PoverrideVersionCode`、`EXPECTED_VERSION_NAME/CODE`、
+  `FINAL_APK`/artifact 名）必须同步改——注意 GitHub App 没有 `workflows` 权限时改不了
+  （见第 3 节 v26.12.1.27-preview 第 2 条）。正式版构建前提醒用户先在
   应用内备份订阅与设置（回退到旧版是降级，需卸载重装）。
 
 ## 6. 真机验收
