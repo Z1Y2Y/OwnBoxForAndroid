@@ -22,10 +22,14 @@ internal object DirectIpv6DnsPolicy {
         if (directRule.server != "dns-direct") return null
         val result = gson.fromJson(gson.toJson(directRule), DNSRule_DefaultOptions::class.java)
         return result.apply {
+            // sing-box alpha.16 strictly rejects route-only fields on DNS reject rules.
+            // Clear every action-specific field that cloning the source rule may inherit.
             server = null
+            disable_cache = null
+            rewrite_ttl = null
+            rcode = null
             query_type = listOf("AAAA")
             action = "reject"
-            disable_cache = true
         }
     }
 

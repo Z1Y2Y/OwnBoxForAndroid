@@ -1441,7 +1441,7 @@ fun buildConfig(
     val ipv6Mode = DataStore.ipv6Mode
     // MyBox 直连 AAAA 拒绝：无底层 IPv6 默认路由时，在 dns-direct 规则前插 AAAA 拒绝规则。
     // 与 Go 侧 direct_ipv6_guard 的传输层压制互补（见 PORT-TEST1.md (d)）：guard 按
-    // NetworkIPv6Detector 的实时状态压制响应，这里按建配置时的底层路由做规则层拒绝并禁缓存。
+    // NetworkIPv6Detector 的实时状态压制响应，这里按建配置时的底层路由做规则层拒绝。
     val hasUnderlyingIpv6DefaultRoute = !forTest && runCatching {
         val network = SagerNet.underlyingNetwork ?: return@runCatching false
         SagerNet.connectivity.getLinkProperties(network)?.routes?.any { route ->
