@@ -1192,19 +1192,18 @@ func (s *LoadBalance) isNodeDegraded(idx int, now int64) bool {
 }
 
 func (s *LoadBalance) healthPriority(idx int, now int64) int {
-	if idx >= 0 && idx < len(s.stats) && s.stats[idx] != nil {
-		stats := s.stats[idx]
-		if stats.healthHintUntil.Load() > now {
-			switch stats.healthHint.Load() {
-			case healthHintAvailable:
-				return 0
-			case healthHintUnavailable:
-				return 2
-			}
-		}
-	}
+	// Degraded (recent dial/no-response failures, or an unavailable hint)
+	// is fresher evidence than a still-unexpired available hint recorded
+	// by an earlier lazy dial success; it must win, otherwise
+	// prioritizeByHealth routes back onto the degraded node.
 	if s.isNodeDegraded(idx, now) {
 		return 2
+	}
+	if idx >= 0 && idx < len(s.stats) && s.stats[idx] != nil {
+		stats := s.stats[idx]
+		if stats.healthHintUntil.Load() > now && stats.healthHint.Load() == healthHintAvailable {
+			return 0
+		}
 	}
 	return 1
 }
