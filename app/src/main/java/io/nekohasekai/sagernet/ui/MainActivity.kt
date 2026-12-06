@@ -1160,7 +1160,7 @@ class MainActivity : ThemedActivity(),
                 parentHeightPx = binding.coordinator.height,
                 notchVisualTopPx = notchVisualTop,
                 effectiveFabHeightPx = effectiveFabHeight,
-                bottomGapPx = binding.stats.currentNavBottomInsetPx() + dp(12),
+                bottomGapPx = (binding.stats.currentNavBottomInsetPx() + dp(12)).toFloat(),
             )
             if (fabHiddenDeltaPx == null || !binding.stats.isVisibilityAnimating()) {
                 // Recalculate at rest/endpoints (layout, insets, height);

@@ -317,19 +317,6 @@ class StatsBar @JvmOverloads constructor(
         }
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        // CoordinatorLayout otherwise instantiates BottomAppBar.Behavior
-        // from the default-behavior annotation, bypassing YourBehavior.
-        val lp = layoutParams as? CoordinatorLayout.LayoutParams
-        if (lp != null && lp.behavior !== getBehavior()) {
-            lp.behavior = getBehavior()
-            layoutParams = lp
-        }
-        hideOnScroll = false
-        refreshVisibilityPosition()
-    }
-
     override fun onDetachedFromWindow() {
         val animator = visibilityAnimator
         visibilityAnimator = null
@@ -591,6 +578,16 @@ class StatsBar @JvmOverloads constructor(
         super.onAttachedToWindow()
         initViews()
         updateThemeColors()
+        // Patch 27: CoordinatorLayout otherwise instantiates
+        // BottomAppBar.Behavior from the default-behavior annotation,
+        // bypassing YourBehavior's disabled slide/hide-on-scroll.
+        val lp = layoutParams as? CoordinatorLayout.LayoutParams
+        if (lp != null && lp.behavior !== getBehavior()) {
+            lp.behavior = getBehavior()
+            layoutParams = lp
+        }
+        hideOnScroll = false
+        refreshVisibilityPosition()
     }
 
     fun onIpDetailClicked() {
