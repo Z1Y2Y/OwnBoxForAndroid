@@ -34,7 +34,6 @@ import io.nekohasekai.sagernet.utils.UiScaleManager
 import moe.matsuri.nb4a.ui.ColorPickerPreference
 import moe.matsuri.nb4a.ui.SimpleMenuPreference
 import moe.matsuri.nb4a.ui.TelegramGroupedPreferenceDecoration
-import io.nekohasekai.sagernet.ui.motion.MotionIntensityDialog
 import io.nekohasekai.sagernet.ui.motion.SmoothMotion.showSmooth
 
 class AppearanceSettingsFragment : PreferenceFragmentCompat() {
@@ -90,16 +89,6 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
                 needReload()
                 true
             }
-        }
-
-        val motionPref = findPreference<Preference>(Key.MOTION_EFFECT_LEVEL)
-        motionPref?.summary = MotionIntensityDialog.formatSummary(requireContext(), DataStore.motionEffectLevel)
-        motionPref?.setOnPreferenceClickListener {
-            MotionIntensityDialog.show(requireContext()) { lvl ->
-                DataStore.motionEffectLevel = lvl
-                motionPref.summary = MotionIntensityDialog.formatSummary(requireContext(), lvl)
-            }
-            true
         }
 
         findPreference<Preference>("uiScaleSettings")?.apply {
@@ -309,8 +298,6 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
 
     override fun onResume() {
         super.onResume()
-        findPreference<Preference>(Key.MOTION_EFFECT_LEVEL)?.summary =
-            MotionIntensityDialog.formatSummary(requireContext(), DataStore.motionEffectLevel)
         findPreference<Preference>("uiScaleSettings")?.summary = UiScaleManager.formatSummary()
         if (::notificationPermission.isInitialized) {
             notificationPermission.setSummary(

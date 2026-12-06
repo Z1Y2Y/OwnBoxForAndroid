@@ -1,9 +1,7 @@
 package io.nekohasekai.sagernet.ui.motion
 
-import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.graphics.Canvas
-import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -56,12 +54,9 @@ object SmoothMotion {
     val smoothOutInterpolator = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
     val smoothInInterpolator = PathInterpolator(0.4f, 0.0f, 1.0f, 1.0f)
 
-    fun level(): Int {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ValueAnimator.areAnimatorsEnabled()) {
-            return 0
-        }
-        return runCatching { DataStore.motionEffectLevel }.getOrDefault(3).coerceIn(0, 5)
-    }
+    // 补丁 23：动效强度已撤销（设置项已删），档位写死 0（关闭）；
+    // 引擎代码保留不删，所有弹簧动效走 isEnabled() 门控，恒为关闭。
+    fun level(): Int = 0
 
     fun isEnabled(): Boolean = level() > 0
 
@@ -526,7 +521,7 @@ object SmoothMotion {
     fun AlertDialog.showSmooth(anchor: View? = null): AlertDialog {
         if (anchor != null) TouchOriginTracker.capture(anchor)
         if (!isEnabled()) {
-            window?.setWindowAnimations(0)
+            // 补丁 23：0 档不杀窗口动画，保留系统默认对话框动画（同 .24）。
             show()
             return this
         }
@@ -578,7 +573,7 @@ object SmoothMotion {
 
     fun BottomSheetDialog.showSmooth(): BottomSheetDialog {
         if (!isEnabled()) {
-            window?.setWindowAnimations(0)
+            // 补丁 23：0 档不杀窗口动画，保留系统默认动画（同 .24）。
             show()
             return this
         }

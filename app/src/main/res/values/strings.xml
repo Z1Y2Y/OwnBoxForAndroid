@@ -1032,10 +1032,6 @@
     <string name="observatory_settings">Connectivity Check</string>
     <string name="advanced_settings">Advanced Settings</string>
     <string name="test_node_latency">Test Node Latency</string>
-    <string name="bottom_bar_style">Bottom Control Bar Style</string>
-    <string name="bottom_bar_style_right">Floating Pill · Right Button</string>
-    <string name="bottom_bar_style_center">Floating Pill · Center Button</string>
-    <string name="bottom_bar_style_classic">Classic Notched Bar</string>
     <string name="widget_toggle">Tap to toggle connection</string>
     <string name="change_icon">Change app icon</string>
         <string name="app_icon_dynamic">Follow System (Default)</string>
@@ -1799,18 +1795,4 @@
     <string name="traffic_stats_action_connections">View Connections</string>
     <string name="traffic_stats_action_per_app">Per-App Proxy</string>
     <string name="traffic_stats_action_clear_node">Clear Node Stats</string>
-    <string name="motion_effect_level">Motion &amp; Transitions</string>
-    <string name="motion_picker_hint">Tap any stepped bar below to preview bounce feel immediately</string>
-    <string name="motion_turn_off_btn">Turn Off Motion Effects</string>
-    <string name="motion_level_0">Off</string>
-    <string name="motion_level_1">Gentle Smooth</string>
-    <string name="motion_level_2">Crisp</string>
-    <string name="motion_level_3">Standard Spring (Recommended)</string>
-    <string name="motion_level_4">Lively Jelly</string>
-    <string name="motion_level_5">Max Bounce</string>
-    <string name="motion_step_1">Lv.1</string>
-    <string name="motion_step_2">Lv.2</string>
-    <string name="motion_step_3">Lv.3</string>
-    <string name="motion_step_4">Lv.4</string>
-    <string name="motion_step_5">Lv.5</string>
 </resources>

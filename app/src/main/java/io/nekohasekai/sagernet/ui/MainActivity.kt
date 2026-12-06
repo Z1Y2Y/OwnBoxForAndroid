@@ -1058,12 +1058,13 @@ class MainActivity : ThemedActivity(),
     private var lastFabScrollTransY: Float = 0f
 
     private fun applyBottomBarLayoutStyle() {
-        val style = DataStore.bottomBarStyle.coerceIn(0, 2)
+        // 补丁 22：底部控制栏样式已撤销（设置项已删），写死经典凹槽样式（2）。
+        val style = 2
         binding.stats.applyStyleMode(style)
         syncFabPositionForBottomBar(style)
     }
 
-    private fun syncFabPositionForBottomBar(style: Int = DataStore.bottomBarStyle.coerceIn(0, 2)) {
+    private fun syncFabPositionForBottomBar(style: Int = 2) {
         val fabLp = binding.fabContainer.layoutParams as? CoordinatorLayout.LayoutParams ?: return
         val prevTop = binding.fabContainer.top
         val prevLeft = binding.fabContainer.left
@@ -1385,9 +1386,6 @@ class MainActivity : ThemedActivity(),
                 }
                 Key.SHOW_LANDING_IP -> {
                     binding.stats.refreshDisplay()
-                }
-                Key.BOTTOM_BAR_STYLE -> {
-                    applyBottomBarLayoutStyle()
                 }
                 Key.SHOW_BOTTOM_BAR -> {
                     syncMainControls(

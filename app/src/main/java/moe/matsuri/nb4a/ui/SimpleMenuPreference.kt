@@ -32,6 +32,7 @@ import androidx.preference.PreferenceViewHolder
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.ktx.getColorAttr
 import io.nekohasekai.sagernet.ui.motion.SmoothMenuPopup
+import io.nekohasekai.sagernet.ui.motion.SmoothMotion
 
 /**
  * Bend [DropDownPreference] to support
@@ -61,6 +62,11 @@ open class SimpleMenuPreference
     }
 
     override fun onClick() {
+        // 补丁 23：动效关闭（0 档）时走标准下拉（同 .24），不用新样式单选弹窗。
+        if (!SmoothMotion.isEnabled()) {
+            super.onClick()
+            return
+        }
         val anchor = boundAnchorView
         val entryLabels = entries
         val values = entryValues

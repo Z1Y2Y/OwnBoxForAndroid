@@ -938,10 +938,6 @@
     <string name="observatory_settings">连通性检测</string>
     <string name="advanced_settings">进阶设置</string>
     <string name="test_node_latency">测试节点延迟</string>
-    <string name="bottom_bar_style">底部控制栏样式</string>
-    <string name="bottom_bar_style_right">悬浮一体 · 右侧开关</string>
-    <string name="bottom_bar_style_center">悬浮一体 · 居中开关</string>
-    <string name="bottom_bar_style_classic">经典凹槽样式</string>
     <string name="widget_toggle">点击切换连接</string>
     <string name="change_icon">修改应用图标</string>
         <string name="app_icon_dynamic">跟随系统 (默认)</string>
@@ -1719,18 +1715,4 @@
     <string name="traffic_stats_action_connections">查看连接</string>
     <string name="traffic_stats_action_per_app">分应用代理</string>
     <string name="traffic_stats_action_clear_node">清除该节点记录</string>
-    <string name="motion_effect_level">灵动过渡动效</string>
-    <string name="motion_picker_hint">点击下方阶梯柱可当场感受不同档位的回弹力度</string>
-    <string name="motion_turn_off_btn">关闭过渡动效</string>
-    <string name="motion_level_0">关闭</string>
-    <string name="motion_level_1">微柔</string>
-    <string name="motion_level_2">紧致</string>
-    <string name="motion_level_3">标准 Q 弹（推荐）</string>
-    <string name="motion_level_4">灵动果冻</string>
-    <string name="motion_level_5">拉满超 Q 弹</string>
-    <string name="motion_step_1">1档</string>
-    <string name="motion_step_2">2档</string>
-    <string name="motion_step_3">3档</string>
-    <string name="motion_step_4">4档</string>
-    <string name="motion_step_5">5档</string>
 </resources>

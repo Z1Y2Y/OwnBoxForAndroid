@@ -90,7 +90,8 @@ class StatsBar @JvmOverloads constructor(
     private var modernStatusText: TextView? = null
     private var modernBtnRefresh: View? = null
 
-    private var bottomBarStyle: Int = DataStore.bottomBarStyle
+    // 补丁 22：底部控制栏样式已撤销，写死经典凹槽样式（2）；现代容器代码保留不删，永远不显示。
+    private var bottomBarStyle: Int = 2
     private var appliedStyleMode: Int = -1
     private var lastThemeSignature: String = ""
     private var modernCardDrawable: GradientDrawable? = null
@@ -421,7 +422,7 @@ class StatsBar @JvmOverloads constructor(
                 v.setOnClickListener(onCardClick)
                 v.setOnLongClickListener(onCardLongClick)
             }
-            applyStyleMode(DataStore.bottomBarStyle)
+            applyStyleMode(2)
         }
     }
 
