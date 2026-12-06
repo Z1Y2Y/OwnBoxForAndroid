@@ -1,8 +1,8 @@
 diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
-index 1a628e3..9fbad7b 100644
+index 1e1d3c5..cdb771e 100644
 --- a/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -1,1680 +1,1680 @@
+@@ -1,1705 +1,1705 @@
 -<?xml version="1.0" encoding="utf-8"?>
 -<resources>
 -    <string name="app_desc">适用于 Android 之通用代理工具, 使用 Kotlin 编写。</string>
@@ -15,6 +15,12 @@ index 1a628e3..9fbad7b 100644
 -    <string name="menu_configuration">配置</string>
 -    <string name="menu_group">分组</string>
 -    <string name="menu_about">关于</string>
+-    <string name="contributors_title">贡献者（随机排序）</string>
+-    <string name="contributors_hint">可拖动 · 点击头像</string>
+-    <string name="contributors_refresh">↻ 刷新</string>
+-    <string name="contributors_refreshing">刷新中…</string>
+-    <string name="contributors_refreshed">贡献者名单已更新</string>
+-    <string name="contributors_refresh_failed">刷新失败，请检查网络连接</string>
 -    <string name="group_default">未分组</string>
 -    <string name="quick_toggle">切换</string>
 -    <string name="quick_enable">启用</string>
@@ -95,12 +101,13 @@ index 1a628e3..9fbad7b 100644
 -    <string name="lan_sharing_devices_category">正在使用代理</string>
 -    <string name="lan_sharing_no_devices">暂无设备正在使用代理</string>
 -    <string name="lan_sharing_devices_count">%1$d 台设备正在使用</string>
--    <string name="lan_sharing_no_devices_hint">请在连接热点的其他设备上设置代理主机与端口，发起网络请求后将在此实时显示</string>
+-    <string name="lan_sharing_no_devices_hint">请在连接热点或同一 Wi-Fi 的其他设备上设置代理主机与端口，发起网络请求后将在此实时显示</string>
 -    <string name="lan_sharing_device_hotspot">热点客户端</string>
 -    <string name="lan_sharing_device_wifi">局域网客户端</string>
 -    <string name="lan_sharing_device_active">%1$d 个活跃连接</string>
 -    <string name="lan_sharing_device_idle">空闲 (最近活跃)</string>
 -    <string name="lan_sharing_device_recent">最近访问：%1$s</string>
+-    <string name="lan_sharing_device_total">累计 %1$s</string>
 -    <string name="lan_sharing_service_restarting">正在应用设置并重启核心…</string>
 -    <string name="lan_sharing_service_not_connected">VPN 核心未连接，连接节点后即可共享</string>
 -    <string name="lan_sharing_menu_tutorial">使用教程与说明</string>
@@ -325,6 +332,7 @@ index 1a628e3..9fbad7b 100644
 -    <string name="connection_test_url">延迟测试 URL</string>
 -    <string name="connection_test_available_http">连接成功: HTTP 握手耗时 %d 毫秒</string>
 -    <string name="certificates">证书 (链)</string>
+-    <string name="cert_pin_sha256">证书 SHA-256 指纹</string>
 -    <string name="mtls_client_certificate">客户端证书 (mTLS)</string>
 -    <string name="mtls_client_key">客户端私钥 (mTLS)</string>
 -    <string name="mtls_field_dialog_hint">支持直接粘贴 PEM 证书/私钥内容，或填写绝对文件路径</string>
@@ -1167,6 +1175,7 @@ index 1a628e3..9fbad7b 100644
 -
 -    <string name="rr_basic">规则</string>
 -    <string name="rr_common">匹配</string>
+-    <string name="rr_match_or_hint">同一条规则内填写多个条件时，只要满足其中任意一条就会生效。</string>
 -    <string name="rr_advanced">高级</string>
 -    <string name="rr_show_advanced">显示其他条件与选项</string>
 -    <string name="rr_hide_advanced">隐藏其他条件与选项</string>
@@ -1420,14 +1429,15 @@ index 1a628e3..9fbad7b 100644
 -    <string name="balancer_server_source">服务器来源</string>
 -    <string name="balancer_no_group_selected">未选择分组</string>
 -    <string name="balancer_explicit_nodes">指定节点</string>
--    <string name="balancer_explicit_nodes_empty">点击选择节点</string>
+-    <string name="balancer_explicit_nodes_empty">点击搜索所有订阅并选择节点</string>
+-    <string name="balancer_explicit_nodes_group_hint">点击搜索所有订阅并添加节点（添加后自动纳入混搭）</string>
 -    <string name="balancer_node_list_hint">节点优先级 · 拖动 ≡ 调序 · 点击替换</string>
 -    <string name="balancer_node_order_title">节点优先级</string>
 -    <string name="balancer_node_order_hint">拖动 ≡ 调序 · 点击行替换节点 · 退出页面自动保存顺序</string>
--    <string name="balancer_node_order_empty">当前暂无节点，点击右上角 + 添加节点</string>
+-    <string name="balancer_node_order_empty">当前暂无节点，点击右上角 + 搜索添加节点</string>
 -    <string name="balancer_node_order_summary">%1$d 个节点：%2$s</string>
--    <string name="balancer_node_order_summary_empty">暂未选择节点，点击进入选择与排序</string>
--    <string name="balancer_node_order_add">添加或调整节点</string>
+-    <string name="balancer_node_order_summary_empty">暂未选择节点，点击进入搜索选择与排序</string>
+-    <string name="balancer_node_order_add">搜索添加节点</string>
 -    <string name="balancer_node_order_sort_latency">按当前延迟排序</string>
 -    <string name="balancer_node_order_sorted_by_latency">已按当前延迟重新排序</string>
 -    <string name="balancer_selected_nodes_title">已选节点</string>
@@ -1460,8 +1470,6 @@ index 1a628e3..9fbad7b 100644
 -    <string name="balancer_cat_load_balance">负载均衡</string>
 -    <string name="balancer_cat_endpoints">测试端点</string>
 -    <string name="balancer_cat_chain">链式代理与中转</string>
--    <string name="balancer_country_filter">仅限国家</string>
--    <string name="balancer_country_filter_any">任意国家 (如 DE, NL, FR)</string>
 -    <string name="balancer_run_top_n">最大纳入节点数</string>
 -    <string name="balancer_result_trust_minutes">结果信任时长</string>
 -    <string name="balancer_skip_failed_within_trust">跳过失败的配置</string>
@@ -1682,6 +1690,23 @@ index 1a628e3..9fbad7b 100644
 -    <string name="motion_step_3">3档</string>
 -    <string name="motion_step_4">4档</string>
 -    <string name="motion_step_5">5档</string>
+-    <string name="select_search_nodes_hint">搜索节点名称（如 GP、日本、日本 专线）</string>
+-    <string name="select_hide_unavailable">隐藏不可用</string>
+-    <string name="select_matched_count">共 %d 个</string>
+-    <string name="select_all_current">全选当前 (%d)</string>
+-    <string name="deselect_all_current">取消当前 (%d)</string>
+-    <string name="select_confirm_count">确定 (%d)</string>
+-    <string name="select_empty_search_title">未找到名称包含“%s”的节点</string>
+-    <string name="select_empty_available_title">当前条件下暂无可用节点</string>
+-    <string name="select_clear_search">清空搜索</string>
+-    <string name="group_search_hint">搜索分组名或节点名称…</string>
+-    <string name="group_search_empty">未找到匹配“%s”的分组</string>
+-    <string name="balancer_select_group_search_hint">搜索订阅或分组名称…</string>
+-    <string name="balancer_select_group_selected_count">已选 %1$d / %2$d 个</string>
+-    <string name="balancer_select_group_empty">未找到匹配的分组</string>
+-    <string name="strategy_sort_latency_asc">排序：延迟升序</string>
+-    <string name="strategy_sort_default">排序：策略顺位</string>
+-    <string name="strategy_check_done">检查完成：%1$d 个中 %2$d 个可用</string>
 -</resources>
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
@@ -1695,6 +1720,12 @@ index 1a628e3..9fbad7b 100644
 +    <string name="menu_configuration">配置</string>
 +    <string name="menu_group">分组</string>
 +    <string name="menu_about">关于</string>
++    <string name="contributors_title">贡献者（随机排序）</string>
++    <string name="contributors_hint">可拖动 · 点击头像</string>
++    <string name="contributors_refresh">↻ 刷新</string>
++    <string name="contributors_refreshing">刷新中…</string>
++    <string name="contributors_refreshed">贡献者名单已更新</string>
++    <string name="contributors_refresh_failed">刷新失败，请检查网络连接</string>
 +    <string name="group_default">未分组</string>
 +    <string name="quick_toggle">切换</string>
 +    <string name="quick_enable">启用</string>
@@ -1775,12 +1806,13 @@ index 1a628e3..9fbad7b 100644
 +    <string name="lan_sharing_devices_category">正在使用代理</string>
 +    <string name="lan_sharing_no_devices">暂无设备正在使用代理</string>
 +    <string name="lan_sharing_devices_count">%1$d 台设备正在使用</string>
-+    <string name="lan_sharing_no_devices_hint">请在连接热点的其他设备上设置代理主机与端口，发起网络请求后将在此实时显示</string>
++    <string name="lan_sharing_no_devices_hint">请在连接热点或同一 Wi-Fi 的其他设备上设置代理主机与端口，发起网络请求后将在此实时显示</string>
 +    <string name="lan_sharing_device_hotspot">热点客户端</string>
 +    <string name="lan_sharing_device_wifi">局域网客户端</string>
 +    <string name="lan_sharing_device_active">%1$d 个活跃连接</string>
 +    <string name="lan_sharing_device_idle">空闲 (最近活跃)</string>
 +    <string name="lan_sharing_device_recent">最近访问：%1$s</string>
++    <string name="lan_sharing_device_total">累计 %1$s</string>
 +    <string name="lan_sharing_service_restarting">正在应用设置并重启核心…</string>
 +    <string name="lan_sharing_service_not_connected">VPN 核心未连接，连接节点后即可共享</string>
 +    <string name="lan_sharing_menu_tutorial">使用教程与说明</string>
@@ -2005,6 +2037,7 @@ index 1a628e3..9fbad7b 100644
 +    <string name="connection_test_url">延迟测试 URL</string>
 +    <string name="connection_test_available_http">连接成功: HTTP 握手耗时 %d 毫秒</string>
 +    <string name="certificates">证书 (链)</string>
++    <string name="cert_pin_sha256">证书 SHA-256 指纹</string>
 +    <string name="mtls_client_certificate">客户端证书 (mTLS)</string>
 +    <string name="mtls_client_key">客户端私钥 (mTLS)</string>
 +    <string name="mtls_field_dialog_hint">支持直接粘贴 PEM 证书/私钥内容，或填写绝对文件路径</string>
@@ -2847,6 +2880,7 @@ index 1a628e3..9fbad7b 100644
 +
 +    <string name="rr_basic">规则</string>
 +    <string name="rr_common">匹配</string>
++    <string name="rr_match_or_hint">同一条规则内填写多个条件时，只要满足其中任意一条就会生效。</string>
 +    <string name="rr_advanced">高级</string>
 +    <string name="rr_show_advanced">显示其他条件与选项</string>
 +    <string name="rr_hide_advanced">隐藏其他条件与选项</string>
@@ -3100,14 +3134,15 @@ index 1a628e3..9fbad7b 100644
 +    <string name="balancer_server_source">服务器来源</string>
 +    <string name="balancer_no_group_selected">未选择分组</string>
 +    <string name="balancer_explicit_nodes">指定节点</string>
-+    <string name="balancer_explicit_nodes_empty">点击选择节点</string>
++    <string name="balancer_explicit_nodes_empty">点击搜索所有订阅并选择节点</string>
++    <string name="balancer_explicit_nodes_group_hint">点击搜索所有订阅并添加节点（添加后自动纳入混搭）</string>
 +    <string name="balancer_node_list_hint">节点优先级 · 拖动 ≡ 调序 · 点击替换</string>
 +    <string name="balancer_node_order_title">节点优先级</string>
 +    <string name="balancer_node_order_hint">拖动 ≡ 调序 · 点击行替换节点 · 退出页面自动保存顺序</string>
-+    <string name="balancer_node_order_empty">当前暂无节点，点击右上角 + 添加节点</string>
++    <string name="balancer_node_order_empty">当前暂无节点，点击右上角 + 搜索添加节点</string>
 +    <string name="balancer_node_order_summary">%1$d 个节点：%2$s</string>
-+    <string name="balancer_node_order_summary_empty">暂未选择节点，点击进入选择与排序</string>
-+    <string name="balancer_node_order_add">添加或调整节点</string>
++    <string name="balancer_node_order_summary_empty">暂未选择节点，点击进入搜索选择与排序</string>
++    <string name="balancer_node_order_add">搜索添加节点</string>
 +    <string name="balancer_node_order_sort_latency">按当前延迟排序</string>
 +    <string name="balancer_node_order_sorted_by_latency">已按当前延迟重新排序</string>
 +    <string name="balancer_selected_nodes_title">已选节点</string>
@@ -3140,8 +3175,6 @@ index 1a628e3..9fbad7b 100644
 +    <string name="balancer_cat_load_balance">负载均衡</string>
 +    <string name="balancer_cat_endpoints">测试端点</string>
 +    <string name="balancer_cat_chain">链式代理与中转</string>
-+    <string name="balancer_country_filter">仅限国家</string>
-+    <string name="balancer_country_filter_any">任意国家 (如 DE, NL, FR)</string>
 +    <string name="balancer_run_top_n">最大纳入节点数</string>
 +    <string name="balancer_result_trust_minutes">结果信任时长</string>
 +    <string name="balancer_skip_failed_within_trust">跳过失败的配置</string>
@@ -3362,12 +3395,29 @@ index 1a628e3..9fbad7b 100644
 +    <string name="motion_step_3">3档</string>
 +    <string name="motion_step_4">4档</string>
 +    <string name="motion_step_5">5档</string>
++    <string name="select_search_nodes_hint">搜索节点名称（如 GP、日本、日本 专线）</string>
++    <string name="select_hide_unavailable">隐藏不可用</string>
++    <string name="select_matched_count">共 %d 个</string>
++    <string name="select_all_current">全选当前 (%d)</string>
++    <string name="deselect_all_current">取消当前 (%d)</string>
++    <string name="select_confirm_count">确定 (%d)</string>
++    <string name="select_empty_search_title">未找到名称包含“%s”的节点</string>
++    <string name="select_empty_available_title">当前条件下暂无可用节点</string>
++    <string name="select_clear_search">清空搜索</string>
++    <string name="group_search_hint">搜索分组名或节点名称…</string>
++    <string name="group_search_empty">未找到匹配“%s”的分组</string>
++    <string name="balancer_select_group_search_hint">搜索订阅或分组名称…</string>
++    <string name="balancer_select_group_selected_count">已选 %1$d / %2$d 个</string>
++    <string name="balancer_select_group_empty">未找到匹配的分组</string>
++    <string name="strategy_sort_latency_asc">排序：延迟升序</string>
++    <string name="strategy_sort_default">排序：策略顺位</string>
++    <string name="strategy_check_done">检查完成：%1$d 个中 %2$d 个可用</string>
 +</resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 2e57f30..0353309 100644
+index 585f537..be1e26b 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1,1759 +1,1759 @@
+@@ -1,1784 +1,1784 @@
 -<?xml version="1.0" encoding="utf-8"?>
 -<resources>
 -    <string name="app_name" translatable="false">OwnBox</string>
@@ -3383,6 +3433,12 @@ index 2e57f30..0353309 100644
 -    <string name="menu_configuration">Configuration</string>
 -    <string name="menu_group">Group</string>
 -    <string name="menu_about">About</string>
+-    <string name="contributors_title">Contributors (Random Order)</string>
+-    <string name="contributors_hint">Drag · Tap avatar</string>
+-    <string name="contributors_refresh">↻ Refresh</string>
+-    <string name="contributors_refreshing">Refreshing…</string>
+-    <string name="contributors_refreshed">Contributors updated</string>
+-    <string name="contributors_refresh_failed">Refresh failed, check your connection</string>
 -    <string name="theme">Theme</string>
 -    <string name="use_system_theme">Use system theme</string>
 -    <string name="use_system_theme_summary">Use system Monet colors (Android 12+)</string>
@@ -3486,12 +3542,13 @@ index 2e57f30..0353309 100644
 -    <string name="lan_sharing_devices_category">Active Clients</string>
 -    <string name="lan_sharing_no_devices">No devices are currently using proxy</string>
 -    <string name="lan_sharing_devices_count">%1$d device(s) active</string>
--    <string name="lan_sharing_no_devices_hint">Configure proxy host and port on the client device. Active connections will appear here in real-time.</string>
+-    <string name="lan_sharing_no_devices_hint">Configure proxy host and port on another device on the same hotspot or Wi-Fi. Active connections will appear here in real-time.</string>
 -    <string name="lan_sharing_device_hotspot">Hotspot Client</string>
 -    <string name="lan_sharing_device_wifi">LAN Client</string>
 -    <string name="lan_sharing_device_active">%1$d active connection(s)</string>
 -    <string name="lan_sharing_device_idle">Idle (recently active)</string>
 -    <string name="lan_sharing_device_recent">Recent: %1$s</string>
+-    <string name="lan_sharing_device_total">Total %1$s</string>
 -    <string name="lan_sharing_service_restarting">Applying settings and restarting core...</string>
 -    <string name="lan_sharing_service_not_connected">VPN core not connected. Connect a node to share.</string>
 -    <string name="lan_sharing_menu_tutorial">Tutorial &amp; Guide</string>
@@ -3613,6 +3670,7 @@ index 2e57f30..0353309 100644
 -    <string name="sni">Server Name Indication</string>
 -    <string name="alpn">Application-Layer Protocol Negotiation</string>
 -    <string name="certificates">Certificates</string>
+-    <string name="cert_pin_sha256">Certificate SHA-256 Pin</string>
 -    <string name="mtls_client_certificate">Client Certificate (mTLS)</string>
 -    <string name="mtls_client_key">Client Private Key (mTLS)</string>
 -    <string name="mtls_field_dialog_hint">Paste PEM content or enter an absolute file path (e.g. /path/to/client.pem)</string>
@@ -4611,6 +4669,7 @@ index 2e57f30..0353309 100644
 -
 -    <string name="rr_basic">Rule</string>
 -    <string name="rr_common">Match</string>
+-    <string name="rr_match_or_hint">When multiple conditions are set in one rule, matching any one of them takes effect.</string>
 -    <string name="rr_advanced">Advanced</string>
 -    <string name="rr_show_advanced">Show other conditions and options</string>
 -    <string name="rr_hide_advanced">Hide other conditions and options</string>
@@ -4864,14 +4923,15 @@ index 2e57f30..0353309 100644
 -    <string name="balancer_server_source">Server Source</string>
 -    <string name="balancer_no_group_selected">No group selected</string>
 -    <string name="balancer_explicit_nodes">Explicit Profiles</string>
--    <string name="balancer_explicit_nodes_empty">Tap to select profiles</string>
+-    <string name="balancer_explicit_nodes_empty">Tap to search and add profiles</string>
+-    <string name="balancer_explicit_nodes_group_hint">Tap to search all subscriptions &amp; add nodes (auto-switches to Mixed)</string>
 -    <string name="balancer_node_list_hint">Priority order · Drag ≡ to reorder · Tap to replace</string>
 -    <string name="balancer_node_order_title">Node priority</string>
 -    <string name="balancer_node_order_hint">Drag ≡ to reorder · Tap a row to replace · Auto-saves on back</string>
--    <string name="balancer_node_order_empty">No nodes selected yet. Tap + above to add nodes.</string>
+-    <string name="balancer_node_order_empty">No nodes selected yet. Tap + above to search &amp; add nodes.</string>
 -    <string name="balancer_node_order_summary">%1$d nodes: %2$s</string>
--    <string name="balancer_node_order_summary_empty">No nodes selected. Tap to pick and reorder.</string>
--    <string name="balancer_node_order_add">Add or pick nodes</string>
+-    <string name="balancer_node_order_summary_empty">No nodes selected. Tap to search, pick and reorder.</string>
+-    <string name="balancer_node_order_add">Search &amp; add nodes</string>
 -    <string name="balancer_node_order_sort_latency">Sort by current latency</string>
 -    <string name="balancer_node_order_sorted_by_latency">Sorted by current latency</string>
 -    <string name="balancer_selected_nodes_title">Selected Profiles</string>
@@ -4904,8 +4964,6 @@ index 2e57f30..0353309 100644
 -    <string name="balancer_cat_load_balance">Load Balancing</string>
 -    <string name="balancer_cat_endpoints">Test Endpoints</string>
 -    <string name="balancer_cat_chain">Chaining &amp; Relay</string>
--    <string name="balancer_country_filter">Countries Only</string>
--    <string name="balancer_country_filter_any">Any country (e.g. DE, NL, FR)</string>
 -    <string name="balancer_run_top_n">Max Profiles Included</string>
 -    <string name="balancer_result_trust_minutes">Result Trust Duration</string>
 -    <string name="balancer_skip_failed_within_trust">Skip Failed Profiles</string>
@@ -5126,6 +5184,23 @@ index 2e57f30..0353309 100644
 -    <string name="motion_step_3">Lv.3</string>
 -    <string name="motion_step_4">Lv.4</string>
 -    <string name="motion_step_5">Lv.5</string>
+-    <string name="select_search_nodes_hint">Search node name (e.g. GP, Japan, JP 01)</string>
+-    <string name="select_hide_unavailable">Hide unavailable</string>
+-    <string name="select_matched_count">%d nodes</string>
+-    <string name="select_all_current">Select all (%d)</string>
+-    <string name="deselect_all_current">Deselect (%d)</string>
+-    <string name="select_confirm_count">Confirm (%d)</string>
+-    <string name="select_empty_search_title">No nodes matching “%s”</string>
+-    <string name="select_empty_available_title">No available nodes in this view</string>
+-    <string name="select_clear_search">Clear search</string>
+-    <string name="group_search_hint">Search group or node name…</string>
+-    <string name="group_search_empty">No groups matching “%s”</string>
+-    <string name="balancer_select_group_search_hint">Search subscription or group name…</string>
+-    <string name="balancer_select_group_selected_count">Selected %1$d / %2$d</string>
+-    <string name="balancer_select_group_empty">No matching groups</string>
+-    <string name="strategy_sort_latency_asc">Sort: Latency ↑</string>
+-    <string name="strategy_sort_default">Sort: Default</string>
+-    <string name="strategy_check_done">Check finished: %2$d of %1$d available</string>
 -</resources>
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
@@ -5142,6 +5217,12 @@ index 2e57f30..0353309 100644
 +    <string name="menu_configuration">Configuration</string>
 +    <string name="menu_group">Group</string>
 +    <string name="menu_about">About</string>
++    <string name="contributors_title">Contributors (Random Order)</string>
++    <string name="contributors_hint">Drag · Tap avatar</string>
++    <string name="contributors_refresh">↻ Refresh</string>
++    <string name="contributors_refreshing">Refreshing…</string>
++    <string name="contributors_refreshed">Contributors updated</string>
++    <string name="contributors_refresh_failed">Refresh failed, check your connection</string>
 +    <string name="theme">Theme</string>
 +    <string name="use_system_theme">Use system theme</string>
 +    <string name="use_system_theme_summary">Use system Monet colors (Android 12+)</string>
@@ -5245,12 +5326,13 @@ index 2e57f30..0353309 100644
 +    <string name="lan_sharing_devices_category">Active Clients</string>
 +    <string name="lan_sharing_no_devices">No devices are currently using proxy</string>
 +    <string name="lan_sharing_devices_count">%1$d device(s) active</string>
-+    <string name="lan_sharing_no_devices_hint">Configure proxy host and port on the client device. Active connections will appear here in real-time.</string>
++    <string name="lan_sharing_no_devices_hint">Configure proxy host and port on another device on the same hotspot or Wi-Fi. Active connections will appear here in real-time.</string>
 +    <string name="lan_sharing_device_hotspot">Hotspot Client</string>
 +    <string name="lan_sharing_device_wifi">LAN Client</string>
 +    <string name="lan_sharing_device_active">%1$d active connection(s)</string>
 +    <string name="lan_sharing_device_idle">Idle (recently active)</string>
 +    <string name="lan_sharing_device_recent">Recent: %1$s</string>
++    <string name="lan_sharing_device_total">Total %1$s</string>
 +    <string name="lan_sharing_service_restarting">Applying settings and restarting core...</string>
 +    <string name="lan_sharing_service_not_connected">VPN core not connected. Connect a node to share.</string>
 +    <string name="lan_sharing_menu_tutorial">Tutorial &amp; Guide</string>
@@ -5372,6 +5454,7 @@ index 2e57f30..0353309 100644
 +    <string name="sni">Server Name Indication</string>
 +    <string name="alpn">Application-Layer Protocol Negotiation</string>
 +    <string name="certificates">Certificates</string>
++    <string name="cert_pin_sha256">Certificate SHA-256 Pin</string>
 +    <string name="mtls_client_certificate">Client Certificate (mTLS)</string>
 +    <string name="mtls_client_key">Client Private Key (mTLS)</string>
 +    <string name="mtls_field_dialog_hint">Paste PEM content or enter an absolute file path (e.g. /path/to/client.pem)</string>
@@ -6370,6 +6453,7 @@ index 2e57f30..0353309 100644
 +
 +    <string name="rr_basic">Rule</string>
 +    <string name="rr_common">Match</string>
++    <string name="rr_match_or_hint">When multiple conditions are set in one rule, matching any one of them takes effect.</string>
 +    <string name="rr_advanced">Advanced</string>
 +    <string name="rr_show_advanced">Show other conditions and options</string>
 +    <string name="rr_hide_advanced">Hide other conditions and options</string>
@@ -6623,14 +6707,15 @@ index 2e57f30..0353309 100644
 +    <string name="balancer_server_source">Server Source</string>
 +    <string name="balancer_no_group_selected">No group selected</string>
 +    <string name="balancer_explicit_nodes">Explicit Profiles</string>
-+    <string name="balancer_explicit_nodes_empty">Tap to select profiles</string>
++    <string name="balancer_explicit_nodes_empty">Tap to search and add profiles</string>
++    <string name="balancer_explicit_nodes_group_hint">Tap to search all subscriptions &amp; add nodes (auto-switches to Mixed)</string>
 +    <string name="balancer_node_list_hint">Priority order · Drag ≡ to reorder · Tap to replace</string>
 +    <string name="balancer_node_order_title">Node priority</string>
 +    <string name="balancer_node_order_hint">Drag ≡ to reorder · Tap a row to replace · Auto-saves on back</string>
-+    <string name="balancer_node_order_empty">No nodes selected yet. Tap + above to add nodes.</string>
++    <string name="balancer_node_order_empty">No nodes selected yet. Tap + above to search &amp; add nodes.</string>
 +    <string name="balancer_node_order_summary">%1$d nodes: %2$s</string>
-+    <string name="balancer_node_order_summary_empty">No nodes selected. Tap to pick and reorder.</string>
-+    <string name="balancer_node_order_add">Add or pick nodes</string>
++    <string name="balancer_node_order_summary_empty">No nodes selected. Tap to search, pick and reorder.</string>
++    <string name="balancer_node_order_add">Search &amp; add nodes</string>
 +    <string name="balancer_node_order_sort_latency">Sort by current latency</string>
 +    <string name="balancer_node_order_sorted_by_latency">Sorted by current latency</string>
 +    <string name="balancer_selected_nodes_title">Selected Profiles</string>
@@ -6663,8 +6748,6 @@ index 2e57f30..0353309 100644
 +    <string name="balancer_cat_load_balance">Load Balancing</string>
 +    <string name="balancer_cat_endpoints">Test Endpoints</string>
 +    <string name="balancer_cat_chain">Chaining &amp; Relay</string>
-+    <string name="balancer_country_filter">Countries Only</string>
-+    <string name="balancer_country_filter_any">Any country (e.g. DE, NL, FR)</string>
 +    <string name="balancer_run_top_n">Max Profiles Included</string>
 +    <string name="balancer_result_trust_minutes">Result Trust Duration</string>
 +    <string name="balancer_skip_failed_within_trust">Skip Failed Profiles</string>
@@ -6885,4 +6968,21 @@ index 2e57f30..0353309 100644
 +    <string name="motion_step_3">Lv.3</string>
 +    <string name="motion_step_4">Lv.4</string>
 +    <string name="motion_step_5">Lv.5</string>
++    <string name="select_search_nodes_hint">Search node name (e.g. GP, Japan, JP 01)</string>
++    <string name="select_hide_unavailable">Hide unavailable</string>
++    <string name="select_matched_count">%d nodes</string>
++    <string name="select_all_current">Select all (%d)</string>
++    <string name="deselect_all_current">Deselect (%d)</string>
++    <string name="select_confirm_count">Confirm (%d)</string>
++    <string name="select_empty_search_title">No nodes matching “%s”</string>
++    <string name="select_empty_available_title">No available nodes in this view</string>
++    <string name="select_clear_search">Clear search</string>
++    <string name="group_search_hint">Search group or node name…</string>
++    <string name="group_search_empty">No groups matching “%s”</string>
++    <string name="balancer_select_group_search_hint">Search subscription or group name…</string>
++    <string name="balancer_select_group_selected_count">Selected %1$d / %2$d</string>
++    <string name="balancer_select_group_empty">No matching groups</string>
++    <string name="strategy_sort_latency_asc">Sort: Latency ↑</string>
++    <string name="strategy_sort_default">Sort: Default</string>
++    <string name="strategy_check_done">Check finished: %2$d of %1$d available</string>
 +</resources>

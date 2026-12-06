@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-index 80c217a..504bac3 100644
+index b6238c2..6b348a9 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-@@ -638,10 +638,28 @@ internal class ChainGraphContext(
+@@ -640,10 +640,28 @@ internal class ChainGraphContext(
              }
  
              val balancerBean = entity.balancerBean ?: (entity.requireBean() as? BalancerBean) ?: BalancerBean()
@@ -33,7 +33,7 @@ index 80c217a..504bac3 100644
                  getById(balancerBean.landingProxy)
              } else null
  
-@@ -675,7 +693,12 @@ internal class ChainGraphContext(
+@@ -656,7 +674,12 @@ internal class ChainGraphContext(
                  entitiesByIdsProvider = getEntities,
                  isGroupDisabled = ::isGroupDisabledCached,
              )
@@ -77,10 +77,10 @@ index 0000000..abb67d1
 +        chainList(chains, activeOutbound).joinToString(" → ")
 +}
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-index a34ccb1..e7f93a7 100644
+index f340ffc..8f5a2bf 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-@@ -643,7 +643,10 @@ class MainActivity : ThemedActivity(),
+@@ -667,7 +667,10 @@ class MainActivity : ThemedActivity(),
              .setPositiveButton(R.string.action_download) { _, _ ->
                  showDownloadDialog(pluginEntity)
              }
@@ -93,10 +93,10 @@ index a34ccb1..e7f93a7 100644
                  launchCustomTab("https://t.me/OwnBoxs")
              }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
-index 5771620..1382ad4 100644
+index bda2a66..c82896d 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
-@@ -39,6 +39,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -55,6 +55,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
  
      companion object {
          private const val STATE_ADVANCED_EXPANDED = "balancer_advanced_expanded"
@@ -104,9 +104,9 @@ index 5771620..1382ad4 100644
          private const val ORDER_TIER_BASE = 6001
      }
  
-@@ -60,6 +61,11 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
-     private var refreshNodeListFn: (() -> Unit)? = null
+@@ -77,6 +78,11 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
      private var rebuildTierPrefsFn: (() -> Unit)? = null
+     private var previewSummaryJob: Job? = null
      private var advancedExpanded = false
 +    // test5 (N1): true once the user picks from the legacy strategy dropdown
 +    // this session. init() seeds DataStore.balancerLegacyStrategy with a
@@ -114,9 +114,9 @@ index 5771620..1382ad4 100644
 +    // at save time — see serialize().
 +    private var legacyDropdownTouched = false
  
-     val selectProfileForAddFront = registerForActivityResult(
-         ActivityResultContracts.StartActivityForResult()
-@@ -188,12 +194,60 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+     override fun onDestroy() {
+         previewSummaryJob?.cancel()
+@@ -210,12 +216,60 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          }
          strategy = selectionMode
  
@@ -180,8 +180,8 @@ index 5771620..1382ad4 100644
 +
          balanceIntervalSec = DataStore.balancerBalanceIntervalSec
  
-         countryFilter = DataStore.balancerCountryFilter.trim()
-@@ -226,6 +280,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+         countryFilter = ""
+@@ -249,6 +303,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
      override fun onSaveInstanceState(outState: Bundle) {
          super.onSaveInstanceState(outState)
          outState.putBoolean(STATE_ADVANCED_EXPANDED, advancedExpanded)
@@ -189,7 +189,7 @@ index 5771620..1382ad4 100644
      }
  
      override fun PreferenceFragmentCompat.createPreferences(
-@@ -722,6 +777,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -741,6 +796,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          tolerancePref?.summaryProvider = toleranceSummaryProvider
  
          val balanceSwitchPref = findPreference<SwitchPreferenceCompat>("balancerBalanceEnabled")

@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
-index 3f19225..ea7b4d6 100644
+index 97f32e2..be37fc9 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
-@@ -245,6 +245,7 @@ object Key {
+@@ -246,6 +246,7 @@ object Key {
      const val GLOBAL_MODE = "globalMode"
      const val SMART_MODE = "smartMode"
      const val SMART_ROUTE_COUNTRY = "smartRouteCountry"
@@ -47,10 +47,10 @@ index 8fc85b9..540ad43 100644
              // automatically ensure DownloadManager, Xiaomi download provider, and Google services are allowed into VPN
              // so download tasks never bypass the TUN or leak to direct cellular/wifi.
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-index 703a382..8bc33c2 100644
+index 5e301e8..77aee17 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-@@ -652,6 +652,9 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+@@ -662,6 +662,9 @@ object DataStore : OnPreferenceDataStoreChangeListener {
  
      var globalMode by configurationStore.boolean(Key.GLOBAL_MODE)
      var smartMode by configurationStore.boolean(Key.SMART_MODE) { false }
@@ -145,10 +145,10 @@ index 0000000..33cd31a
 +    }
 +}
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt b/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
-index 6078329..14555e4 100644
+index a2d797d..507dec5 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
-@@ -470,6 +470,10 @@ object SmartRouteRules {
+@@ -523,6 +523,10 @@ object SmartRouteRules {
                  .filter { it.isNotEmpty() }
                  .toSet()
          }.getOrDefault(emptySet()),
@@ -159,7 +159,7 @@ index 6078329..14555e4 100644
      ): Pair<Set<String>, Set<String>> {
          val normCountry = country.trim().lowercase().ifBlank { "cn" }
          val explicitDomestic = domesticExplicitPackages(normCountry)
-@@ -531,6 +535,28 @@ object SmartRouteRules {
+@@ -598,6 +602,28 @@ object SmartRouteRules {
              }
          }
  
@@ -188,9 +188,9 @@ index 6078329..14555e4 100644
          return Pair(resolvedDomestic, resolvedForeign)
      }
  
-@@ -549,10 +575,42 @@ object SmartRouteRules {
-      * 5. 本国 IP 段 (geoip:<country>) -> 直连
-      * 6. 其余未命中流量由 route.final 兜底走主代理节点
+@@ -627,11 +653,43 @@ object SmartRouteRules {
+      * 4. 本国 IP 段 (geoip:<country>) -> 直连（在 ConfigBuilder 前置按需无污染解析）
+      * 5. 其余未命中流量由 route.final 兜底走主代理节点
       */
 -    fun buildSmartRules(rawCountry: String = "cn"): List<RuleEntity> {
 +    fun buildSmartRules(
@@ -201,6 +201,7 @@ index 6078329..14555e4 100644
 +    ): List<RuleEntity> {
          val country = rawCountry.trim().lowercase().ifBlank { "cn" }
          val rules = ArrayList<RuleEntity>()
+         val catalog = runCatching { RuleSetCatalog.current() }.getOrNull()
  
 +        // Explicit force policies must precede every destination exception and automatic rule.
 +        val (domesticApps, foreignApps) = classifyApps(country, appPolicies = appPolicies)
@@ -229,13 +230,13 @@ index 6078329..14555e4 100644
 +            )
 +        }
 +
-         // 1. Google Play 商店专线保护（防止被 .cn 等后缀直连规则误伤）
-         rules.add(
-             RuleEntity(
-@@ -577,22 +635,24 @@ object SmartRouteRules {
+         // 1. 私有内网域名优先直连（防止局域网/公司内网域名泄漏或走远程 DNS）
+         if (hasGeositeCategory("private", catalog)) {
+             rules.add(
+@@ -675,12 +733,14 @@ object SmartRouteRules {
          )
  
-         // 2. 应用级智能识别：国外软件走代理，本国软件走直连（浏览器与混合应用自动穿透到域名/IP 层）
+         // 3. 应用级与明确海外域名分类：混合应用放行至下层按域名/IP 动态分流
 -        val (domesticApps, foreignApps) = classifyApps(country)
 -        if (foreignApps.isNotEmpty()) {
 +        // Automatic sets exclude explicitly forced apps (already covered by the rules above).
@@ -249,6 +250,8 @@ index 6078329..14555e4 100644
 +                    packages = automaticForeignApps,
                      outbound = 0L,
                      enabled = true
+                 )
+@@ -696,11 +756,11 @@ object SmartRouteRules {
                  )
              )
          }
@@ -401,10 +404,10 @@ index 5fa1f6d..5f0b0b8 100644
  
          <androidx.appcompat.widget.SwitchCompat
 diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
-index da57195..051440d 100644
+index 7947f0f..9a74001 100644
 --- a/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -14,9 +14,32 @@
+@@ -20,9 +20,32 @@
      <string name="quick_toggle">切换</string>
      <string name="quick_enable">启用</string>
      <string name="quick_disable">禁用</string>
@@ -438,7 +441,7 @@ index da57195..051440d 100644
      <string name="group_subscription_link">订阅链接</string>
      <string name="group_name_required">需要分组名称</string>
      <string name="group_create">创建分组</string>
-@@ -165,6 +188,16 @@
+@@ -172,6 +195,16 @@
      <string name="clear_selections">清空</string>
      <string name="bypass_apps">绕过</string>
      <string name="show_system_apps">显示系统应用</string>
@@ -455,7 +458,7 @@ index da57195..051440d 100644
      <string name="auto_connect">自动连接</string>
      <string name="auto_connect_summary">手机启动或更新后代理会自动重新连接</string>
      <string name="direct_boot_aware">允许在解锁前启动</string>
-@@ -1207,7 +1240,7 @@
+@@ -1216,7 +1249,7 @@
      <string name="rr_picker">选择规则集</string>
      <string name="rr_lines">每行一个值。端口可填写 80、443 或 1000:2000。</string>
      <string name="rr_legacy_domain">精确域名 (JSON)</string>
@@ -464,7 +467,7 @@ index da57195..051440d 100644
      <string name="route_banner_smart_mode">当前正在使用“智能分流”模式，下方自定义路由列表暂不生效。</string>
      <string name="route_banner_global_mode">当前正在使用“全局代理”模式，下方自定义路由列表暂不生效。</string>
      <string name="route_banner_switch_custom">切回自定义</string>
-@@ -1383,30 +1416,6 @@
+@@ -1392,30 +1425,6 @@
      <string name="rule_set_add_url_batch_hint">支持单条或多条链接（每行一条或逗号分隔），全面兼容 .srs 与 .json 格式。</string>
      <string name="rule_set_added_count">已成功添加 %d 条规则集</string>
      <string name="app_proxy_updated_restart">分应用代理已更新并重启连接…</string>
@@ -496,7 +499,7 @@ index da57195..051440d 100644
      <string name="block_quic_summary">在路由入口拦截 UDP 443 以无缝回退 TCP/HTTP2（改善 TikTok/YouTube 稳定性）；如需使用 HTTP/3 请关闭</string>
      <string name="bypass_lan_in_core_summary">在核心路由中直连私有/局域网目标 IP（位于自定义路由规则之后生效）</string>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 661bb51..276034e 100644
+index 4049b57..6fc343b 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -6,6 +6,30 @@
@@ -530,7 +533,7 @@ index 661bb51..276034e 100644
      <string name="oss_licenses">Open source licenses</string>
      <string name="app_version">Version</string>
      <string name="version_x">Version (%s)</string>
-@@ -311,6 +335,16 @@
+@@ -319,6 +343,16 @@
      <string name="clear_selections">Clear selections</string>
      <string name="bypass_apps">Bypass</string>
      <string name="show_system_apps">Show system apps</string>
@@ -547,7 +550,7 @@ index 661bb51..276034e 100644
      <string name="auto_connect">Auto Connect</string>
      <string name="auto_connect_summary">Enable proxy on startup/app update if it was running before</string>
      <string name="direct_boot_aware">Allow Toggling in Lock Screen</string>
-@@ -1286,7 +1320,7 @@
+@@ -1295,7 +1329,7 @@
      <string name="rr_picker">Select rule sets</string>
      <string name="rr_lines">One value per line. Ports accept 80, 443 or 1000:2000.</string>
      <string name="rr_legacy_domain">Exact domains (JSON)</string>
@@ -556,7 +559,7 @@ index 661bb51..276034e 100644
      <string name="route_banner_smart_mode">Smart Routing is currently active, so custom rules below are bypassed.</string>
      <string name="route_banner_global_mode">Global Mode is currently active, so custom rules below are bypassed.</string>
      <string name="route_banner_switch_custom">Use Custom</string>
-@@ -1462,30 +1496,6 @@
+@@ -1471,30 +1505,6 @@
      <string name="rule_set_add_url_batch_hint">Supports single or multiple URLs (one per line or comma separated). Compatible with .srs and .json formats.</string>
      <string name="rule_set_added_count">Successfully added %d rule-set(s)</string>
      <string name="app_proxy_updated_restart">Per-app proxy updated, restarting connection…</string>

@@ -1,0 +1,22 @@
+diff --git a/app/src/main/res/xml/balancer_preferences.xml b/app/src/main/res/xml/balancer_preferences.xml
+index f162437..815c761 100644
+--- a/app/src/main/res/xml/balancer_preferences.xml
++++ b/app/src/main/res/xml/balancer_preferences.xml
+@@ -167,9 +167,17 @@
+             app:summary="@string/balancer_interrupt_on_switch_sum"
+             app:title="@string/balancer_interrupt_on_switch" />
+ 
++        <!-- MyBox patch 24: hide the dead "learn from connections" switch.
++             The feature only applies to auto-select groups with no .85 strategy
++             selected, which cannot occur with the 5-item strategy dropdown;
++             porting it stays shelved (user decision). The hiding line was lost
++             in the v26.12.1 rebase, so the dead switch was visible in
++             26.12.1.2; restored here as its own patch so it cannot be lost
++             again. -->
+         <SwitchPreferenceCompat
+             app:defaultValue="true"
+             app:iconSpaceReserved="false"
++            app:isPreferenceVisible="false"
+             app:key="balancerLearnFromConnections"
+             app:summary="@string/balancer_learn_from_connections_sum"
+             app:title="@string/balancer_learn_from_connections" />

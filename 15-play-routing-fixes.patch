@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-index 8bc33c2..3cd6271 100644
+index 77aee17..cd577ad 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-@@ -630,8 +630,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+@@ -640,8 +640,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
      var subscriptionFilterRegex by profileCacheStore.string(Key.SUBSCRIPTION_FILTER_REGEX)
      var subscriptionServerDns by profileCacheStore.string(Key.SUBSCRIPTION_SERVER_DNS)
  
@@ -161,10 +161,10 @@ index cc13e5d..d4461e4 100644
  
  }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-index b39c682..d218be7 100644
+index 7efedab..7cb4e53 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-@@ -2629,31 +2629,6 @@ fun buildConfig(
+@@ -2734,32 +2734,7 @@ fun buildConfig(
                  topRouteRules.addAll(earlyRejectUserRules)
              }
  
@@ -193,9 +193,11 @@ index b39c682..d218be7 100644
 -                route.rules.addAll(firstUserDirectIdx, googlePlayRouteRules)
 -            }
 -
-             // 9. 智能分流模式下本国主流服务静态直连兜底规则（置于所有用户/智能分流规则之后）
+-            // 9. 智能分流模式下本国主流服务静态直连兜底规则与未知域名按需解析真实 IP 规则
++            // 9. 智能分流模式下本国主流服务静态直连兜底规则（置于所有用户/智能分流规则之后）
              if (isSmartRouting) {
                  route.rules.add(Rule_DefaultOptions().apply {
+                     domain_suffix = domesticCoreDomainSuffixes
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt
 index cd94a1b..e5c6d24 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt

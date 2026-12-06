@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
-index ea7b4d6..4107744 100644
+index be37fc9..0f5ab03 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
-@@ -246,7 +246,6 @@ object Key {
+@@ -247,7 +247,6 @@ object Key {
      const val SMART_MODE = "smartMode"
      const val SMART_ROUTE_COUNTRY = "smartRouteCountry"
      const val SMART_APP_POLICIES = "smartAppPolicies"
@@ -33,7 +33,7 @@ index 540ad43..a62f5d7 100644
  
              individual.apply {
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-index 3cd6271..311a582 100644
+index cd577ad..58733df 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
 @@ -149,7 +149,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
@@ -45,10 +45,10 @@ index 3cd6271..311a582 100644
  
      var mtu by configurationStore.stringToInt(Key.MTU) { 1400 }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-index d218be7..18adf94 100644
+index 7cb4e53..c64838e 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-@@ -1503,7 +1503,6 @@ fun buildConfig(
+@@ -1508,7 +1508,6 @@ fun buildConfig(
                      "cloudflare-dns.com",
                      "one.one.one.one",
                      "dns.quad9.net",
@@ -56,7 +56,7 @@ index d218be7..18adf94 100644
                      "dns.opendns.com"
                  )
              )
-@@ -1512,7 +1511,6 @@ fun buildConfig(
+@@ -1517,7 +1516,6 @@ fun buildConfig(
                      "8.8.8.8", "8.8.4.4",
                      "1.1.1.1", "1.0.0.1",
                      "9.9.9.9", "149.112.112.112",
@@ -64,7 +64,7 @@ index d218be7..18adf94 100644
                      "208.67.222.222", "208.67.220.220",
                      "2001:4860:4860::8888", "2001:4860:4860::8844",
                      "2606:4700:4700::1111", "2606:4700:4700::1001",
-@@ -1964,7 +1962,6 @@ fun buildConfig(
+@@ -1986,7 +1984,6 @@ fun buildConfig(
              }
          }
  
@@ -72,7 +72,7 @@ index d218be7..18adf94 100644
          val invalidRuleNames = linkedSetOf<String>()
          val userRulesStartIndex = route.rules.size
  
-@@ -1990,14 +1987,6 @@ fun buildConfig(
+@@ -2012,14 +2009,6 @@ fun buildConfig(
                      PackageCache.awaitLoadSync()
                  }
                  val effectivePackages = rule.packages.toMutableSet()
@@ -87,7 +87,7 @@ index d218be7..18adf94 100644
                  if (!isVPN && effectivePackages.isNotEmpty() && shouldWarnPackageRuleNeedsVpn(rule)) {
                      runOnMainDispatcher {
                          Toast.makeText(
-@@ -2264,14 +2253,9 @@ fun buildConfig(
+@@ -2326,14 +2315,9 @@ fun buildConfig(
                      if (!fallbackRule.checkEmpty()) generatedSubRules.add(fallbackRule)
                  }
  
@@ -103,16 +103,39 @@ index d218be7..18adf94 100644
                      route.rule_set.addAll(ruleSets)
                      continue
                  }
-@@ -2279,7 +2263,7 @@ fun buildConfig(
+@@ -2341,30 +2325,7 @@ fun buildConfig(
                      if (subRule.action !in setOf("reject", "sniff", "resolve", "hijack-dns", "route-options") && subRule.outbound.isNullOrBlank()) {
                          invalidRuleNames += rule.displayName()
                      } else {
+-                        if (isSmartRouting &&
+-                            DataStore.blockQuic &&
+-                            subRule.action == null &&
+-                            subRule.outbound == mainProxyTag
+-                        ) {
+-                            val hasSelectors = subRule.package_name?.isNotEmpty() == true ||
+-                                subRule.user_id?.isNotEmpty() == true ||
+-                                subRule.rule_set?.isNotEmpty() == true ||
+-                                subRule.domain?.isNotEmpty() == true ||
+-                                subRule.domain_suffix?.isNotEmpty() == true
+-                            if (hasSelectors) {
+-                                targetRuleBucket.add(Rule_DefaultOptions().apply {
+-                                    package_name = subRule.package_name
+-                                    user_id = subRule.user_id
+-                                    rule_set = subRule.rule_set
+-                                    domain = subRule.domain
+-                                    domain_suffix = subRule.domain_suffix
+-                                    network = listOf("udp")
+-                                    port = listOf(443)
+-                                    action = "reject"
+-                                })
+-                            }
+-                        }
 -                        targetRuleBucket.add(subRule)
 +                        route.rules.add(subRule)
                          route.rule_set.addAll(ruleSets)
                          Logs.d("[ConfigBuilder] Route rule '${rule.displayName()}' condition added -> ${subRule.outbound ?: subRule.action}")
                      }
-@@ -2485,19 +2469,13 @@ fun buildConfig(
+@@ -2588,19 +2549,13 @@ fun buildConfig(
          } else {
              // Google Play 商店与核心海外服务防误杀 DNS 专线规则：
              // 使用后缀匹配（覆盖 services.googleapis.cn / dl.google.com 等下载域名），
@@ -135,7 +158,7 @@ index d218be7..18adf94 100644
  
              // 未开 DNS 路由时，用户直连规则的 AAAA 拒绝也需补上（MyBox 语义；两条分支都 addAll，
              // 相对 Google Play 规则的位置与 MyBox 一致：拒绝规则在 Play 专线规则之后）。
-@@ -2533,18 +2511,6 @@ fun buildConfig(
+@@ -2636,20 +2591,6 @@ fun buildConfig(
                  action = "hijack-dns"
              })
  
@@ -144,17 +167,19 @@ index d218be7..18adf94 100644
 -            // 高速稳定、无丢包的 TCP TLS HTTP/2 链路。
 -            // 用户可在 核心设置 -> 拦截 QUIC (UDP 443) 自由开关（默认开启）。
 -            if (DataStore.blockQuic) {
--                topRouteRules.add(Rule_DefaultOptions().apply {
--                    network = listOf("udp")
--                    port = listOf(443)
--                    action = "reject"
--                })
+-                if (!isSmartRouting) {
+-                    topRouteRules.add(Rule_DefaultOptions().apply {
+-                        network = listOf("udp")
+-                        port = listOf(443)
+-                        action = "reject"
+-                    })
+-                }
 -            }
 -
              // Telegram 官方数据中心（DC 1~5）及核心媒体 CDN 纯 IP 段
              val telegramDcIps = listOf(
                  "91.105.192.0/23",
-@@ -2624,10 +2590,15 @@ fun buildConfig(
+@@ -2729,10 +2670,15 @@ fun buildConfig(
                  })
              }
  
@@ -174,11 +199,40 @@ index d218be7..18adf94 100644
  
              // 9. 智能分流模式下本国主流服务静态直连兜底规则（置于所有用户/智能分流规则之后）
              if (isSmartRouting) {
+@@ -2767,14 +2713,6 @@ fun buildConfig(
+ 
+             // Telegram 官方数据中心（DC 1~5）兜底规则：置于所有用户自定义分流规则之后，
+             // 确保用户为 Telegram 配置的指定节点规则优先命中，未配置时兜底走主代理
+-            if (isSmartRouting && DataStore.blockQuic) {
+-                route.rules.add(Rule_DefaultOptions().apply {
+-                    ip_cidr = telegramDcIps
+-                    network = listOf("udp")
+-                    port = listOf(443)
+-                    action = "reject"
+-                })
+-            }
+             route.rules.add(Rule_DefaultOptions().apply {
+                 ip_cidr = telegramDcIps
+                 outbound = mainProxyTag
+@@ -2786,13 +2724,6 @@ fun buildConfig(
+                     ip_is_private = true
+                 })
+             }
+-            if (isSmartRouting && DataStore.blockQuic) {
+-                route.rules.add(Rule_DefaultOptions().apply {
+-                    network = listOf("udp")
+-                    port = listOf(443)
+-                    action = "reject"
+-                })
+-            }
+             // block mcast (dst only; IPv4 mDNS 224.0.0.251 has already been handled earlier)
+             route.rules.add(Rule_DefaultOptions().apply {
+                 ip_cidr = listOf("224.0.0.0/3", "ff00::/8")
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt b/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
-index 14555e4..3735d10 100644
+index 507dec5..7cd5017 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
-@@ -72,15 +72,6 @@ object SmartRouteRules {
+@@ -93,15 +93,6 @@ object SmartRouteRules {
          "com.android.systemui",
          "com.android.settings",
          "com.android.providers.telephony",
@@ -195,7 +249,7 @@ index 14555e4..3735d10 100644
          "com.android.nfc",
          "com.android.bluetooth",
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/DocsCatalog.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/DocsCatalog.kt
-index bf6b47b..f42cdf8 100644
+index 8278147..42a68ad 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/DocsCatalog.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/DocsCatalog.kt
 @@ -57,13 +57,13 @@ object DocsCatalog {
@@ -214,7 +268,7 @@ index bf6b47b..f42cdf8 100644
          ),
          DocCategory(
              id = "dns_speedtest",
-@@ -432,13 +432,13 @@ object DocsCatalog {
+@@ -440,13 +440,13 @@ object DocsCatalog {
              categoryId = "vpn_perapp",
              title = "为什么只选 Google Play 仍卡 0% 及智能联动方案",
              badge = "必读痛点解析",
@@ -232,7 +286,7 @@ index bf6b47b..f42cdf8 100644
          ),
  
          // 6. 核心与路由
-@@ -458,15 +458,13 @@ object DocsCatalog {
+@@ -466,15 +466,13 @@ object DocsCatalog {
          DocEntry(
              id = "core_quic_and_resolve",
              categoryId = "core_routing",
@@ -280,10 +334,10 @@ index 78104ca..720c355 100644
          Key.RESOLVE_DESTINATION to DataStore.resolveDestination,
          Key.BYPASS_LAN to DataStore.bypassLan,
 diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
-index 051440d..b79eb81 100644
+index 9a74001..d0e75e4 100644
 --- a/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -1416,8 +1416,6 @@
+@@ -1425,8 +1425,6 @@
      <string name="rule_set_add_url_batch_hint">支持单条或多条链接（每行一条或逗号分隔），全面兼容 .srs 与 .json 格式。</string>
      <string name="rule_set_added_count">已成功添加 %d 条规则集</string>
      <string name="app_proxy_updated_restart">分应用代理已更新并重启连接…</string>
@@ -293,10 +347,10 @@ index 051440d..b79eb81 100644
      <string name="route_outbound_missing">节点不存在（已失效）</string>
      <string name="route_invalid_outbound_toast">规则“%s”指向的节点已失效或被删除，已安全处理</string>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 276034e..98fbe12 100644
+index 6fc343b..73dbd4b 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1496,8 +1496,6 @@
+@@ -1505,8 +1505,6 @@
      <string name="rule_set_add_url_batch_hint">Supports single or multiple URLs (one per line or comma separated). Compatible with .srs and .json formats.</string>
      <string name="rule_set_added_count">Successfully added %d rule-set(s)</string>
      <string name="app_proxy_updated_restart">Per-app proxy updated, restarting connection…</string>
@@ -415,10 +469,41 @@ index a26179d..dd9213d 100644
          )
      }
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/GoogleRouteRuleTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/GoogleRouteRuleTest.kt
-index 74401ee..8bfc802 100644
+index 74401ee..c51e8df 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/fmt/GoogleRouteRuleTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/GoogleRouteRuleTest.kt
-@@ -51,11 +51,12 @@ class GoogleRouteRuleTest {
+@@ -31,31 +31,28 @@ class GoogleRouteRuleTest {
+     }
+ 
+     @Test
+-    fun testProfileManagerGooglePlayRuleEnrichment() {
++    fun testProfileManagerNoGooglePlayRuleEnrichment() {
+         val profileManagerSource = sourceFile("src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt").readText()
+ 
+-        // Verify Play Store rule keeps Play/GMS/GSF packages without hijacking system DownloadManager
+-        assertFalse(
+-            "Default Play Store routing rule must not force-add com.android.providers.downloads",
+-            profileManagerSource.contains("rule.packages = rule.packages + setOf(\n                            \"com.android.vending\",\n                            \"com.google.android.gms\",\n                            \"com.google.android.gsf\",\n                            \"com.android.providers.downloads\"")
+-        )
+-        assertTrue(profileManagerSource.contains("\"com.google.android.gsf\""))
+-        assertTrue(profileManagerSource.contains("\"com.android.vending\""))
+-        assertTrue(profileManagerSource.contains("\"com.google.android.gms\""))
+-
+-        // Verify Play Store CDN and gateway domains are present
+-        assertTrue(profileManagerSource.contains("playstoregatewayadapter-pa.googleapis.com"))
+-        assertTrue(profileManagerSource.contains("firebaselogging-pa.googleapis.com"))
+-        assertTrue(profileManagerSource.contains("ggpht.com"))
+-        assertTrue(profileManagerSource.contains("gvt1.com"))
++        // .85 behaviour (patch 15): no built-in Play Store rule enrichment.
++        // ProfileManager must not force-add Play/GMS/GSF packages or Play CDN
++        // domains; users write their own rules.
++        assertFalse(profileManagerSource.contains("\"com.google.android.gsf\""))
++        assertFalse(profileManagerSource.contains("\"com.android.vending\""))
++        assertFalse(profileManagerSource.contains("\"com.google.android.gms\""))
++        assertFalse(profileManagerSource.contains("playstoregatewayadapter-pa.googleapis.com"))
++        assertFalse(profileManagerSource.contains("firebaselogging-pa.googleapis.com"))
++        assertFalse(profileManagerSource.contains("ggpht.com"))
++        assertFalse(profileManagerSource.contains("gvt1.com"))
      }
  
      @Test
@@ -436,10 +521,10 @@ index 74401ee..8bfc802 100644
      }
  }
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/route/SmartRouteRulesTest.kt b/app/src/test/java/io/nekohasekai/sagernet/route/SmartRouteRulesTest.kt
-index 4a2230b..6d93157 100644
+index 90528c5..84cfdf7 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/route/SmartRouteRulesTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/route/SmartRouteRulesTest.kt
-@@ -101,17 +101,20 @@ class SmartRouteRulesTest {
+@@ -120,17 +120,20 @@ class SmartRouteRulesTest {
      }
  
      @Test
@@ -470,6 +555,21 @@ index 4a2230b..6d93157 100644
          )
          val (domestic, foreign) = SmartRouteRules.classifyApps(
              country = "cn",
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/DocsCatalogTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/DocsCatalogTest.kt
+index 3887bc1..d24f6cd 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/ui/DocsCatalogTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/ui/DocsCatalogTest.kt
+@@ -117,7 +117,9 @@ class DocsCatalogTest {
+         assertTrue("Expected compact vs detailed card speed rule", joined.contains("互斥替换") && joined.contains("双行"))
+         assertTrue("Expected live update island coverage", joined.contains("实况通知") && joined.contains("灵动胶囊"))
+         assertTrue("Expected smart auto-stop coverage", joined.contains("智能启停"))
+-        assertTrue("Expected QUIC blocking coverage", joined.contains("阻断 QUIC"))
++        // MyBox patch 16 removed built-in QUIC blocking (.85 behaviour);
++        // docs must not claim it. Manual UDP 443 block rule is the way.
++        assertFalse("QUIC blocking must not be documented as built-in", joined.contains("阻断 QUIC"))
+         assertTrue("Expected Wi-Fi vs cellular FAQ coverage", joined.contains("连 Wi-Fi 时部分机场更新订阅"))
+     }
+ 
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/utils/BackupCompatibilityTest.kt b/app/src/test/java/io/nekohasekai/sagernet/utils/BackupCompatibilityTest.kt
 index 3002fb3..1396eaa 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/utils/BackupCompatibilityTest.kt

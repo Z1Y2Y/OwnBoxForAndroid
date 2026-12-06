@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-index 3823426..a34ccb1 100644
+index bba7f86..f340ffc 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-@@ -1273,11 +1273,6 @@ class MainActivity : ThemedActivity(),
+@@ -1297,11 +1297,6 @@ class MainActivity : ThemedActivity(),
              R.id.nav_tools -> displayFragment(ToolsFragment())
              R.id.nav_logcat -> displayFragment(LogcatFragment())
              R.id.nav_live_graphs -> displayFragment(LiveGraphsFragment())
@@ -42,3 +42,25 @@ index a015b1d..14e0b06 100644
          <item
              android:id="@+id/nav_docs"
              android:icon="@drawable/ic_baseline_import_contacts_24"
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/DrawerMenuOrderContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/DrawerMenuOrderContractTest.kt
+index 0f8b10a..ede6b52 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/ui/DrawerMenuOrderContractTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/ui/DrawerMenuOrderContractTest.kt
+@@ -14,14 +14,15 @@ class DrawerMenuOrderContractTest {
+     @Test
+     fun drawerMenu_ordersMiscAndAboutItemsAsExpected() {
+         val xml = sourceFile("src/main/res/menu/main_drawer_menu.xml").readText()
++        // MyBox .85 drawer order: diagnostics lives in the about group
++        // (patch 02), nav_faq was removed upstream, Telegram entry removed.
+         val expectedOrder = listOf(
+             "@+id/nav_dashboard",
+-            "@+id/nav_diagnostics",
+             "@+id/nav_connections",
+             "@+id/nav_live_graphs",
+             "@+id/nav_tools",
+             "@+id/nav_logcat",
+-            "@+id/nav_faq",
++            "@+id/nav_diagnostics",
+             "@+id/nav_docs",
+         )
+ 

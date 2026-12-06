@@ -1,22 +1,23 @@
 # 换底包操作手册（OwnBox 补丁集 rebase 指南）
 
 本手册讲：上游 OwnBox 出新版时，如何把 MyBox 的 15 项移植改动 + 正式版修复/撤销
-补丁（15–23）贴到新底包上，不用从头重做。
+补丁（15–24）贴到新底包上，不用从头重做。
 
-- 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.12.1**，commit `1e1e4731`
-  （2026-12-02 由 v26.11.24 的 `86b6c31a` 换底包而来；旧版记录见本文件 git 历史）
+- 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.12.1.25-preview**，
+  commit `b4a92bc1`（2026-12-06 由 v26.12.1 稳定版 `1e1e4731` 跟进 preview 线
+  而来，用户确认；旧版记录见本文件 git 历史）
 - .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
   commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
-- 正式版修复后状态：26.12.1.2 / 2680，formal 分支 HEAD `684fe250`
-  （15、16、17、18、19、20、21、22、23 九块补丁，见第 0 节；另有 00b、00c 两个前置补丁）
+- 正式版修复后状态：26.12.1.3 / 2681，formal 分支 HEAD `882bed66`
+  （15、16、17、18、19、20、21、22、23、24 十块补丁，见第 0 节；另有 00b、00c 两个前置补丁）
 - 补丁目录：`~/workspace/ownbox/patches/`（本文件同目录）
-- 要求原文：`~/workspace/ownbox/REQUIREMENTS-26.12.1.md`（15 项沿用 + 第 16、17、18、19 项）
+- 要求原文：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用 + 第 16–21 项）
 
 ## 0. 补丁一览与顺序
 
 按顺序贴（文件名即顺序）。00a 必须最先；00 是测试版身份，正式版见第 5 节；
-15、16、17、18、19、20、21、22、23 是正式版修复/撤销，必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 的顺序贴。
+15、16、17、18、19、20、21、22、23、24 是正式版修复/撤销，必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 的顺序贴。
 
 | 顺序 | 补丁 | 对应要求 | 说明 |
 |---|---|---|---|
@@ -46,10 +47,11 @@
 | 24 | 21-subscription-card-restore.patch | 正式版修复 26.12.1.1（要求 17） | 2 文件：订阅卡片恢复到 .85（删 renderSubscriptionInfo / groupTrafficProgress 及布局进度条）；即 26.11.24.6 的提交 8d015032，换底包时因没写成补丁而丢过，这次补进补丁集 |
 | 25 | 22-revert-bottom-bar-styles.patch | 正式版撤销 26.12.1.2（要求 18） | 10 文件：撤销上游 .12.1 底部控制栏三种样式——删设置/键/文案/数组，MainActivity 与 StatsBar 样式写死 2（经典凹槽）；现代容器与悬浮分支保留不显示 |
 | 26 | 23-revert-motion-intensity.patch | 正式版撤销 26.12.1.2（要求 19） | 12 文件：撤销上游 .12.1 动效强度调节——删设置/档位对话框/键/文案/数组，SmoothMotion.level() 写死 0，修对话框与单选弹窗两处 0 档回退；引擎保留恒关闭 |
+| 27 | 24-hide-learn-switch.patch | 正式版修复 26.12.1.3（要求 21） | 1 文件：恢复隐藏「从连接中学习」死开关（隐藏行在 v26.12.1 rebase 时丢失、26.12.1.2 可见；功能继续搁置不移植） |
 
 无 12 号补丁：要求 12（连接时间）底包→test6 净 diff 为 0（.24 自带，test6 恢复），
 换底包时无需操作。无 15 号补丁：要求 15（从连接中学习）已搁置，见 README。
-15、16、17、18、19、20、21、22、23 不是要求编号，是正式版修复/撤销补丁（26.11.24.1 / 26.11.24.2 / 26.11.24.3 / 26.11.24.4 / 26.11.24.5 / 26.12.1 / 26.12.1.1 / 26.12.1.2），
+15、16、17、18、19、20、21、22、23、24 不是要求编号，是正式版修复/撤销补丁（26.11.24.1 / 26.11.24.2 / 26.11.24.3 / 26.11.24.4 / 26.11.24.5 / 26.12.1 / 26.12.1.1 / 26.12.1.2 / 26.12.1.3），
 正式版身份（包名/应用名/版本号）不含在内，见第 5 节。
 
 ## 1. 拉新版上游
@@ -78,7 +80,8 @@ for p in 00a-strings-crlf-to-lf 00b-versioncode-override 00c-arm64-only-splits \
          15-play-routing-fixes 16-blist-routing-fixes 17-subscription-no-change-dialog \
          18-backup-window-insets 19-custom-icon-window-insets \
          20-strategy-group-save-restart 21-subscription-card-restore \
-         22-revert-bottom-bar-styles 23-revert-motion-intensity; do
+         22-revert-bottom-bar-styles 23-revert-motion-intensity \
+         24-hide-learn-switch; do
   echo "== $p =="
   git apply --check "$PATCHES/$p.patch" || { echo "$p 贴不上，先停下处理冲突"; break; }
   git apply "$PATCHES/$p.patch"
@@ -143,6 +146,24 @@ git status --short | head -30
      教训：**任何直接提交到 formal 的修复，必须立刻写成补丁文件**；换底包前，
      先把 formal 分支与上一个正式版的提交逐个对一遍，确认每个提交都有对应的
      编号补丁，没有 formal-only 的功能改动被漏掉。
+- **v26.12.1.25-preview 跟进时的五轮 CI 教训（2026-12-06）：**
+  1. **单元测试步骤要带失败详情**：workflow 新增 `app:testPreviewDebugUnitTest`
+     后首轮 6 个失败无详情，靠给 workflow 加 annotation（测试 XML 堆栈）才定位。
+     以后新增 CI 步骤时同步加失败输出透传，日志 API 不可达时 annotation 是唯一通道。
+  2. **上游契约测试会断言上游行为**：上游新增的契约测试（抽屉顺序、策略组偏好、
+     Play enrichment、QUIC 文案）与 MyBox 有意改动冲突时，按 .85 行为适配测试并
+     折进对应补丁（02/03/16），不要改产品代码迁就测试。
+  3. **Kryo ByteBufferInput.getBuffer() 直接抛异常**：补丁 03 的 v6 嗅探用
+     `input.getBuffer()[input.position()]` 偷看下一字节，Kryo 5.2.1 的
+     ByteBufferInput.getBuffer() 抛 UnsupportedOperationException，所有 v6 blob
+     反序列化失败且被 KryoConverters catch 吞掉（单测里又被 Logs.e 触发的
+     Libcore UnsatisfiedLinkError 掩盖）。偷看字节用
+     `input.getByteBuffer().get(input.position())`。教训：被 catch 吞掉的异常
+     要靠单测 + 堆栈透传才看得见；迁移测试的 blob 布局必须与真实旧版 serialize
+     逐字节对过（原名为 mybox-85-format 的测试写的其实是上游布局）。
+  4. **有意排除在补丁集外的行也会丢**：「从连接中学习」隐藏行曾有意排除，
+     v26.12.1 rebase 时丢失、死开关在 26.12.1.2 可见；现收进补丁 24。
+     任何要保留的行为都必须进补丁集，没有“残留”例外。
 
 ## 4. 跑验包检查
 
@@ -152,10 +173,10 @@ git status --short | head -30
    是否都有对应改动（对照表见同目录 `README.md`），没有文件被漏贴、没有多余改动。
    可用 `git diff --stat <新底包> HEAD` 看改动规模是否与旧的底包→test6 规模
    （102 文件、+9089 / -3883）大致相当；明显偏小说明有块没贴上，明显偏大说明
-   混入了无关改动。贴了 15、16、17、18、19、20、21、22、23 九块后，规模应与底包→正式版 26.12.1.2
-   （126 文件、+9549 / -5011）大致相当；与正式版树对比时，仅 9 个正式版身份文件
+   混入了无关改动。贴了 15、16、17、18、19、20、21、22、23、24 十块后，规模应与底包→正式版 26.12.1.3
+   （123 文件、+9459 / -5108，补丁集部分）大致相当；与正式版树对比时，仅 9 个正式版身份文件
    可以不同（见 README“校验结果”），其余文件必须一致。
-   **最严的校验**：把 25 块补丁按顺序贴到全新底包副本上，再与 rebase 工作树
+   **最严的校验**：把 26 块补丁按顺序贴到全新底包副本上，再与 rebase 工作树
    `diff -r`——应当仅差 9 个正式版身份文件；多出任何差异都说明某块补丁文件
    与实际改动不一致（v26.12.1 这次就是这么验出来的）。
 2. **DEX 检查**：构建出 APK 后跑 `~/workspace/adfinger/verify_dex.py`

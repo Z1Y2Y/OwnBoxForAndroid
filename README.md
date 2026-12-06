@@ -53,6 +53,67 @@ Python 里用 bytes 而不用 text 模式）——text 模式的通用换行会�
 行数统计口径：`+` 新增行 / `-` 删除行（按补丁文件实测；`00a` 为整文件行尾改写，
 `+`/`-` 相等不代表无变化）。
 
+## v26.12.1.25-preview 换底包（2026-12-06）
+
+底包换成上游 **v26.12.1.25-preview**，commit `b4a92bc1`（用户 2026-12-06 确认跟进
+preview 线做正式版；相对 v26.12.1 稳定版领先 61 个提交、152 个文件；
+SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.3 / 2681**，formal 分支
+`882bed66`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f），CI run 47620909635
+成功。要求清单：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用
++ 第 16–19 项 + 第 20 项 = explicit-nodes 入口常显跟上游 + 第 21 项 = 补丁 24）。
+
+应用顺序（v26.12.1.25-preview 底包）：
+`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24`
+（无 12；00 是测试版身份，正式版不贴）。26 块逐块 `git apply` 全部贴上；全贴后与
+正式版 26.12.1.3 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
+
+改编情况（相对 v26.12.1 版补丁文件）：
+
+| 情况 | 补丁 |
+|---|---|
+| 干净打上 | 00b、00c、02、04、05、07、08、10、11、13、17、18、19、20、21、22（16 块） |
+| 改编打上 | 00a、01、03、06、09、14、15、16、23（9 块） |
+| 上游已吸收 | 无（0 块） |
+| 新增 | 24（隐藏「从连接中学习」死开关，恢复 v26.12.1 rebase 时丢失的隐藏行） |
+
+改编要点（只列与 v26.12.1 版补丁文件的差异）：
+- **00a**：等效 CRLF→LF 转换（新底包 strings.xml 仍是 CRLF，按新底包重新生成）。
+- **01**：MainActivity / ConfigurationFragment / themes 三方合并无冲突。
+- **03**（最重）：BalancerBean 序列化升 **v12**——上游 v10 尾部 countryMatchMode 与
+  MyBox v11 尾部（legacyStrategy + 4 布尔）冲突，合并为 v12 = MyBox 尾部 +
+  countryMatchMode 追加；v10/v11 旧数据可读（countryMatchMode 默认 SMART），迁移
+  测试补 v12 用例。autoselect/loadbalance 的 sticky 合并进上游
+  watchdog/noResp/recordDialOutcome 重构（并集语义）。explicit-nodes 入口按上游
+  .25-preview 常显（用户 2026-12-06 决定；GROUP 型可加指定节点自动转 MIXED）。
+  构建期另修两处并折回本补丁：① libcore healthPriority 让未过期 available hint
+  压过 degraded、降级节点排回首位，改为 degraded 先判；② **v6 嗅探 bug**——
+  `BalancerBean.deserialize` 用 `input.getBuffer()[input.position()]` 偷看下一字节，
+  但 Kryo 5.2.1 的 `ByteBufferInput.getBuffer()` 直接抛
+  UnsupportedOperationException，所有 v6 blob（MyBox .85 与上游）反序列化都失败
+  （被 KryoConverters 的 catch 吞掉、JVM 单测里又被 Logs.e 触发的 Libcore
+  UnsatisfiedLinkError 掩盖）；改用 `input.getByteBuffer().get(input.position())`，
+  并补真正的 .85 布局 v6 迁移测试（原名为 mybox-85-format 的测试实际写的是上游
+  布局，已改名）。
+- **06**：N3 fallback 顺序条件移位到上游搬走的 resolve 位置，删重复块。
+- **09**：版本化 libcore 补丁目录 alpha.15 → **alpha.16**；两个 libcore 补丁已对
+  sing-box v1.15.0-alpha.16 验证 `git apply` 干净。
+- **14**：force 策略规则排在上游新增 Smart-Private / GooglePlay / Foreign-Domains
+  之前，自动应用集排除强制项。
+- **15**：Play 内置路由块在上游现位置删除；getRules 仍为 allRules()。
+- **16**：QUIC 在上游全部 **4 处**删除（含 .25 新增的 Telegram DC UDP443 与末尾
+  smart UDP443 两处旧补丁没有的）；reject 桶消失；AdGuard 隔离列表条目已删，但
+  上游新增的 BUILTIN_DNS_BOOTSTRAP_HOSTS 里的 AdGuard 条目保留（仅作 DoH 引导
+  解析，不强制流量，按上游新行为正常带入）。
+- **23**：motion 字符串删除，上游新增 select / group-search / strategy 字符串保留；
+  level() 写死 0、对话框系统动画、单选标准下拉均在。
+- **02 / 03 / 16**（构建期折回）：上游新增的 4 个契约测试断言上游行为、与 MyBox
+  有意改动冲突（抽屉顺序、策略组偏好、Play enrichment、QUIC 文案），已按 .85
+  行为适配测试并折进对应补丁。workflow 新增单元测试步骤
+  （`app:testPreviewDebugUnitTest`，上游 preview CI 同款，用户已批准保留）。
+
+上游新行为正常带入：路由规则多条件 OR 逻辑（.23）、断流卡顿修复与策略加固、
+sing-box alpha.16、VLESS Reality 握手 EOF 兼容、Hysteria2 证书 pinning 等。
+
 ## 00a-strings-crlf-to-lf.patch（前置，非要求）
 
 | 文件 | + / - |
@@ -495,6 +556,25 @@ MotionIntensityDialog、TouchOriginTracker），5 档强度（0 关闭、3 标�
 
 ---
 
+## 24-hide-learn-switch.patch（正式版修复 26.12.1.3：恢复隐藏「从连接中学习」死开关）
+
+1 个文件，+8 / -0。来源：正式版 26.12.1.3（要求 21，见 REQUIREMENTS-26.12.1.25.md；
+用户 2026-12-06 批准）。
+
+「从连接中学习」只对没选 .85 策略的 auto-select 组生效，5 项策略下拉下够不着，
+移植继续搁置（要求 15）；test5 起把死开关隐藏。但隐藏行
+（`app:isPreferenceVisible="false"`）在 v26.12.1 rebase 时丢失——它当时有意排除在
+补丁集外（见“残留”旧记录），26.12.1.2 里死开关实际可见。本补丁把隐藏行收进
+补丁集，杜绝再丢；功能本身不移植、不改行为。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/res/xml/balancer_preferences.xml | `balancerLearnFromConnections` 开关加 `app:isPreferenceVisible="false"` + 注释说明来历 |
+
+真机验收：策略组设置里没有「从连接中学习」开关；其余开关不受影响。
+
+---
+
 ## 拆分说明（成功拆分的 hunk）
 
 - **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
@@ -543,8 +623,9 @@ MotionIntensityDialog、TouchOriginTracker），5 档强度（0 关闭、3 标�
 ## 残留（已知、未进补丁）
 
 - `balancer_preferences.xml` 1 行（`app:isPreferenceVisible="false"`，第 15 项
-  的开关隐藏）：有意排除。全贴后与 test6 的唯一差异就是这一行。换底包时如需
-  同样隐藏该开关，手动加这一行；如第 15 项将来要做，应先实现功能再决定开关去留。
+  的开关隐藏）：曾有意排除在补丁集外，v26.12.1 rebase 时因此丢失、26.12.1.2
+  死开关可见；2026-12-06 起收进补丁 24，不再是残留。如第 15 项将来要做，
+  应先实现功能再决定开关去留。
 - TYPE_GROUP + front/landing 开关关闭时，预览仍排除 front/landing 实体而构建不
   排除（.85 预览同样如此，未改动）。
 - sticky 诊断（libcore P3）未移植；共享 UID 图标可能显示错的兄弟应用；
@@ -627,3 +708,48 @@ MotionIntensityDialog、TouchOriginTracker），5 档强度（0 关闭、3 标�
   ③ 成品对 26.12.1.1 的 bg/fmt/route/group 包 2889 个共有方法，指令级归一化
   （掩码数值常量）后全部一致，增删均为 0；libgojni.so 大小不变、SINGBOX_VERSION
   不变（哈希不同是 Go 构建不可复现，CI 每轮重编）。
+
+## 校验结果（v26.12.1.25-preview 底包，2026-12-06）
+
+- 26 块补丁（00a、00b、00c、01–11、13–24；00-test-identity 不在内，正式版不贴）
+  按顺序对全新 v26.12.1.25-preview 底包（`b4a92bc1`）逐块 `git apply` 全部成功；
+  全贴后与正式版 26.12.1.3 树（formal `882bed66`）对比，差异仅 9 个正式版身份
+  文件（`.github/workflows/test1-artifact-only.yml`、`Constants.kt`、
+  `OwnBoxWidgetProvider.kt`、`OwnBoxWidgets.kt`、`values/strings.xml`、
+  `values-zh-rCN/strings.xml`、`shortcuts.xml`、`DashboardManagerTest.kt`、
+  `nb4a.properties`）。`balancer_preferences.xml` 残留已由补丁 24 收进补丁集，
+  不再有第 10 个差异文件。
+- 底包→正式版 26.12.1.3 规模：123 文件、+9459 / -5108（补丁集部分）。
+- 构建迭代五轮 CI（失败记录已按用户要求删除，只留成功轮）：① libcore Go 测试
+  healthPriority 排序 bug（折进补丁 03）；② 新增单元测试步骤 377 个中 6 失败、
+  无详情，给 workflow 加失败 annotation；③ 4 个上游契约测试与 MyBox 有意改动
+  冲突，按 .85 行为适配折进补丁 02/03/16，余 2 个 BalancerBeanMigrationTest
+  v6 失败，加测试 XML 堆栈 annotation；④ 契约测试全绿，只剩 2 个 v6 migration，
+  堆栈显示 KryoConverters.deserialize 抛异常被 Logs.e 的 Libcore
+  UnsatisfiedLinkError 掩盖；⑤ 定位根因为 v6 嗅探 `getBuffer()` 抛
+  UnsupportedOperationException（Kryo 5.2.1），修复折进补丁 03 后成功。
+- 成品 APK（CI run 47620909635）：包名 com.ownbox.fork、应用名 MyBox、
+  versionName 26.12.1.3、versionCode 2681、证书 a9094d2f、仅
+  lib/arm64-v8a/libgojni.so（42,225,424 字节）、APK 23,392,988 字节、SHA256
+  `d44e4bda…eb9ee`（与 CI sha256sums.txt 一致）；`verify_dex.py` 对 26.12.1.2
+  为 0 问题（3027 个方法受检，3037 个方法代码变化，源于上游 61 个提交）。
+- DEX 标记核对：`motionEffectLevel` / `MotionIntensityDialog` /
+  `bottom_bar_style` / `motion_effect_level` / `motion_intensity` /
+  `renderSubscriptionInfo` / `groupTrafficProgress` 均为 0 处
+  （`bottomBarStyle` 剩 1 处是 StatsBar 字段名，偏好键已删）；
+  resources.arsc 里 bottom_bar_style / motion 字符串 0 处。在位：
+  `subscriptionUpdateConnectionMode`、`appIconSettings` / `AppIconManager`、
+  `timeStamp2Text`（.85 卡片）、`countryMatchMode`、`legacyStrategy`、
+  `stickyByApp`；OR 规则拆分在源码 ConfigBuilder 确认
+  （domainRulesetSubRule / ipRulesetSubRule 独立子规则，局部变量名不进 DEX）。
+- 断流预防检查（代码层面）：补丁增量在 bg/fmt/route/group 只碰预期文件
+  （VpnService、ConfigBuilder、BalancerBean、BalancerMemberResolver、
+  SmartRouteRules、PerAppRoutePolicy、DirectIpv6DnsPolicy、
+  GroupInterfaceAdapter + 对应测试），不碰 BaseService / TrafficLooper / DNS
+  引擎；补丁 20 重启路径复读无误（仅在用策略组 + canStop，先写库再单次
+  reloadService）；libcore 为上游 alpha.16（SINGBOX_VERSION
+  v1.15.0-alpha.16，版本化补丁目录已改名）。上游本轮自带断流卡顿修复与策略
+  加固，整树方法一致性对比不适用，只对补丁增量负责。
+- 已知限制：BalancerBean v12 降级回 26.12.1.2 读取未验证（旧代码读 v12 预计
+  读 legacy + 4 布尔并忽略尾部 countryMatchMode 字符串，未真机验证）；
+  preview 底包本身的风险按用户决定承担。未真机测试。

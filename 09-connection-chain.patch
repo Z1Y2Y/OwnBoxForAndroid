@@ -151,10 +151,10 @@ index 0000000..c4301c1
 +        app:showAsAction="ifRoom" />
 +</menu>
 diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
-index 81571b7..da57195 100644
+index 4f45844..7947f0f 100644
 --- a/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -1621,6 +1621,41 @@
+@@ -1629,6 +1629,41 @@
      <string name="connections_close_one">断开连接</string>
      <string name="connections_copy_json">复制 JSON</string>
      <string name="connections_history_empty">暂无历史连接记录</string>
@@ -197,10 +197,10 @@ index 81571b7..da57195 100644
      <string name="live_graphs">流量图表</string>
      <string name="live_graph_traffic">流量</string>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 06713e2..661bb51 100644
+index 92e9705..4049b57 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1700,6 +1700,41 @@
+@@ -1708,6 +1708,41 @@
      <string name="connections_close_one">Close</string>
      <string name="connections_copy_json">Copy JSON</string>
      <string name="connections_history_empty">No closed connections yet</string>
@@ -305,11 +305,11 @@ index 0000000..29b17e5
 +        assertEquals("—:443", ConnectionAddressFormatter.format(metadata))
 +    }
 +}
-diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.15/active-outbound-runtime.patch b/buildScript/lib/core/patches/v1.15.0-alpha.15/active-outbound-runtime.patch
+diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.16/active-outbound-runtime.patch b/buildScript/lib/core/patches/v1.15.0-alpha.16/active-outbound-runtime.patch
 new file mode 100644
 index 0000000..d550d48
 --- /dev/null
-+++ b/buildScript/lib/core/patches/v1.15.0-alpha.15/active-outbound-runtime.patch
++++ b/buildScript/lib/core/patches/v1.15.0-alpha.16/active-outbound-runtime.patch
 @@ -0,0 +1,123 @@
 +diff --git a/adapter/inbound.go b/adapter/inbound.go
 +index 3027f1e..02340e1 100644
@@ -434,11 +434,11 @@ index 0000000..d550d48
 + 	metadataCopy := *metadata
 + 	result.NewTracker = func() tun.FlowTracker {
 + 		r.logger.InfoContext(ctx, "pre-match: forward ", metadataCopy.Network, " connection from ", metadataCopy.Source, " to ", metadataCopy.Destination, " via outbound/", outbound.Type(), "[", outbound.Tag(), "]")
-diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.15/experimental/clashapi/connections_active_outbound_test.go b/buildScript/lib/core/patches/v1.15.0-alpha.15/experimental/clashapi/connections_active_outbound_test.go
+diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.16/experimental/clashapi/connections_active_outbound_test.go b/buildScript/lib/core/patches/v1.15.0-alpha.16/experimental/clashapi/connections_active_outbound_test.go
 new file mode 100644
 index 0000000..73a2972
 --- /dev/null
-+++ b/buildScript/lib/core/patches/v1.15.0-alpha.15/experimental/clashapi/connections_active_outbound_test.go
++++ b/buildScript/lib/core/patches/v1.15.0-alpha.16/experimental/clashapi/connections_active_outbound_test.go
 @@ -0,0 +1,36 @@
 +package clashapi
 +
@@ -476,11 +476,11 @@ index 0000000..73a2972
 +		t.Fatalf("expected active outbound %q, got %q", "美国02", result.ActiveOutbound)
 +	}
 +}
-diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.15/route-outbound-group-handler.patch b/buildScript/lib/core/patches/v1.15.0-alpha.15/route-outbound-group-handler.patch
+diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.16/route-outbound-group-handler.patch b/buildScript/lib/core/patches/v1.15.0-alpha.16/route-outbound-group-handler.patch
 new file mode 100644
 index 0000000..4637c34
 --- /dev/null
-+++ b/buildScript/lib/core/patches/v1.15.0-alpha.15/route-outbound-group-handler.patch
++++ b/buildScript/lib/core/patches/v1.15.0-alpha.16/route-outbound-group-handler.patch
 @@ -0,0 +1,24 @@
 +diff --git a/route/route.go b/route/route.go
 +index d5d06e7..4ee5b06 100644
@@ -506,11 +506,11 @@ index 0000000..4637c34
 + 		outbound = group.Selected(network)
 + 		if outbound == nil {
 + 			return nil, E.New(strings.ToUpper(network), " is not supported by outbound: ", group.Tag())
-diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.15/route/resolve_outbound_test.go b/buildScript/lib/core/patches/v1.15.0-alpha.15/route/resolve_outbound_test.go
+diff --git a/buildScript/lib/core/patches/v1.15.0-alpha.16/route/resolve_outbound_test.go b/buildScript/lib/core/patches/v1.15.0-alpha.16/route/resolve_outbound_test.go
 new file mode 100644
 index 0000000..a0b961d
 --- /dev/null
-+++ b/buildScript/lib/core/patches/v1.15.0-alpha.15/route/resolve_outbound_test.go
++++ b/buildScript/lib/core/patches/v1.15.0-alpha.16/route/resolve_outbound_test.go
 @@ -0,0 +1,100 @@
 +package route
 +
@@ -613,10 +613,10 @@ index 0000000..a0b961d
 +	}
 +}
 diff --git a/libcore/box.go b/libcore/box.go
-index 42a1ed0..dbb3b87 100644
+index 62d06e9..a31d61c 100644
 --- a/libcore/box.go
 +++ b/libcore/box.go
-@@ -940,33 +940,38 @@ func (b *BoxInstance) resetStatefulUDPTransports() {
+@@ -1014,33 +1014,38 @@ func (b *BoxInstance) resetStatefulUDPTransports() {
  	}
  }
  
@@ -679,7 +679,7 @@ index 42a1ed0..dbb3b87 100644
  	network := strings.ToUpper(strings.TrimSpace(m.Metadata.Network))
  	if network == "" {
  		network = "TCP"
-@@ -1060,29 +1065,30 @@ func buildConnectionItem(m *trafficcontrol.TrackerMetadata, active bool) activeC
+@@ -1134,29 +1139,30 @@ func buildConnectionItem(m *trafficcontrol.TrackerMetadata, active bool) activeC
  	}
  
  	return activeConnectionItem{
@@ -733,7 +733,7 @@ index 42a1ed0..dbb3b87 100644
  	}
  }
  
-@@ -1110,7 +1116,7 @@ func (b *BoxInstance) GetConnectionsJSON() string {
+@@ -1184,7 +1190,7 @@ func (b *BoxInstance) GetConnectionsJSON() string {
  
  	items := make([]activeConnectionItem, 0, len(filtered))
  	for _, m := range filtered {
@@ -742,7 +742,7 @@ index 42a1ed0..dbb3b87 100644
  	}
  
  	closedFiltered := make([]*trafficcontrol.TrackerMetadata, 0, len(closedConns))
-@@ -1136,7 +1142,7 @@ func (b *BoxInstance) GetConnectionsJSON() string {
+@@ -1210,7 +1216,7 @@ func (b *BoxInstance) GetConnectionsJSON() string {
  
  	closedItems := make([]activeConnectionItem, 0, len(closedFiltered))
  	for _, m := range closedFiltered {

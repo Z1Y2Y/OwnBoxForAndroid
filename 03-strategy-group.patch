@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-index 881e88e..703a382 100644
+index 0acd021..5e301e8 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-@@ -524,6 +524,11 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+@@ -525,6 +525,11 @@ object DataStore : OnPreferenceDataStoreChangeListener {
      var balancerTargetGroup by profileCacheStore.stringToLong("balancerTargetGroup") { 0L }
      var balancerTargetGroups by profileCacheStore.string("balancerTargetGroups") { "" }
      var balancerStrategy by profileCacheStore.string("balancerStrategy") { "latency" }
@@ -15,10 +15,10 @@ index 881e88e..703a382 100644
      var balancerTiers by profileCacheStore.string("balancerTiers") { "" }
      var balancerBalanceEnabled by profileCacheStore.boolean("balancerBalanceEnabled") { false }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-index c6cc629..80c217a 100644
+index b2ffae2..b6238c2 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-@@ -246,7 +246,13 @@ internal fun buildLoadBalanceOutbound(
+@@ -248,7 +248,13 @@ internal fun buildLoadBalanceOutbound(
      toleranceMs: Int? = null,
      idleTimeoutStr: String? = null,
      interruptExist: Boolean? = null,
@@ -33,7 +33,7 @@ index c6cc629..80c217a 100644
  ) =
      Outbound_SelectorOptions().apply {
          type = "loadbalance"
-@@ -262,8 +268,116 @@ internal fun buildLoadBalanceOutbound(
+@@ -264,7 +270,115 @@ internal fun buildLoadBalanceOutbound(
          tolerance = toleranceMs?.takeIf { it >= 0 } ?: 50
          idle_timeout = idleTimeoutStr?.takeIf { it.isNotBlank() } ?: "${iv}s"
          interrupt_exist_connections = interruptExist ?: false
@@ -95,8 +95,8 @@ index c6cc629..80c217a 100644
 +        interrupt_exist_connections = false
 +        if (healthyTags.isNotEmpty()) _hack_config_map["healthy_outbounds"] = healthyTags
 +        if (unavailableTags.isNotEmpty()) _hack_config_map["unavailable_outbounds"] = unavailableTags
-     }
- 
++    }
++
 +// test3 (mybox-85, verbatim): leastPing balancer — sticky goes to loadbalance
 +// (strategy leastPing, idle 30m), non-sticky goes to urltest.
 +internal fun buildLeastPingBalancerOutbound(
@@ -138,7 +138,7 @@ index c6cc629..80c217a 100644
 +            healthyTags = healthyTags,
 +            unavailableTags = unavailableTags
 +        )
-+    }
+     }
 +}
 +
 +// test3: sticky diagnostics are only built for the dedicated diag app id, which
@@ -146,11 +146,10 @@ index c6cc629..80c217a 100644
 +// libcore keys stay aligned with mybox-85 / 2bbd9787.
 +private fun isStickyDiagnosticBuild(): Boolean =
 +    SagerNet.isInitialized() && SagerNet.application.packageName == "com.ownbox.fork.diag"
-+
+ 
  internal fun buildAutoSelectOutbound(
      balancer: BalancerBean,
-     memberEntities: List<ProxyEntity>,
-@@ -271,6 +385,7 @@ internal fun buildAutoSelectOutbound(
+@@ -273,6 +387,7 @@ internal fun buildAutoSelectOutbound(
      customTag: String? = null,
      defaultTestUrl: String? = null,
      cacheKey: String = "",
@@ -158,7 +157,7 @@ index c6cc629..80c217a 100644
  ): Outbound_AutoSelectOptions = Outbound_AutoSelectOptions().apply {
      type = "autoselect"
      tag = customTag?.takeIf { it.isNotBlank() } ?: TAG_PROXY
-@@ -321,6 +436,19 @@ internal fun buildAutoSelectOutbound(
+@@ -323,6 +438,19 @@ internal fun buildAutoSelectOutbound(
          probe_timeout_ms = 3000
      }
  
@@ -178,7 +177,7 @@ index c6cc629..80c217a 100644
      if (balancer.isPriorityMode() && !balancer.tiers.isNullOrEmpty() && memberEntities.size == memberTags.size) {
          val (tierMap, _) = BalancerMemberResolver.assignTierIndices(memberEntities, balancer.tiers)
          val tierCount = balancer.tiers.size
-@@ -355,6 +483,7 @@ internal fun assembleChainGraphForTest(
+@@ -357,6 +485,7 @@ internal fun assembleChainGraphForTest(
  ): ChainGraphTestResult {
      val ctx = ChainGraphContext(
          forTest = false,
@@ -186,7 +185,7 @@ index c6cc629..80c217a 100644
          ipv6Mode = IPv6Mode.ENABLE,
          defaultServerDomainStrategy = "",
          outbounds = mutableListOf(),
-@@ -581,13 +711,97 @@ internal class ChainGraphContext(
+@@ -587,13 +716,97 @@ internal class ChainGraphContext(
              }
  
              val balancerTag = readableTag(entity.displayName())
@@ -292,10 +291,10 @@ index c6cc629..80c217a 100644
              trafficMap[balancerTag] = listOf(entity)
              balancerMemberMap[entity.id] = memberEntities.map { it.id }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java
-index 3c60ec4..0d75977 100644
+index 641b7ed..d754957 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java
-@@ -54,6 +54,20 @@ public class BalancerBean extends InternalBean {
+@@ -67,6 +67,20 @@ public class BalancerBean extends InternalBean {
      // v5 fields
      public long frontProxy = -1L;
      public long landingProxy = -1L;
@@ -316,7 +315,7 @@ index 3c60ec4..0d75977 100644
      // v6 unified auto-select fields
      public String selectionMode = SELECTION_LATENCY;
      public boolean balanceEnabled = false;
-@@ -161,7 +175,12 @@ public class BalancerBean extends InternalBean {
+@@ -175,7 +189,12 @@ public class BalancerBean extends InternalBean {
      @Override
      public String displayAddress() {
          StringBuilder stratBuilder = new StringBuilder();
@@ -330,7 +329,7 @@ index 3c60ec4..0d75977 100644
              stratBuilder.append("故障转移");
          } else if (isPriorityMode()) {
              stratBuilder.append("按优先级");
-@@ -238,9 +257,126 @@ public class BalancerBean extends InternalBean {
+@@ -253,9 +272,126 @@ public class BalancerBean extends InternalBean {
          fallbackMaxFails = 2;
      }
  
@@ -457,7 +456,7 @@ index 3c60ec4..0d75977 100644
          if (STRATEGY_FAILOVER.equals(norm) || SELECTION_PRIORITY.equals(norm)) {
              selectionMode = SELECTION_PRIORITY;
              balanceEnabled = false;
-@@ -285,6 +421,14 @@ public class BalancerBean extends InternalBean {
+@@ -300,6 +436,14 @@ public class BalancerBean extends InternalBean {
              selectionMode = SELECTION_LATENCY;
          }
          strategy = selectionMode;
@@ -472,16 +471,21 @@ index 3c60ec4..0d75977 100644
          if (balanceMode == null || (!BALANCE_TIMED_ROTATION.equals(balanceMode) && !BALANCE_PER_CONNECTION.equals(balanceMode))) {
              balanceMode = BALANCE_TIMED_ROTATION;
          }
-@@ -308,7 +452,7 @@ public class BalancerBean extends InternalBean {
+@@ -324,7 +468,12 @@ public class BalancerBean extends InternalBean {
                  : (SELECTION_PRIORITY.equals(selectionMode) ? SELECTION_PRIORITY : SELECTION_LATENCY);
          strategy = effectiveSelection;
  
--        output.writeInt(9); // version
-+        output.writeInt(11); // version
+-        output.writeInt(10); // version
++        // v12: MyBox v11 tail (legacyStrategy + 4 booleans) plus upstream
++        // v10 countryMatchMode appended after it. Upstream v10 blobs never
++        // existed in the formal (com.ownbox.fork) database, so version>=10
++        // keeps MyBox tail semantics; countryMatchMode defaults to SMART
++        // for v10/v11 data written by earlier formal builds.
++        output.writeInt(12); // version
          output.writeInt(balancerType);
          output.writeLong(targetGroupId);
          output.writeString(strategy);
-@@ -354,6 +498,17 @@ public class BalancerBean extends InternalBean {
+@@ -370,6 +519,18 @@ public class BalancerBean extends InternalBean {
          }
          output.writeBoolean(fallbackAutoRevert);
          output.writeInt(fallbackMaxFails > 0 ? fallbackMaxFails : 2);
@@ -496,14 +500,15 @@ index 3c60ec4..0d75977 100644
 +        output.writeBoolean(persistStickyByApp);
 +        output.writeBoolean(useFrontProxy);
 +        output.writeBoolean(useLandingProxy);
++        // v12: upstream countryMatchMode, appended after the MyBox v11 tail.
+         output.writeString(normalizeCountryMatchMode(countryMatchMode));
      }
  
-     @Override
-@@ -423,6 +578,32 @@ public class BalancerBean extends InternalBean {
-                     fallbackAutoRevert = true;
+@@ -441,8 +602,35 @@ public class BalancerBean extends InternalBean {
                      fallbackMaxFails = 2;
                  }
-+                if (version >= 10) {
+                 if (version >= 10) {
+-                    countryMatchMode = normalizeCountryMatchMode(input.readString());
 +                    legacyStrategy = input.readString();
 +                    if (legacyStrategy == null) {
 +                        legacyStrategy = "";
@@ -523,24 +528,32 @@ index 3c60ec4..0d75977 100644
 +                        useFrontProxy = input.readBoolean();
 +                        useLandingProxy = input.readBoolean();
 +                    }
-+                } else {
++                    if (version >= 12) {
++                        countryMatchMode = normalizeCountryMatchMode(input.readString());
++                    } else {
++                        countryMatchMode = COUNTRY_MATCH_SMART;
++                    }
+                 } else {
 +                    // v8/v9 beans predate the legacy field: no stored choice, so
 +                    // keep "" (autoselect routing) rather than deriving leastPing
 +                    // — same reason as the v10 branch above.
 +                    legacyStrategy = "";
-+                }
+                     countryMatchMode = COUNTRY_MATCH_SMART;
+                 }
                  return;
-             }
- 
-@@ -444,6 +625,20 @@ public class BalancerBean extends InternalBean {
+@@ -466,6 +654,24 @@ public class BalancerBean extends InternalBean {
                  landingProxy = -1L;
              }
  
 +            if (version == 6 && input.position() < input.limit()) {
 +                // MyBox v6 beans (e.g. imported .85 database) end after the front/landing
-+                // IDs with a stickyByApp boolean; upstream v6 continues with a selection-mode
-+                // string whose Kryo-encoded first byte is its length (>1 for "latency" etc.).
-+                int nextByte = input.getBuffer()[input.position()] & 0xff;
++                // IDs with a stickyByApp boolean (encoded 0/1); upstream v6 continues with a
++                // selection-mode string whose Kryo-encoded first byte is its first ASCII
++                // character (or 0x80/0x81 for null/empty) — always > 1.
++                // Peek via the ByteBuffer: ByteBufferInput.getBuffer() throws
++                // UnsupportedOperationException in Kryo 5.2.1, which made every v6
++                // blob fail to deserialize (caught and masked in KryoConverters).
++                int nextByte = input.getByteBuffer().get(input.position()) & 0xff;
 +                if (nextByte <= 1) {
 +                    input.readBoolean(); // legacy MyBox stickyByApp (v6 layout)
 +                    migrateLegacyStrategy(strategy);
@@ -554,10 +567,10 @@ index 3c60ec4..0d75977 100644
                  selectionMode = input.readString();
                  balanceEnabled = input.readBoolean();
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt
-index c85d117..daa481f 100644
+index 42121c9..0cc3e9b 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerMemberResolver.kt
-@@ -46,6 +46,30 @@ object BalancerMemberResolver {
+@@ -47,6 +47,30 @@ object BalancerMemberResolver {
          val regex: Regex?,
      )
  
@@ -589,10 +602,10 @@ index c85d117..daa481f 100644
          entities: List<ProxyEntity>,
          tiers: List<BalancerBean.PriorityTier>,
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
-index 09f01d8..83217c9 100644
+index 96fea95..26eb4e0 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
-@@ -126,6 +126,20 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -149,6 +149,20 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          DataStore.balancerSelectionMode = normalizedSelectionMode
          DataStore.balancerStrategy = normalizedSelectionMode
  
@@ -613,7 +626,7 @@ index 09f01d8..83217c9 100644
          DataStore.balancerBalanceEnabled = balanceEnabled
          DataStore.balancerBalanceMode = if (balanceMode == BalancerBean.BALANCE_PER_CONNECTION) {
              BalancerBean.BALANCE_PER_CONNECTION
-@@ -269,6 +283,8 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -292,6 +306,8 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          val groupPref = findPreference<Preference>("balancerTargetGroup")
          val explicitNodesPref = findPreference<Preference>("balancerExplicitNodes")
          val localNodeListPref = findPreference<Preference>("balancerNodeList")
@@ -622,10 +635,10 @@ index 09f01d8..83217c9 100644
          val allGroups = runCatching { SagerDatabase.groupDao.allGroups() }.getOrDefault(emptyList())
          groupNameMap.clear()
          allGroups.filter { !it.ungrouped }.forEach { groupNameMap[it.id] = it.displayName() }
-@@ -648,6 +664,10 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
-             nameIncludePref?.isVisible = hasGroup
+@@ -663,6 +679,10 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
              nameExcludePref?.isVisible = hasGroup
-             explicitNodesPref?.isVisible = hasList
+             explicitNodesPref?.isVisible = true
+             updateExplicitNodesSummary()
 +            // test3: front/landing switches only make sense for group-sourced
 +            // members; the .24 node list / explicit nodes UI is untouched.
 +            useFrontProxyPref?.isVisible = type == BalancerBean.TYPE_GROUP
@@ -633,7 +646,7 @@ index 09f01d8..83217c9 100644
              syncNodeListUi(type, DataStore.balancerSelectionMode)
              refreshMatchSummary()
          }
-@@ -691,8 +711,9 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -706,8 +726,9 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          val catChain = findPreference<PreferenceCategory>("balancerCatChain")
          val advancedTogglePref = findPreference<Preference>("balancerAdvancedToggle")
  
@@ -644,7 +657,7 @@ index 09f01d8..83217c9 100644
          val toleranceSummaryProvider = Preference.SummaryProvider<EditTextPreference> { current ->
              val parsed = current.text?.trim()?.toIntOrNull()
              val effective = if (parsed != null && parsed >= 0) parsed else 30
-@@ -733,6 +754,27 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -748,6 +769,27 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
              true
          }
  
@@ -672,12 +685,20 @@ index 09f01d8..83217c9 100644
          fun updateSelectionAndBalanceUi(
              selectionOverride: String? = null,
              balanceEnabledOverride: Boolean? = null,
-@@ -778,32 +820,107 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -793,32 +835,107 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
              }
  
              applyCategoryVisibility(balanceOn && !isFallback)
 -            balanceModePref?.isEnabled = balanceOn && !isFallback
 -            balanceIntervalPref?.isVisible = balanceOn && !isFallback && balMode != BalancerBean.BALANCE_PER_CONNECTION
+-        }
+-
+-        selectionModePref?.setOnPreferenceChangeListener { _, newValue ->
+-            val mode = (newValue as? String) ?: BalancerBean.SELECTION_LATENCY
+-            DataStore.balancerSelectionMode = mode
+-            DataStore.balancerStrategy = mode
+-            updateSelectionAndBalanceUi(selectionOverride = mode)
+-            refreshMatchSummary(PreviewOverrides(selectionMode = mode))
 +            balanceModePref?.isEnabled = balanceOn && !isFallback && noLegacyChoice()
 +            balanceIntervalPref?.isVisible = balanceOn && !isFallback && balMode != BalancerBean.BALANCE_PER_CONNECTION && noLegacyChoice()
 +        }
@@ -730,14 +751,8 @@ index 09f01d8..83217c9 100644
 +            val derived = bean.deriveLegacyStrategy()
 +            DataStore.balancerLegacyStrategy = derived ?: ""
 +            legacyPref?.value = derived ?: ""
-         }
- 
--        selectionModePref?.setOnPreferenceChangeListener { _, newValue ->
--            val mode = (newValue as? String) ?: BalancerBean.SELECTION_LATENCY
--            DataStore.balancerSelectionMode = mode
--            DataStore.balancerStrategy = mode
--            updateSelectionAndBalanceUi(selectionOverride = mode)
--            refreshMatchSummary(PreviewOverrides(selectionMode = mode))
++        }
++
 +        legacyPref?.setOnPreferenceChangeListener { _, newValue ->
 +            val raw = newValue?.toString() ?: ""
 +            // test5 (N1): mark the real user pick — serialize() only trusts
@@ -789,7 +804,7 @@ index 09f01d8..83217c9 100644
          testUrlPref?.summaryProvider = Preference.SummaryProvider<EditTextPreference> { pref ->
              val custom = pref.text?.trim().orEmpty()
              if (custom.isBlank()) {
-@@ -814,6 +931,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -829,6 +946,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          }
  
          updateSelectionAndBalanceUi()
@@ -798,10 +813,10 @@ index 09f01d8..83217c9 100644
      }
  
 diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
-index 9fbad7b..c934317 100644
+index cdb771e..f9a817f 100644
 --- a/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -246,6 +246,7 @@
+@@ -253,6 +253,7 @@
      <string name="route_bypass">绕过</string>
      <string name="route_block">屏蔽</string>
      <string name="route_opt_bypass_lan">绕过局域网地址</string>
@@ -809,7 +824,7 @@ index 9fbad7b..c934317 100644
      <string name="route_opt_block_ads">屏蔽广告</string>
      <string name="route_opt_block_quic">屏蔽 QUIC</string>
      <string name="domain_strategy">域名解析策略</string>
-@@ -781,6 +782,9 @@
+@@ -789,6 +790,9 @@
      <string name="wireguard_persistent_keepalive">持久保活间隔</string>
      <string name="connection_test_url_test">URL 测试本组</string>
      <string name="connection_test_tcp_ping">TCP Ping 测试本组</string>
@@ -819,7 +834,7 @@ index 9fbad7b..c934317 100644
      <string name="action_auto_lowest_latency">自动优选最低延迟节点 (URL-Test)</string>
      <string name="route_preset_title">分流规则一键预设</string>
      <string name="preset_bypass_cn_apps">预设：常用国内应用直连白名单 (微信/支付宝/淘宝/抖音等)</string>
-@@ -858,6 +862,10 @@
+@@ -866,6 +870,10 @@
      <string name="server_port_or_range">服务器端口 / 端口跳跃范围</string>
      <string name="server_port_or_range_sum">单端口 (如 443) 或跳跃端口范围 (如 2080-3000)</string>
      <string name="hop_interval_sum">每隔指定秒数随机切换到范围内的端口，默认 30 秒</string>
@@ -858,10 +873,10 @@ index b8a8867..03a11f1 100644
          <item>@string/balancer_balance_mode_timed</item>
          <item>@string/balancer_balance_mode_per_conn</item>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 0353309..11dbf7d 100644
+index be1e26b..24ac67c 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -267,6 +267,7 @@
+@@ -275,6 +275,7 @@
      <string name="route_block">Block</string>
      <string name="route_profile">Select Profile…</string>
      <string name="empty_route">Empty Route</string>
@@ -869,7 +884,7 @@ index 0353309..11dbf7d 100644
      <string name="empty_route_notice">Set some rules before saving</string>
      <string name="route_bypass_domain">Domain rule for %s</string>
      <string name="route_play_store">Play store rule for %s</string>
-@@ -475,6 +476,9 @@
+@@ -483,6 +484,9 @@
      <string name="connection_test_clear_results">Clear test results</string>
      <string name="connection_test_url_test">URL test this group</string>
      <string name="connection_test_tcp_ping">TCP Ping this group</string>
@@ -879,7 +894,7 @@ index 0353309..11dbf7d 100644
      <string name="action_auto_lowest_latency">Auto-select lowest latency (URL-Test)</string>
      <string name="route_preset_title">Routing rule presets</string>
      <string name="preset_bypass_cn_apps">Preset: Bypass common domestic apps</string>
-@@ -951,6 +955,10 @@
+@@ -959,6 +963,10 @@
      <string name="server_port_or_range">Server Port / Port Hopping Range</string>
      <string name="server_port_or_range_sum">Single port (e.g. 443) or range (e.g. 2080-3000)</string>
      <string name="hop_interval_sum">Randomly hop between ports in the range, default 30s</string>
@@ -891,7 +906,7 @@ index 0353309..11dbf7d 100644
      <string name="group_enable">Enable Group</string>
      <string name="group_disable">Disable Group</string>
 diff --git a/app/src/main/res/xml/balancer_preferences.xml b/app/src/main/res/xml/balancer_preferences.xml
-index fad9c7d..0c4e158 100644
+index 67e1443..ceddc56 100644
 --- a/app/src/main/res/xml/balancer_preferences.xml
 +++ b/app/src/main/res/xml/balancer_preferences.xml
 @@ -39,12 +39,32 @@
@@ -927,7 +942,7 @@ index fad9c7d..0c4e158 100644
          app:key="balancerSelectionMode"
          app:title="@string/balancer_selection_mode" />
  
-@@ -204,6 +224,20 @@
+@@ -199,6 +219,20 @@
              app:title="@string/landing_proxy"
              app:useSimpleSummaryProvider="true" />
  
@@ -948,11 +963,64 @@ index fad9c7d..0c4e158 100644
      </PreferenceCategory>
  
  </PreferenceScreen>
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/BalancerSettingsSafetyContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/BalancerSettingsSafetyContractTest.kt
+index ba392f9..873aa5d 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/BalancerSettingsSafetyContractTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/BalancerSettingsSafetyContractTest.kt
+@@ -71,9 +71,15 @@ class BalancerSettingsSafetyContractTest {
+         val arraysXml = sourceFile("src/main/res/values/arrays.xml").readText()
+         val activityText = sourceFile("src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt").readText()
+ 
++        // MyBox .85 strategy dropdown uses its own key balancerLegacyStrategy;
++        // the upstream unified key balancerStrategy must not remain.
+         assertFalse(
+             "legacy balancerStrategy preference key must not remain in balancer_preferences.xml",
+-            prefXml.contains("balancerStrategy"),
++            prefXml.contains("app:key=\"balancerStrategy\""),
++        )
++        assertTrue(
++            "MyBox .85 strategy dropdown key balancerLegacyStrategy must be declared",
++            prefXml.contains("app:key=\"balancerLegacyStrategy\""),
+         )
+         listOf(
+             "balancerRankTopN",
+@@ -94,8 +100,8 @@ class BalancerSettingsSafetyContractTest {
+             "balancerInterruptOnFailback",
+             "balancerSiteStickyMinutes",
+             "balancerConnectivityUrl",
+-            "balancerUseFrontProxy",
+-            "balancerUseLandingProxy",
++            // MyBox .85 keeps front/landing proxy switches
++            // (balancerUseFrontProxy/balancerUseLandingProxy); upstream removed them.
+             "balancerCountryFilter",
+             "balancerCountryMatchMode",
+         ).forEach { removed ->
+@@ -118,6 +124,8 @@ class BalancerSettingsSafetyContractTest {
+             "balancerTestUrl",
+             "balancerFrontProxy",
+             "balancerLandingProxy",
++            "balancerUseFrontProxy",
++            "balancerUseLandingProxy",
+         ).forEach { key ->
+             assertTrue("balancer_preferences.xml must declare key=$key", prefXml.contains("app:key=\"$key\""))
+         }
+@@ -133,8 +141,9 @@ class BalancerSettingsSafetyContractTest {
+         assertTrue(arraysXml.contains("name=\"balancer_selection_mode_values\""))
+         assertTrue(arraysXml.contains("name=\"balancer_balance_mode_values\""))
+         assertFalse(arraysXml.contains("name=\"balancer_country_match_mode_values\""))
+-        assertFalse(arraysXml.contains("name=\"balancer_strategy_entries\""))
+-        assertFalse(arraysXml.contains("name=\"balancer_strategy_values\""))
++        // MyBox .85 5-item strategy dropdown arrays.
++        assertTrue(arraysXml.contains("name=\"balancer_strategy_entries\""))
++        assertTrue(arraysXml.contains("name=\"balancer_strategy_values\""))
+ 
+         // Defaults and dependency toggles in activity
+         assertTrue(activityText.contains("balancerSelectionMode"))
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt
-index 0ac8af3..d6ee4f8 100644
+index a406a86..73a226d 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt
-@@ -251,6 +251,310 @@ class BalancerBeanMigrationTest {
+@@ -251,6 +251,386 @@ class BalancerBeanMigrationTest {
          assertEquals("HK|SG", parsed[1].nameFilter)
      }
  
@@ -973,6 +1041,7 @@ index 0ac8af3..d6ee4f8 100644
 +        name: String = "Test Balancer",
 +        balancerType: Int = BalancerBean.TYPE_MIXED,
 +        proxies: List<Long> = emptyList(),
++        countryMatchMode: String = BalancerBean.COUNTRY_MATCH_SMART,
 +    ): ByteArray {
 +        val baos = ByteArrayOutputStream()
 +        val out = baos.byteBuffer()
@@ -1011,6 +1080,10 @@ index 0ac8af3..d6ee4f8 100644
 +            out.writeBoolean(persistStickyByApp)
 +            out.writeBoolean(useFrontProxy)
 +            out.writeBoolean(useLandingProxy)
++        }
++        if (version >= 12) {
++            // v12: upstream countryMatchMode appended after the MyBox v11 tail.
++            out.writeString(countryMatchMode)
 +        }
 +        // AbstractBean extras
 +        out.writeInt(1)
@@ -1081,7 +1154,25 @@ index 0ac8af3..d6ee4f8 100644
 +        assertTrue(bean.persistStickyByApp)
 +        assertTrue(bean.useFrontProxy)
 +        assertFalse(bean.useLandingProxy)
++        // v11 data predates countryMatchMode: defaults to SMART.
++        assertEquals(BalancerBean.COUNTRY_MATCH_SMART, bean.countryMatchMode)
 +        assertTrue(bean.displayAddress().contains("一致性哈希"))
++    }
++
++    @Test
++    fun `v12 blob reads countryMatchMode after MyBox tail`() {
++        val bean = KryoConverters.deserialize(
++            BalancerBean(),
++            buildV10Blob(
++                version = 12,
++                legacyStrategy = BalancerBean.STRATEGY_ROUND_ROBIN,
++                stickyByApp = true,
++                countryMatchMode = BalancerBean.COUNTRY_MATCH_IP,
++            ),
++        )
++        assertEquals(BalancerBean.STRATEGY_ROUND_ROBIN, bean.legacyStrategy)
++        assertTrue(bean.stickyByApp)
++        assertEquals(BalancerBean.COUNTRY_MATCH_IP, bean.countryMatchMode)
 +    }
 +
 +    @Test
@@ -1093,6 +1184,7 @@ index 0ac8af3..d6ee4f8 100644
 +            persistStickyByApp = true
 +            useFrontProxy = true
 +            useLandingProxy = true
++            countryMatchMode = BalancerBean.COUNTRY_MATCH_NAME
 +        }
 +        val cloned = original.clone()
 +        assertEquals(BalancerBean.STRATEGY_LEAST_LOAD, cloned.legacyStrategy)
@@ -1100,6 +1192,7 @@ index 0ac8af3..d6ee4f8 100644
 +        assertTrue(cloned.persistStickyByApp)
 +        assertTrue(cloned.useFrontProxy)
 +        assertTrue(cloned.useLandingProxy)
++        assertEquals(BalancerBean.COUNTRY_MATCH_NAME, cloned.countryMatchMode)
 +        assertTrue(cloned.displayAddress().contains("最低负载"))
 +    }
 +
@@ -1243,7 +1336,7 @@ index 0ac8af3..d6ee4f8 100644
 +    }
 +
 +    @Test
-+    fun `v6 mybox-85-format TYPE_GROUP blob keeps group and proxies`() {
++    fun `v6 upstream-format TYPE_GROUP blob keeps group and proxies`() {
 +        val bean = KryoConverters.deserialize(
 +            BalancerBean(),
 +            buildLegacyBlob(
@@ -1260,11 +1353,62 @@ index 0ac8af3..d6ee4f8 100644
 +        assertEquals(listOf(11L, 22L), bean.proxies)
 +    }
 +
++    @Test
++    fun `v6 mybox-85-format blob with trailing sticky boolean migrates legacy strategy`() {
++        // Genuine .85 layout: v1 fields + v2 groups + v3 tolerance + v4 front/landing
++        // switches and name filters + v5 front/landing ids + v6 stickyByApp boolean,
++        // then AbstractBean extras. The v6 sniff must tell the trailing boolean (0/1)
++        // apart from upstream v6's selection-mode string.
++        val baos = ByteArrayOutputStream()
++        val out = baos.byteBuffer()
++        out.writeInt(6)
++        out.writeInt(BalancerBean.TYPE_GROUP)
++        out.writeLong(99L)
++        out.writeString(BalancerBean.STRATEGY_ROUND_ROBIN)
++        out.writeString("https://example.com/204")
++        out.writeInt(180)
++        out.writeInt(2)
++        out.writeLong(11L)
++        out.writeLong(22L)
++        out.writeInt(1)
++        out.writeLong(99L)
++        out.writeInt(50)
++        out.writeString("ms")
++        out.writeBoolean(true) // useFrontProxy (v4, discarded on read)
++        out.writeBoolean(false) // useLandingProxy (v4, discarded on read)
++        out.writeString("Traffic|Expire")
++        out.writeString("SG|JP")
++        out.writeLong(77L) // frontProxy
++        out.writeLong(88L) // landingProxy
++        out.writeBoolean(true) // stickyByApp (MyBox v6 tail)
++        out.writeInt(1)
++        out.writeString("85 Balancer")
++        out.writeString("")
++        out.writeString("")
++        out.flush()
++        out.close()
++
++        val bean = KryoConverters.deserialize(BalancerBean(), baos.toByteArray())
++        assertEquals(BalancerBean.TYPE_GROUP, bean.balancerType)
++        assertEquals(listOf(99L), bean.targetGroupIds)
++        assertEquals(listOf(11L, 22L), bean.proxies)
++        assertEquals("Traffic|Expire", bean.nameExclude)
++        assertEquals("SG|JP", bean.nameInclude)
++        assertEquals(77L, bean.frontProxy)
++        assertEquals(88L, bean.landingProxy)
++        // roundRobin migrates onto the .24 model: latency + per-connection balance.
++        assertEquals(BalancerBean.SELECTION_LATENCY, bean.selectionMode)
++        assertTrue(bean.balanceEnabled)
++        assertEquals(BalancerBean.BALANCE_PER_CONNECTION, bean.balanceMode)
++        assertTrue(bean.tiers.isEmpty())
++        assertEquals("85 Balancer", bean.name)
++    }
++
      @Test
      fun `legacy v6 and v7 binary blobs deserialize safely and upgrade cleanly to v8`() {
          val v6Blob = buildLegacyBlob(
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolverTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolverTest.kt
-index 45356d0..aef5a81 100644
+index 03357b7..9e6710c 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolverTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerMemberResolverTest.kt
 @@ -103,7 +103,9 @@ class BalancerMemberResolverTest {
@@ -1278,9 +1422,9 @@ index 45356d0..aef5a81 100644
          assertEquals("混合 1+3 · Tokyo 01", bean.displayWithNodeName("Tokyo 01"))
      }
  
-@@ -342,4 +344,81 @@ class BalancerMemberResolverTest {
-         assertEquals(8, uncapped.members.size)
-         assertEquals(listOf(4, 4, 0), uncapped.tierCounts)
+@@ -352,4 +354,81 @@ class BalancerMemberResolverTest {
+         assertTrue(configBuilderSource.contains("EmptyUnselectedBalancerException"))
+         assertTrue(configBuilderSource.contains("isMainChain = (it.id == proxy.id)"))
      }
 +
 +    @Test
@@ -1698,7 +1842,7 @@ index 2f6ffaf..b8b2098 100755
  
  popd
 diff --git a/buildScript/lib/core/test_patches.sh b/buildScript/lib/core/test_patches.sh
-new file mode 100755
+new file mode 100644
 index 0000000..66b8459
 --- /dev/null
 +++ b/buildScript/lib/core/test_patches.sh
@@ -2137,7 +2281,7 @@ index 3ce618b..8d529f4 100644
  	}
  }
 diff --git a/libcore/protocol/autoselect/outbound.go b/libcore/protocol/autoselect/outbound.go
-index 338bac9..9dbc968 100644
+index 3ec7777..85bad39 100644
 --- a/libcore/protocol/autoselect/outbound.go
 +++ b/libcore/protocol/autoselect/outbound.go
 @@ -4,11 +4,13 @@ import (
@@ -2154,17 +2298,17 @@ index 338bac9..9dbc968 100644
  	customUrltest "libcore/protocol/urltest"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -64,6 +66,9 @@ type AutoSelect struct {
- 	interruptGroup *interrupt.Group
- 	dialFailMu     sync.Mutex
- 	dialFails      map[string]dialFailState
-+	appStickyMu    sync.RWMutex
-+	appSticky      map[string]string
-+	appStickyStore *appsticky.Store
- 	nowFn          func() time.Time
- 	started        atomic.Bool
+@@ -138,6 +140,9 @@ type AutoSelect struct {
+ 	transferMu         sync.RWMutex
+ 	transferMeters     map[string]*nodeTransferMeter
+ 	stallTimeout       time.Duration
++	appStickyMu        sync.RWMutex
++	appSticky          map[string]string
++	appStickyStore     *appsticky.Store
+ 	nowFn              func() time.Time
+ 	started            atomic.Bool
  }
-@@ -82,6 +87,10 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
+@@ -156,6 +161,10 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
  	}
  
  	cfg := options.normalized()
@@ -2175,13 +2319,13 @@ index 338bac9..9dbc968 100644
  	var passive *passiveTracker
  	if cfg.learnFromConnections {
  		passive = newPassiveTracker(defaultSiteStickyTTL)
-@@ -101,9 +110,19 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
- 		history:        history,
- 		interruptGroup: interrupt.NewGroup(),
- 		dialFails:      make(map[string]dialFailState),
-+		appSticky:      make(map[string]string),
-+		appStickyStore: stickyStore,
- 		nowFn:          time.Now,
+@@ -180,9 +189,19 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
+ 		lastTrafficSuccess: make(map[string]time.Time),
+ 		transferMeters:     make(map[string]*nodeTransferMeter, len(options.Outbounds)),
+ 		stallTimeout:       customUrltest.DefaultFirstByteStallTimeout,
++		appSticky:          make(map[string]string),
++		appStickyStore:     stickyStore,
+ 		nowFn:              time.Now,
  	}
  
 +	if cfg.stickyByApp {
@@ -2195,7 +2339,7 @@ index 338bac9..9dbc968 100644
  	g.resolveOutboundsLocked()
  	now := g.now()
  	validMembers := make(map[string]bool, len(options.Outbounds))
-@@ -365,6 +384,94 @@ func (g *AutoSelect) siteHostFromContext(ctx context.Context, destination M.Sock
+@@ -592,6 +611,94 @@ func (g *AutoSelect) siteHostFromContext(ctx context.Context, destination M.Sock
  	return ""
  }
  
@@ -2290,15 +2434,15 @@ index 338bac9..9dbc968 100644
  func withAttemptTimeout(ctx context.Context, apply bool) (context.Context, context.CancelFunc) {
  	if !apply {
  		return ctx, nil
-@@ -547,6 +654,7 @@ func (g *AutoSelect) DialContext(ctx context.Context, network string, destinatio
- 	candidates, allRecentlyFailed := g.scorer.candidateOrderWithFailures(normalizeSiteKey(siteHost), now, g.passive, func(tag string) bool {
- 		return g.isDialRecentlyFailed(tag, now, threshold)
- 	})
+@@ -807,6 +914,7 @@ func (g *AutoSelect) DialContext(ctx context.Context, network string, destinatio
+ 	siteHost := g.siteHostFromContext(ctx, destination)
+ 	threshold := g.failureThreshold()
+ 	candidates, allRecentlyFailed := g.scorer.candidateOrderWithFailures(normalizeSiteKey(siteHost), now, g.passive, g.candidateFailurePredicate(now, threshold))
 +	appKey, candidates := g.appStickyCandidates(ctx, candidates)
  	maxAttempts := len(candidates)
  	if maxAttempts > 6 {
  		maxAttempts = 6
-@@ -624,6 +732,7 @@ func (g *AutoSelect) DialContext(ctx context.Context, network string, destinatio
+@@ -884,6 +992,7 @@ func (g *AutoSelect) DialContext(ctx context.Context, network string, destinatio
  			cancel()
  		}
  		if err == nil {
@@ -2306,15 +2450,15 @@ index 338bac9..9dbc968 100644
  			return g.wrapDialConn(ctx, conn, tag, siteHost), nil
  		}
  
-@@ -652,6 +761,7 @@ func (g *AutoSelect) ListenPacket(ctx context.Context, destination M.Socksaddr)
- 	candidates, allRecentlyFailed := g.scorer.candidateOrderWithFailures(normalizeSiteKey(siteHost), now, g.passive, func(tag string) bool {
- 		return g.isDialRecentlyFailed(tag, now, threshold)
- 	})
+@@ -911,6 +1020,7 @@ func (g *AutoSelect) ListenPacket(ctx context.Context, destination M.Socksaddr)
+ 	siteHost := g.siteHostFromContext(ctx, destination)
+ 	threshold := g.failureThreshold()
+ 	candidates, allRecentlyFailed := g.scorer.candidateOrderWithFailures(normalizeSiteKey(siteHost), now, g.passive, g.candidateFailurePredicate(now, threshold))
 +	appKey, candidates := g.appStickyCandidates(ctx, candidates)
  	maxAttempts := len(candidates)
  	if maxAttempts > 6 {
  		maxAttempts = 6
-@@ -690,6 +800,7 @@ func (g *AutoSelect) ListenPacket(ctx context.Context, destination M.Socksaddr)
+@@ -949,6 +1059,7 @@ func (g *AutoSelect) ListenPacket(ctx context.Context, destination M.Socksaddr)
  			cancel()
  		}
  		if err == nil {
@@ -2600,7 +2744,7 @@ index 0000000..af3bfa3
 +	}
 +}
 diff --git a/libcore/protocol/loadbalance/outbound.go b/libcore/protocol/loadbalance/outbound.go
-index 173dc67..e4ee747 100644
+index 4244d63..0efd0de 100644
 --- a/libcore/protocol/loadbalance/outbound.go
 +++ b/libcore/protocol/loadbalance/outbound.go
 @@ -16,6 +16,7 @@ import (
@@ -2627,7 +2771,7 @@ index 173dc67..e4ee747 100644
  }
  
  func RegisterLoadBalance(registry *outbound.Registry) {
-@@ -63,12 +69,31 @@ type nodeStats struct {
+@@ -73,12 +79,31 @@ type nodeStats struct {
  	totalDials       atomic.Int64
  	successDials     atomic.Int64
  	latencyEmaMs     atomic.Int64
@@ -2658,16 +2802,16 @@ index 173dc67..e4ee747 100644
 +	s.setHealthHint(healthHintAvailable)
  }
  
- func (s *nodeStats) recordSuccess(latencyMs int64) {
-@@ -88,6 +113,7 @@ func (s *nodeStats) recordFailure() {
+ func (s *nodeStats) updateLatencyEma(latencyMs int64) {
+@@ -134,6 +159,7 @@ func (s *nodeStats) recordFailure() {
  	s.consecutiveFails.Add(1)
  	s.totalDials.Add(1)
  	s.lastFailTime.Store(time.Now().UnixMilli())
 +	s.setHealthHint(healthHintUnavailable)
  }
  
- const virtualNodesPerPhysicalNode = 160
-@@ -194,6 +220,12 @@ type LoadBalance struct {
+ func (s *nodeStats) recordNoRespFailure(nowMs int64) int32 {
+@@ -248,6 +274,12 @@ type LoadBalance struct {
  	logger                       log.ContextLogger
  	tags                         []string
  	strategy                     string
@@ -2680,7 +2824,7 @@ index 173dc67..e4ee747 100644
  	link                         string
  	interval                     time.Duration
  	tolerance                    uint16
-@@ -201,6 +233,7 @@ type LoadBalance struct {
+@@ -256,6 +288,7 @@ type LoadBalance struct {
  	interruptExternalConnections bool
  	outbounds                    []adapter.Outbound
  	counter                      uint64
@@ -2688,7 +2832,7 @@ index 173dc67..e4ee747 100644
  	activeConns                  []*atomic.Int64
  	stats                        []*nodeStats
  	interruptGroup               *interrupt.Group
-@@ -213,6 +246,7 @@ type LoadBalance struct {
+@@ -268,6 +301,7 @@ type LoadBalance struct {
  	access                       sync.Mutex
  	stickyMu                     sync.RWMutex
  	stickySessions               map[string]stickyEntry
@@ -2696,7 +2840,7 @@ index 173dc67..e4ee747 100644
  	lastSelectedIdx              atomic.Int32
  	manualMu                     sync.RWMutex
  	manualTag                    string
-@@ -246,6 +280,10 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
+@@ -310,6 +344,10 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
  		logger:                       logger,
  		tags:                         options.Outbounds,
  		strategy:                     options.Strategy,
@@ -2707,12 +2851,13 @@ index 173dc67..e4ee747 100644
  		link:                         link,
  		interval:                     interval,
  		tolerance:                    options.Tolerance,
-@@ -253,8 +291,14 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
+@@ -318,9 +356,15 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
  		interruptExternalConnections: options.InterruptExistConnections,
  		interruptGroup:               interrupt.NewGroup(),
  		stickySessions:               make(map[string]stickyEntry),
 +		stickyFlights:                make(map[string]*stickyFlight),
  		close:                        make(chan struct{}),
+ 		nowFn:                        time.Now,
  	}
 +	stickyStore, err := appsticky.Open(options.StickyStorePath, options.PersistStickyByApp && options.StickyByApp)
 +	if err != nil {
@@ -2722,7 +2867,7 @@ index 173dc67..e4ee747 100644
  	lb.lastSelectedIdx.Store(-1)
  	if len(lb.tags) == 0 {
  		return nil, E.New("missing tags")
-@@ -262,6 +306,30 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
+@@ -328,6 +372,30 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
  	return lb, nil
  }
  
@@ -2753,16 +2898,15 @@ index 173dc67..e4ee747 100644
  func (s *LoadBalance) References() ([]string, []string) {
  	return s.tags, nil
  }
-@@ -392,6 +460,8 @@ func (s *LoadBalance) URLTest(ctx context.Context) (map[string]uint16, error) {
- 			if i < len(s.stats) && s.stats[i] != nil {
+@@ -478,6 +546,7 @@ func (s *LoadBalance) URLTest(ctx context.Context) (map[string]uint16, error) {
  				s.stats[i].recordSuccess(int64(delay))
  			}
-+		} else if i < len(s.stats) && s.stats[i] != nil {
+ 		} else if len(result) > 0 && i < len(s.stats) && s.stats[i] != nil {
 +			s.stats[i].setHealthHint(healthHintUnavailable)
- 		}
- 	}
- 	return result, nil
-@@ -515,8 +585,14 @@ func (s *LoadBalance) Start(stage adapter.StartStage, scope *adapter.Scope) erro
+ 			s.stats[i].recordFailure()
+ 			if s.stats[i].consecutiveFails.Load() >= 2 {
+ 				s.invalidateStickyForNode(i)
+@@ -778,8 +847,14 @@ func (s *LoadBalance) Start(stage adapter.StartStage, scope *adapter.Scope) erro
  			s.outbounds = append(s.outbounds, detour)
  			s.activeConns[i] = new(atomic.Int64)
  			s.stats[i] = new(nodeStats)
@@ -2777,7 +2921,7 @@ index 173dc67..e4ee747 100644
  	case adapter.StartStateStarted:
  		s.access.Lock()
  		s.started = true
-@@ -580,7 +656,124 @@ type stickyEntry struct {
+@@ -865,7 +940,124 @@ type stickyEntry struct {
  }
  
  func (s *LoadBalance) isStickyEnabled() bool {
@@ -2903,7 +3047,7 @@ index 173dc67..e4ee747 100644
  }
  
  func destinationKey(ctx context.Context, dest M.Socksaddr) string {
-@@ -628,6 +821,12 @@ func hashDestination(ctx context.Context, dest M.Socksaddr) uint32 {
+@@ -913,6 +1105,12 @@ func hashDestination(ctx context.Context, dest M.Socksaddr) uint32 {
  func (s *LoadBalance) getStickySession(key string, now int64) (int, bool) {
  	s.stickyMu.Lock()
  	defer s.stickyMu.Unlock()
@@ -2916,8 +3060,8 @@ index 173dc67..e4ee747 100644
  	if s.stickySessions == nil {
  		return 0, false
  	}
-@@ -654,6 +853,12 @@ func (s *LoadBalance) setStickySession(key string, nodeIdx int) {
- 	now := time.Now().UnixMilli()
+@@ -939,6 +1137,12 @@ func (s *LoadBalance) setStickySession(key string, nodeIdx int) {
+ 	now := s.now().UnixMilli()
  	s.stickyMu.Lock()
  	defer s.stickyMu.Unlock()
 +	s.setStickySessionLocked(key, nodeIdx, now)
@@ -2929,35 +3073,33 @@ index 173dc67..e4ee747 100644
  	if s.stickySessions == nil {
  		s.stickySessions = make(map[string]stickyEntry)
  	}
-@@ -688,11 +893,60 @@ func (s *LoadBalance) isNodeDegraded(idx int, now int64) bool {
- 	if idx < 0 || idx >= len(s.stats) || s.stats[idx] == nil {
+@@ -974,6 +1178,9 @@ func (s *LoadBalance) isNodeDegraded(idx int, now int64) bool {
  		return false
  	}
--	fails := s.stats[idx].consecutiveFails.Load()
--	lastFail := s.stats[idx].lastFailTime.Load()
-+	stats := s.stats[idx]
-+	if stats.healthHint.Load() == healthHintUnavailable && stats.healthHintUntil.Load() > now {
+ 	st := s.stats[idx]
++	if st.healthHint.Load() == healthHintUnavailable && st.healthHintUntil.Load() > now {
 +		return true
 +	}
-+	fails := stats.consecutiveFails.Load()
-+	lastFail := stats.lastFailTime.Load()
- 	return fails >= 2 && now-lastFail < 10_000
+ 	fails := st.consecutiveFails.Load()
+ 	lastFail := st.lastFailTime.Load()
+ 	if fails >= 2 && now-lastFail < 10_000 {
+@@ -984,6 +1191,50 @@ func (s *LoadBalance) isNodeDegraded(idx int, now int64) bool {
+ 	return noResp >= 2 && now-lastNoResp < 30_000
  }
  
 +func (s *LoadBalance) healthPriority(idx int, now int64) int {
-+	if idx >= 0 && idx < len(s.stats) && s.stats[idx] != nil {
-+		stats := s.stats[idx]
-+		if stats.healthHintUntil.Load() > now {
-+			switch stats.healthHint.Load() {
-+			case healthHintAvailable:
-+				return 0
-+			case healthHintUnavailable:
-+				return 2
-+			}
-+		}
-+	}
++	// Degraded (recent dial/no-response failures, or an unavailable hint)
++	// is fresher evidence than a still-unexpired available hint recorded
++	// by an earlier lazy dial success; it must win, otherwise
++	// prioritizeByHealth routes back onto the degraded node.
 +	if s.isNodeDegraded(idx, now) {
 +		return 2
++	}
++	if idx >= 0 && idx < len(s.stats) && s.stats[idx] != nil {
++		stats := s.stats[idx]
++		if stats.healthHintUntil.Load() > now && stats.healthHint.Load() == healthHintAvailable {
++			return 0
++		}
 +	}
 +	return 1
 +}
@@ -2992,7 +3134,7 @@ index 173dc67..e4ee747 100644
  func (s *LoadBalance) candidateIndices(ctx context.Context, dest M.Socksaddr) []int {
  	n := len(s.outbounds)
  	if n == 0 {
-@@ -922,6 +1176,9 @@ func (s *LoadBalance) candidateIndices(ctx context.Context, dest M.Socksaddr) []
+@@ -1213,6 +1464,9 @@ func (s *LoadBalance) candidateIndices(ctx context.Context, dest M.Socksaddr) []
  		}
  		hn := len(healthy)
  		start := rand.Intn(hn)
@@ -3002,7 +3144,7 @@ index 173dc67..e4ee747 100644
  		rotated := make([]int, hn)
  		for i := 0; i < hn; i++ {
  			rotated[i] = healthy[(start+i)%hn]
-@@ -953,19 +1210,29 @@ func (s *LoadBalance) candidateIndices(ctx context.Context, dest M.Socksaddr) []
+@@ -1244,19 +1498,29 @@ func (s *LoadBalance) candidateIndices(ctx context.Context, dest M.Socksaddr) []
  		result = append(rotated, degraded...)
  	}
  
@@ -3040,9 +3182,25 @@ index 173dc67..e4ee747 100644
  			}
  		}
  	}
-@@ -1013,6 +1280,25 @@ func (c *trackedConn) SyscallConn() (syscall.RawConn, error) {
- func (s *LoadBalance) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+@@ -1307,9 +1571,12 @@ func (s *LoadBalance) recordDialOutcomeSuccess(ctx context.Context, idx int, des
+ 		s.stats[idx].recordDialSuccess()
+ 	}
+ 	if s.isStickyEnabled() {
+-		destKey := destinationKey(ctx, destination)
+-		if destKey != "" {
+-			s.setStickySession(destKey, idx)
++		// MyBox: session key is the app key under stickyByApp (destination
++		// key only for consistent_hash), and app bindings persist when the
++		// persist switch is on. Upstream used destinationKey unconditionally.
++		if sessionKey := s.stickySessionKey(ctx, destination); sessionKey != "" {
++			s.setStickySession(sessionKey, idx)
++			s.persistAppStickyBinding(sessionKey, idx)
+ 		}
+ 	}
+ }
+@@ -1328,6 +1595,25 @@ func (s *LoadBalance) DialContext(ctx context.Context, network string, destinati
  	destination = urltestPkg.RewriteSniffedDestination(ctx, destination)
+ 	ctx = urltestPkg.MarkSniffOverrideConsumed(ctx)
  	s.Touch()
 +	// test3: app-sticky singleflight — serialise same-app dials before
 +	// candidate selection so concurrent dials share one bound member.
@@ -3066,38 +3224,29 @@ index 173dc67..e4ee747 100644
  	pinnedIdx := s.pinnedIndex()
  	var indices []int
  	if pinnedIdx >= 0 {
-@@ -1061,14 +1347,24 @@ func (s *LoadBalance) DialContext(ctx context.Context, network string, destinati
+@@ -1376,7 +1662,19 @@ func (s *LoadBalance) DialContext(ctx context.Context, network string, destinati
  			conn, err = candidate.DialContext(ctx, network, destination)
  		}
  		if err == nil {
 +			// A cancelled sticky leader whose outbound ignored cancellation
 +			// must not return a live connection or overwrite the newer binding.
 +			if stickyKey != "" && ctx.Err() != nil {
-+				conn.Close()
++				if conn != nil {
++					conn.Close()
++				}
 +				return nil, ctx.Err()
 +			}
- 			s.lastSelectedIdx.Store(int32(idx))
+ 			s.recordDialOutcomeSuccess(ctx, idx, destination)
 +			adapter.RecordActiveOutbound(ctx, candidate.Tag())
- 			if idx < len(s.stats) && s.stats[idx] != nil {
- 				s.stats[idx].recordDialSuccess()
- 			}
--			if s.isStickyEnabled() {
--				destKey := destinationKey(ctx, destination)
--				if destKey != "" {
--					s.setStickySession(destKey, idx)
 +			if stickyFlight != nil {
 +				s.finishStickyDial(stickyKey, stickyFlight, idx)
-+				s.persistAppStickyBinding(stickyKey, idx)
-+			} else if s.isStickyEnabled() {
-+				if sessionKey := s.stickySessionKey(ctx, destination); sessionKey != "" {
-+					s.setStickySession(sessionKey, idx)
-+					s.persistAppStickyBinding(sessionKey, idx)
- 				}
++			}
+ 			if conn == nil {
+ 				return nil, nil
  			}
- 			if (s.strategy == "leastLoad" || s.strategy == "least_load") && idx < len(s.activeConns) && s.activeConns[idx] != nil {
-@@ -1135,6 +1431,25 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
- 	origDest := destination
+@@ -1459,6 +1757,25 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
  	destination = urltestPkg.RewriteSniffedDestination(ctx, destination)
+ 	ctx = urltestPkg.MarkSniffOverrideConsumed(ctx)
  	s.Touch()
 +	// test3: app-sticky singleflight — serialise same-app dials before
 +	// candidate selection so concurrent dials share one bound member.
@@ -3121,35 +3270,26 @@ index 173dc67..e4ee747 100644
  	pinnedIdx := s.pinnedIndex()
  	var indices []int
  	if pinnedIdx >= 0 {
-@@ -1189,14 +1504,24 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
+@@ -1513,7 +1830,19 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
  			}
  		}
  		if err == nil {
 +			// See DialContext: a cancelled sticky leader must not return a
 +			// live connection or overwrite the newer binding.
 +			if stickyKey != "" && ctx.Err() != nil {
-+				conn.Close()
++				if conn != nil {
++					conn.Close()
++				}
 +				return nil, ctx.Err()
 +			}
- 			s.lastSelectedIdx.Store(int32(idx))
+ 			s.recordDialOutcomeSuccess(ctx, idx, destination)
 +			adapter.RecordActiveOutbound(ctx, candidate.Tag())
- 			if idx < len(s.stats) && s.stats[idx] != nil {
- 				s.stats[idx].recordDialSuccess()
- 			}
--			if s.isStickyEnabled() {
--				destKey := destinationKey(ctx, destination)
--				if destKey != "" {
--					s.setStickySession(destKey, idx)
 +			if stickyFlight != nil {
 +				s.finishStickyDial(stickyKey, stickyFlight, idx)
-+				s.persistAppStickyBinding(stickyKey, idx)
-+			} else if s.isStickyEnabled() {
-+				if sessionKey := s.stickySessionKey(ctx, destination); sessionKey != "" {
-+					s.setStickySession(sessionKey, idx)
-+					s.persistAppStickyBinding(sessionKey, idx)
- 				}
++			}
+ 			if conn == nil {
+ 				return nil, nil
  			}
- 			if (s.strategy == "leastLoad" || s.strategy == "least_load") && idx < len(s.activeConns) && s.activeConns[idx] != nil {
 diff --git a/libcore/protocol/loadbalance/sticky_by_app_test.go b/libcore/protocol/loadbalance/sticky_by_app_test.go
 new file mode 100644
 index 0000000..eb9f669
@@ -3934,7 +4074,7 @@ index 0000000..6d15d53
 +	}
 +}
 diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/outbound.go
-index 7090a32..42690f4 100644
+index 5c260cd..6209ef7 100644
 --- a/libcore/protocol/urltest/outbound.go
 +++ b/libcore/protocol/urltest/outbound.go
 @@ -31,6 +31,8 @@ import (
@@ -3973,7 +4113,7 @@ index 7090a32..42690f4 100644
  		if err != nil {
  			return err
  		}
-@@ -463,9 +469,19 @@ type URLTestGroup struct {
+@@ -465,9 +471,19 @@ type URLTestGroup struct {
  	close                        chan struct{}
  	started                      atomic.Bool
  	lastActive                   common.TypedValue[time.Time]
@@ -3994,7 +4134,7 @@ index 7090a32..42690f4 100644
  	if interval == 0 {
  		interval = C.DefaultURLTestInterval
  	}
-@@ -479,7 +495,7 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -481,7 +497,7 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  	if history == nil {
  		return nil, E.New("missing URL test history storage")
  	}
@@ -4003,7 +4143,7 @@ index 7090a32..42690f4 100644
  		ctx:                          ctx,
  		outbound:                     outboundManager,
  		logger:                       logger,
-@@ -493,7 +509,37 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -495,7 +511,37 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  		pause:                        service.FromContext[pause.Manager](ctx),
  		interruptGroup:               interrupt.NewGroup(),
  		interruptExternalConnections: interruptExternalConnections,
@@ -4042,7 +4182,7 @@ index 7090a32..42690f4 100644
  }
  
  func (g *URLTestGroup) PostStart() {
-@@ -845,10 +891,23 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -847,10 +893,23 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  	// 阶段一：在所有候选节点中找出客观测量绝对最低延迟节点（无先手偏见）
  	var bestOutbound adapter.Outbound
  	var bestDelay uint16
@@ -4066,7 +4206,7 @@ index 7090a32..42690f4 100644
  		history := g.history.LoadURLTestHistory(group.RealTag(detour, network))
  		if history == nil || history.Delay == 0 {
  			continue
-@@ -858,6 +917,12 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -860,6 +919,12 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  			bestOutbound = detour
  		}
  	}
@@ -4079,7 +4219,7 @@ index 7090a32..42690f4 100644
  
  	// 阶段二：平滑防抖决策
  	if bestOutbound != nil {
-@@ -878,11 +943,11 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -880,11 +945,11 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  	}
  
  	// 阶段三：Fallback（若所有节点均无测速，返回首个支持该网络的节点作为临时占位）
@@ -4093,7 +4233,7 @@ index 7090a32..42690f4 100644
  			return detour, false
  		}
  	}
-@@ -1024,6 +1089,10 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval
+@@ -1026,6 +1091,10 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval
  				case <-testCtx.Done():
  					testResult.err = testCtx.Err()
  				}

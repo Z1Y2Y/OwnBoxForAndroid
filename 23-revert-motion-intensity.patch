@@ -1,5 +1,5 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
-index 172eb77..4318a28 100644
+index 9135642..2d5047a 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
 @@ -96,7 +96,6 @@ object Key {
@@ -11,7 +11,7 @@ index 172eb77..4318a28 100644
      const val GROUP_LAYOUT_MODE = "groupLayoutMode"
      const val PROFILE_CARD_STYLE = "profileCardStyle"
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-index 261ce2d..82ec8cb 100644
+index 0e1ae50..4c9bac3 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
 @@ -104,7 +104,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
@@ -348,10 +348,10 @@ index 59f0662..dabebb2 100644
          val entryLabels = entries
          val values = entryValues
 diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
-index 39cef2d..264da40 100644
+index 45a53b0..4664c91 100644
 --- a/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -1715,18 +1715,4 @@
+@@ -1723,20 +1723,6 @@
      <string name="traffic_stats_action_connections">查看连接</string>
      <string name="traffic_stats_action_per_app">分应用代理</string>
      <string name="traffic_stats_action_clear_node">清除该节点记录</string>
@@ -369,12 +369,14 @@ index 39cef2d..264da40 100644
 -    <string name="motion_step_3">3档</string>
 -    <string name="motion_step_4">4档</string>
 -    <string name="motion_step_5">5档</string>
- </resources>
+     <string name="select_search_nodes_hint">搜索节点名称（如 GP、日本、日本 专线）</string>
+     <string name="select_hide_unavailable">隐藏不可用</string>
+     <string name="select_matched_count">共 %d 个</string>
 diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
-index bc83978..e34f5ac 100644
+index f9b27af..3d93458 100644
 --- a/app/src/main/res/values-zh-rHK/strings.xml
 +++ b/app/src/main/res/values-zh-rHK/strings.xml
-@@ -331,18 +331,4 @@
+@@ -331,20 +331,6 @@
      <string name="strategy_member_time_fail">失敗%s</string>
      <string name="strategy_clear_learned">清除網站選擇記憶</string>
      <string name="strategy_learned_cleared">已清除網站選擇記憶</string>
@@ -392,12 +394,14 @@ index bc83978..e34f5ac 100644
 -    <string name="motion_step_3">3檔</string>
 -    <string name="motion_step_4">4檔</string>
 -    <string name="motion_step_5">5檔</string>
- </resources>
+     <string name="strategy_sort_latency_asc">排序：延遲升序</string>
+     <string name="strategy_sort_default">排序：策略順位</string>
+     <string name="strategy_check_done">檢查完成：%1$d 個中 %2$d 個可用</string>
 diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
-index 1a16c7a..c99067c 100644
+index af7510a..0ad2b54 100644
 --- a/app/src/main/res/values-zh-rTW/strings.xml
 +++ b/app/src/main/res/values-zh-rTW/strings.xml
-@@ -1063,18 +1063,4 @@
+@@ -1070,20 +1070,6 @@
      <string name="strategy_clear_learned">清除網站選擇記憶</string>
      <string name="strategy_learned_cleared">已清除網站選擇記憶</string>
      <string name="lan_sharing_local_network_permission_denied">Android 17+ 需要授予區域網路權限才能使用區域網路共享。</string>
@@ -415,7 +419,9 @@ index 1a16c7a..c99067c 100644
 -    <string name="motion_step_3">3檔</string>
 -    <string name="motion_step_4">4檔</string>
 -    <string name="motion_step_5">5檔</string>
- </resources>
+     <string name="strategy_sort_latency_asc">排序：延遲升序</string>
+     <string name="strategy_sort_default">排序：策略順位</string>
+     <string name="strategy_check_done">檢查完成：%1$d 個中 %2$d 個可用</string>
 diff --git a/app/src/main/res/values/arrays.xml b/app/src/main/res/values/arrays.xml
 index e9b1318..069b55b 100644
 --- a/app/src/main/res/values/arrays.xml
@@ -442,10 +448,10 @@ index e9b1318..069b55b 100644
  
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index cf55730..8e62c9f 100644
+index c5c9294..c0d51d0 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1795,18 +1795,4 @@
+@@ -1803,20 +1803,6 @@
      <string name="traffic_stats_action_connections">View Connections</string>
      <string name="traffic_stats_action_per_app">Per-App Proxy</string>
      <string name="traffic_stats_action_clear_node">Clear Node Stats</string>
@@ -463,7 +469,9 @@ index cf55730..8e62c9f 100644
 -    <string name="motion_step_3">Lv.3</string>
 -    <string name="motion_step_4">Lv.4</string>
 -    <string name="motion_step_5">Lv.5</string>
- </resources>
+     <string name="select_search_nodes_hint">Search node name (e.g. GP, Japan, JP 01)</string>
+     <string name="select_hide_unavailable">Hide unavailable</string>
+     <string name="select_matched_count">%d nodes</string>
 diff --git a/app/src/main/res/xml/settings_appearance.xml b/app/src/main/res/xml/settings_appearance.xml
 index 38b863d..15fe59c 100644
 --- a/app/src/main/res/xml/settings_appearance.xml
