@@ -129,6 +129,13 @@ class MainActivity : ThemedActivity(),
                 syncFabPositionForBottomBar()
             }
         }
+        // Patch 29: the FAB is no longer anchored to the bar, so re-place it
+        // whenever its own measured height changes (first layout, scale).
+        binding.fabContainer.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if ((bottom - top) != (oldBottom - oldTop) && !isDestroyed && !isFinishing) {
+                binding.fabContainer.post { syncFabPositionForBottomBar() }
+            }
+        }
         val bottomFactor = UiScaleManager.bottomBarFactor()
         if (bottomFactor != 1.0f) {
             binding.fabContainer.scaleX = bottomFactor
@@ -1141,39 +1148,44 @@ class MainActivity : ThemedActivity(),
             if (binding.fab.compatElevation != targetFabElev) binding.fab.compatElevation = targetFabElev
             val targetProgElev = dp(1).toFloat()
             if (binding.fabProgress.elevation != targetProgElev) binding.fabProgress.elevation = targetProgElev
+            // Patch 29: fixed (non-anchored) layout position at the notch.
+            // Anchoring to the bar let CoordinatorLayout re-offset the FAB to
+            // the bar's translated rect one frame late on every pre-draw,
+            // which is what made the button shake on scroll reversals.
+            val fabH = binding.fabContainer.height.takeIf { it > 0 } ?: dp(72)
+            val barH = binding.stats.height.takeIf { it > 0 } ?: dp(60)
+            val notchBottomMargin = BottomBarMotion.notchBottomMarginPx(
+                barBottomMarginPx = binding.stats.currentBottomMarginPx(),
+                barHeightPx = barH,
+                fabContainerHeightPx = fabH,
+            )
             updateLp(
-                anchorId = R.id.stats,
-                anchorGravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL,
-                gravity = Gravity.NO_GRAVITY,
+                anchorId = View.NO_ID,
+                anchorGravity = Gravity.NO_GRAVITY,
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
                 leftMargin = 0,
                 rightMargin = 0,
-                bottomMargin = 0,
+                bottomMargin = notchBottomMargin,
             )
-            // Patch 27 (supersedes patch 25's discrete compensation):
-            // StatsBar owns one progress animator. Every frame, place the
-            // FAB from that same progress: notch position when shown, and
-            // a complete bottom rest position when hidden. This follows
-            // NekoBox's anchored-FAB idea without letting BottomAppBar
-            // Behavior or FAB show/hide scaling move it independently.
-            val effectiveFabHeight =
-                binding.fabContainer.height * binding.fabContainer.scaleY
-            val notchVisualTop = binding.fabContainer.top +
-                (binding.fabContainer.height - effectiveFabHeight) / 2f
+            // Geometry from layout values only (never the live top, which can
+            // lag a frame behind a margin change).
+            val effectiveFabHeight = fabH * binding.fabContainer.scaleY
+            val parentH = binding.coordinator.height
+            val notchVisualTop = (parentH - notchBottomMargin - fabH) +
+                (fabH - effectiveFabHeight) / 2f
             val computedHiddenDelta = BottomBarMotion.hiddenDeltaPx(
-                parentHeightPx = binding.coordinator.height,
+                parentHeightPx = parentH,
                 notchVisualTopPx = notchVisualTop,
                 effectiveFabHeightPx = effectiveFabHeight,
                 bottomGapPx = (binding.stats.currentNavBottomInsetPx() + dp(12)).toFloat(),
             )
             if (fabHiddenDeltaPx == null || !binding.stats.isVisibilityAnimating()) {
-                // Recalculate at rest/endpoints (layout, insets, height);
-                // keep the captured delta through a reversal so the FAB
-                // height never jumps mid-animation.
+                // Recalculate at rest; keep the captured delta through a
+                // mid-flight reversal so the curve never changes scale.
                 fabHiddenDeltaPx = computedHiddenDelta
             }
-            val desiredTransY = BottomBarMotion.fabContainerTranslationY(
+            val desiredTransY = BottomBarMotion.fabTranslationY(
                 progress = binding.stats.currentVisibilityProgress,
-                barTranslationY = binding.stats.translationY,
                 hiddenDeltaPx = fabHiddenDeltaPx ?: computedHiddenDelta,
             )
             lastFabScrollTransY = desiredTransY

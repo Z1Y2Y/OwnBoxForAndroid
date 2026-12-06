@@ -168,18 +168,31 @@ internal object BottomBarMotion {
     }
 
     /**
-     * The FAB container is anchored to the bar, so its layout position moves
-     * by [barTranslationY]. This translation cancels that anchor movement
-     * except for [hiddenDeltaPx], leaving the FAB screen position at
-     * notch + (1 - progress) * hiddenDeltaPx.
+     * Patch 29: the FAB container is no longer a CoordinatorLayout anchor
+     * child of the bar. CoordinatorLayout re-offsets anchored children to
+     * the anchor's *translated* rect on every pre-draw, one frame after the
+     * animator wrote the bar's translation, and the at-rest hidden delta was
+     * measured from that already-shifted top. Both made the FAB jump when a
+     * scroll reversal started a new slide. The container now has a fixed
+     * layout position (the notch) and this is its only movement:
+     * (1 - progress) * [hiddenDeltaPx] below the notch, driven by the same
+     * progress and curve as the bar.
      */
-    fun fabContainerTranslationY(
-        progress: Float,
-        barTranslationY: Float,
-        hiddenDeltaPx: Float,
-    ): Float {
-        return -barTranslationY +
-            (1f - progress.coerceIn(0f, 1f)) * hiddenDeltaPx.coerceAtLeast(0f)
+    fun fabTranslationY(progress: Float, hiddenDeltaPx: Float): Float {
+        return (1f - progress.coerceIn(0f, 1f)) * hiddenDeltaPx.coerceAtLeast(0f)
+    }
+
+    /**
+     * Bottom margin that puts the FAB container's centre on the bar's
+     * resting top edge (the notch), for a bottom-gravity container.
+     */
+    fun notchBottomMarginPx(
+        barBottomMarginPx: Int,
+        barHeightPx: Int,
+        fabContainerHeightPx: Int,
+    ): Int {
+        return (barBottomMarginPx + barHeightPx - fabContainerHeightPx / 2)
+            .coerceAtLeast(0)
     }
 
     /**

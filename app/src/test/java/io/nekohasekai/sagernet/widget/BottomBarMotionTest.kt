@@ -70,19 +70,28 @@ class BottomBarMotionTest {
         val hiddenDelta = 56f
         for (progress in listOf(0f, 0.25f, 0.5f, 0.75f, 1f)) {
             val barY = BottomBarMotion.barTranslationY(progress, hiddenOffset)
-            val fabContainerY = BottomBarMotion.fabContainerTranslationY(
-                progress,
-                barY,
-                hiddenDelta,
-            )
-            // Anchor movement (barY) + container translation must leave the
-            // FAB exactly (1 - progress) * hiddenDelta below the notch.
-            assertEquals(
-                (1f - progress) * hiddenDelta,
-                barY + fabContainerY,
-                0.001f,
-            )
+            val fabY = BottomBarMotion.fabTranslationY(progress, hiddenDelta)
+            // Same progress drives both: shown = both at rest, hidden = both
+            // at their full offset, linear in between (same curve).
+            assertEquals((1f - progress) * hiddenOffset, barY, 0.001f)
+            assertEquals((1f - progress) * hiddenDelta, fabY, 0.001f)
         }
+    }
+
+    @Test
+    fun fabTranslationIsIndependentOfBarTranslation() {
+        // Patch 29: FAB position depends only on progress + delta, never on
+        // the bar's current translation, so a mid-slide reversal is smooth.
+        assertEquals(28f, BottomBarMotion.fabTranslationY(0.5f, 56f), 0.001f)
+        assertEquals(0f, BottomBarMotion.fabTranslationY(1.2f, 56f), 0.001f)
+        assertEquals(56f, BottomBarMotion.fabTranslationY(-0.1f, 56f), 0.001f)
+    }
+
+    @Test
+    fun notchMarginCentresFabOnBarTopEdge() {
+        // bar 0 margin, 80 tall, fab container 72 tall -> centre 80 from bottom
+        assertEquals(44, BottomBarMotion.notchBottomMarginPx(0, 80, 72))
+        assertEquals(0, BottomBarMotion.notchBottomMarginPx(0, 10, 72))
     }
 
     @Test
