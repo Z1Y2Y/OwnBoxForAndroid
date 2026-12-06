@@ -13,15 +13,15 @@
 ## v26.12.1 换底包（2026-12-02）
 
 底包已换成上游 **v26.12.1**，commit `1e1e4731`（tag 对象 `2fff0119`，2026-12-01 发布；
-SINGBOX_VERSION v1.15.0-alpha.15）。正式版状态：**26.12.1.1 / 2679**，formal 分支
-`b3687bc6`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f）。
+SINGBOX_VERSION v1.15.0-alpha.15）。正式版状态：**26.12.1.2 / 2680**，formal 分支
+`684fe250`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f）。
 要求清单：`~/workspace/ownbox/REQUIREMENTS-26.12.1.md`（15 项沿用 + 第 16 项 = 补丁 20
-+ 第 17 项 = 补丁 21）。
++ 第 17 项 = 补丁 21 + 第 18 项 = 补丁 22 + 第 19 项 = 补丁 23）。
 
 应用顺序（v26.12.1 底包）：
-`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21`
-（无 12、无 15，见下；00 是测试版身份，正式版不贴）。23 块均已 `git apply` 逐块贴上；
-全贴后与正式版 26.12.1.1 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
+`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23`
+（无 12、无 15，见下；00 是测试版身份，正式版不贴）。25 块均已 `git apply` 逐块贴上；
+全贴后与正式版 26.12.1.2 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
 
 改编情况（相对 26.11.24 版补丁文件）：
 
@@ -30,7 +30,7 @@ SINGBOX_VERSION v1.15.0-alpha.15）。正式版状态：**26.12.1.1 / 2679**，f
 | 干净打上 | 04、07、08、10、11、13、17、18、19（9 块） |
 | 改编打上 | 00a、01、02、03、05、06、09、14、15、16（10 块） |
 | 上游已修 | 15 的“多选”菜单图标 hunk——v26.12.1 自己在纯文字菜单重构里删了那行，本补丁不再重复删，其余部分照改编打上 |
-| 新增 | 00b（versionCode override）、00c（arm64-only splits）、20（策略组保存重启）、21（订阅卡片恢复，.6 修复补进补丁集） |
+| 新增 | 00b（versionCode override）、00c（arm64-only splits）、20（策略组保存重启）、21（订阅卡片恢复，.6 修复补进补丁集）、22（撤销底部控制栏样式）、23（撤销动效强度） |
 
 改编要点（只列与旧版补丁文件的差异）：
 - **00a**：等效转换——上游改了 strings.xml 内容，旧补丁文件贴不上；按新底包重新生成（仍为整文件 CRLF→LF）。
@@ -440,6 +440,61 @@ formal 提交里、没进补丁集，换底包时就被静默丢掉，26.12.1 �
 
 ---
 
+## 22-revert-bottom-bar-styles.patch（正式版撤销 26.12.1.2：底部控制栏三种样式，按用户 2026-12-06 要求）
+
+10 个文件，+6 / -44。来源：正式版 26.12.1.2（要求 18，见 REQUIREMENTS-26.12.1.md）。
+**必须在 21 之后贴**（与 01 同碰 MainActivity，顺序上在 21 之后即可）。
+
+上游 v26.12.1 新增底部控制栏三种样式（默认 0 悬浮一体·右侧开关，2 才是经典凹槽），
+用户要求撤销。做法 B1（用户 2026-12-06 选定）：删设置 + 强制经典，不完全删代码——
+可见结果与完全删除一致，补丁小、换底包好跟；现代容器布局与悬浮分支代码保留不删，
+永远不显示。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/res/xml/settings_appearance.xml | 删 `bottomBarStyle` 列表偏好整块 |
+| app/src/main/java/io/nekohasekai/sagernet/Constants.kt | 删 `BOTTOM_BAR_STYLE` 键 |
+| app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | 删 `bottomBarStyle` 字段 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | `applyBottomBarLayoutStyle` 样式写死 2；`syncFabPositionForBottomBar` 默认参数 2；删 `Key.BOTTOM_BAR_STYLE` 监听分支（经典分支本就是上游维护着的 .24 路径：FAB 锚点/尺寸/阴影恢复 .24 样子） |
+| app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt | `bottomBarStyle` 字段初值写死 2；init 里 `applyStyleMode(2)`（原读 DataStore）；`applyStyleMode` 与现代容器分支保留 |
+| app/src/main/res/values/strings.xml、values-zh-rCN、values-zh-rHK、values-zh-rTW | 各删 bottom_bar_style / _right / _center / _classic 4 条（zh-rTW 是 CRLF，补丁生成须 `--binary`） |
+| app/src/main/res/values/arrays.xml | 删 bottom_bar_style_entries / bottom_bar_style_values 两数组 |
+
+真机验收：底部控制栏是经典凹槽样式；外观设置里没有“底部控制栏样式”项；
+显示底部栏、底部栏缩放、触感反馈等旧设置不受影响。
+
+---
+
+## 23-revert-motion-intensity.patch（正式版撤销 26.12.1.2：动效强度调节，按用户 2026-12-06 要求）
+
+12 个文件，+11 / -310。来源：正式版 26.12.1.2（要求 19，见 REQUIREMENTS-26.12.1.md）。
+**必须在 22 之后贴**（与 22 同碰 settings_appearance / Constants / DataStore / strings /
+arrays，顺序衔接）。
+
+上游 v26.12.1 新增整个 `ui/motion/` 动效引擎（SmoothMotion、SmoothMenuPopup、
+MotionIntensityDialog、TouchOriginTracker），5 档强度（0 关闭、3 标准 Q 弹为默认），
+接进 ui/motion 之外 13 个文件 49 处调用。用户要求撤销。做法 M3（用户 2026-12-06
+选定）：删设置 + 档位写死 0 + 修两处 0 档回退，不完全删引擎——引擎代码保留，
+所有弹簧动效走 `isEnabled()` 门控，恒为关闭。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/res/xml/settings_appearance.xml | 删 `motionEffectLevel` 偏好整块 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt | 删动效偏好接线（onCreatePreferences 一段 + onResume 摘要两行 + MotionIntensityDialog import）；应用图标库代码块（同文件 69–77 行）不动 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/motion/MotionIntensityDialog.kt（删除） | 档位选择对话框整文件删（唯一引用方是上面那段接线） |
+| app/src/main/java/io/nekohasekai/sagernet/Constants.kt | 删 `MOTION_EFFECT_LEVEL` 键 |
+| app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | 删 `motionEffectLevel` 字段 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/motion/SmoothMotion.kt | `level()` 写死 0（删 DataStore 读取与 areAnimatorsEnabled 判断，ValueAnimator/Build 两个 import 随之删）；`AlertDialog.showSmooth` 与 `BottomSheetDialog.showSmooth` 的 0 档分支不再 `setWindowAnimations(0)`，保留系统默认窗口动画（同 .24；原 0 档会把对话框动画整个关掉，比 .24 还静） |
+| app/src/main/java/moe/matsuri/nb4a/ui/SimpleMenuPreference.kt | `onClick` 加 `SmoothMotion.isEnabled()` 门控：0 档走 `super.onClick()` 标准下拉（.24 本就没有 onClick 重写，即原样）；原实现无门控，0 档仍是新样式单选弹窗 |
+| app/src/main/res/values/strings.xml、values-zh-rCN、values-zh-rHK、values-zh-rTW | 各删 motion_effect_level / motion_picker_hint / motion_turn_off_btn / motion_level_0–5 / motion_step_1–5 共 14 条（zh-rTW 是 CRLF，补丁生成须 `--binary`） |
+| app/src/main/res/values/arrays.xml | 删 motion_intensity_levels / motion_intensity_short_labels 两数组 |
+
+注意：上游以后改 SmoothMotion 时，0 档回退那两处要重新对。真机验收：外观设置里
+没有“灵动过渡动效”项；无弹簧动效（对话框/菜单/转场/按压均为标准样式）；
+对话框弹出有系统默认动画；单选偏好是标准下拉。
+
+---
+
 ## 拆分说明（成功拆分的 hunk）
 
 - **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
@@ -551,3 +606,24 @@ formal 提交里、没进补丁集，换底包时就被静默丢掉，26.12.1 �
   恢复的 .85 绑定 `timeStamp2Text` 在位。
 - 26.12.1 曾漏掉的 26.11.24.6 订阅卡片修复已由补丁 21 补回（见“21”一节）；上游 .12.1
   底包里仍是新版卡片，不是上游修了。
+- 25 块补丁（上 23 块 + 22、23）按顺序对全新 v26.12.1 底包逐块 `git apply` 全部成功
+  （2026-12-06 复验）；全贴后与正式版 26.12.1.2 树（formal `684fe250`）对比，
+  差异仅上面同样的 9 个正式版身份文件。
+- 成品 APK（CI run 47604844893）：包名 com.ownbox.fork、应用名 MyBox、versionName 26.12.1.2、
+  versionCode 2680、证书 a9094d2f、仅 lib/arm64-v8a/libgojni.so、SHA256
+  `fc4c7679…a3673`（与 CI sha256sums.txt 一致）；`verify_dex.py` 对 26.12.1.1 为 0 问题
+  （1270 个改动方法，绝大部分是删字符串/数组引起的资源 ID 重编号与 R8 lambda 重编号）。
+  撤销本身已验证：成品 DEX 里 `motionEffectLevel` / `MotionIntensityDialog` /
+  `bottom_bar_style` / `motion_effect_level` / `motion_intensity` 均为 0 处
+  （对照 26.12.1.1 成品为 3 / 4 / 6 / 1 / 2 处；`bottomBarStyle` 剩 1 处是 StatsBar
+  字段名，偏好键已删）；resources.arsc 里底部栏/动效文案（中英）均为 0 处
+  （对照旧成品各 1 处）。保留三项在位：`subscriptionUpdateConnectionMode`、
+  `appIconSettings` / `AppIconManager`、Android 17 本地网络权限文案。
+- 断流门（用户 2026-12-06 要求，代码层面预防性核对）：① 补丁 22、23 只动界面/
+  设置/资源文件（Constants/DataStore 各删一行偏好键/字段定义），不碰 bg/fmt/route/
+  group/libcore；② 补丁 20 重启路径复核：保存只在「当前在用策略组 + canStop」
+  时先写库再单次 reloadService，BaseService.reload 在 Connected/Connecting 时
+  stopRunner(true) 重启一次，Suspended 时忽略，无停了不重启/反复重启路径；
+  ③ 成品对 26.12.1.1 的 bg/fmt/route/group 包 2889 个共有方法，指令级归一化
+  （掩码数值常量）后全部一致，增删均为 0；libgojni.so 大小不变、SINGBOX_VERSION
+  不变（哈希不同是 Go 构建不可复现，CI 每轮重编）。

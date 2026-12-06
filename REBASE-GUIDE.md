@@ -1,22 +1,22 @@
 # 换底包操作手册（OwnBox 补丁集 rebase 指南）
 
-本手册讲：上游 OwnBox 出新版时，如何把 MyBox 的 15 项移植改动 + 12 项正式版修复
-贴到新底包上，不用从头重做。
+本手册讲：上游 OwnBox 出新版时，如何把 MyBox 的 15 项移植改动 + 正式版修复/撤销
+补丁（15–23）贴到新底包上，不用从头重做。
 
 - 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.12.1**，commit `1e1e4731`
   （2026-12-02 由 v26.11.24 的 `86b6c31a` 换底包而来；旧版记录见本文件 git 历史）
 - .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
   commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
-- 正式版修复后状态：26.12.1.1 / 2679，formal 分支 HEAD `b3687bc6`
-  （15、16、17、18、19、20、21 七块补丁，见第 0 节；另有 00b、00c 两个前置补丁）
+- 正式版修复后状态：26.12.1.2 / 2680，formal 分支 HEAD `684fe250`
+  （15、16、17、18、19、20、21、22、23 九块补丁，见第 0 节；另有 00b、00c 两个前置补丁）
 - 补丁目录：`~/workspace/ownbox/patches/`（本文件同目录）
-- 要求原文：`~/workspace/ownbox/REQUIREMENTS-26.12.1.md`（15 项沿用 + 第 16 项 + 第 17 项）
+- 要求原文：`~/workspace/ownbox/REQUIREMENTS-26.12.1.md`（15 项沿用 + 第 16、17、18、19 项）
 
 ## 0. 补丁一览与顺序
 
 按顺序贴（文件名即顺序）。00a 必须最先；00 是测试版身份，正式版见第 5 节；
-15、16、17、18、19、20、21 是正式版修复，必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 → 21 的顺序贴。
+15、16、17、18、19、20、21、22、23 是正式版修复/撤销，必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 的顺序贴。
 
 | 顺序 | 补丁 | 对应要求 | 说明 |
 |---|---|---|---|
@@ -44,10 +44,12 @@
 | 22 | 19-custom-icon-window-insets.patch | 正式版修复 26.11.24.5 | 1 文件：工具页 CustomIconFragment 照搬备份页做法加 ListListener 3 行，底部按钮不再被导航栏遮挡 |
 | 23 | 20-strategy-group-save-restart.patch | 正式版新增 26.12.1（要求 16） | 1 文件：编辑当前在用的策略组并保存，代理正在运行时自动 reload 重启一次 |
 | 24 | 21-subscription-card-restore.patch | 正式版修复 26.12.1.1（要求 17） | 2 文件：订阅卡片恢复到 .85（删 renderSubscriptionInfo / groupTrafficProgress 及布局进度条）；即 26.11.24.6 的提交 8d015032，换底包时因没写成补丁而丢过，这次补进补丁集 |
+| 25 | 22-revert-bottom-bar-styles.patch | 正式版撤销 26.12.1.2（要求 18） | 10 文件：撤销上游 .12.1 底部控制栏三种样式——删设置/键/文案/数组，MainActivity 与 StatsBar 样式写死 2（经典凹槽）；现代容器与悬浮分支保留不显示 |
+| 26 | 23-revert-motion-intensity.patch | 正式版撤销 26.12.1.2（要求 19） | 12 文件：撤销上游 .12.1 动效强度调节——删设置/档位对话框/键/文案/数组，SmoothMotion.level() 写死 0，修对话框与单选弹窗两处 0 档回退；引擎保留恒关闭 |
 
 无 12 号补丁：要求 12（连接时间）底包→test6 净 diff 为 0（.24 自带，test6 恢复），
 换底包时无需操作。无 15 号补丁：要求 15（从连接中学习）已搁置，见 README。
-15、16、17、18、19、20、21 不是要求编号，是正式版修复补丁（26.11.24.1 / 26.11.24.2 / 26.11.24.3 / 26.11.24.4 / 26.11.24.5 / 26.12.1 / 26.12.1.1），
+15、16、17、18、19、20、21、22、23 不是要求编号，是正式版修复/撤销补丁（26.11.24.1 / 26.11.24.2 / 26.11.24.3 / 26.11.24.4 / 26.11.24.5 / 26.12.1 / 26.12.1.1 / 26.12.1.2），
 正式版身份（包名/应用名/版本号）不含在内，见第 5 节。
 
 ## 1. 拉新版上游
@@ -75,7 +77,8 @@ for p in 00a-strings-crlf-to-lf 00b-versioncode-override 00c-arm64-only-splits \
          10-connection-icons-layout 11-connection-traffic 13-ipv6 14-smart-routing \
          15-play-routing-fixes 16-blist-routing-fixes 17-subscription-no-change-dialog \
          18-backup-window-insets 19-custom-icon-window-insets \
-         20-strategy-group-save-restart 21-subscription-card-restore; do
+         20-strategy-group-save-restart 21-subscription-card-restore \
+         22-revert-bottom-bar-styles 23-revert-motion-intensity; do
   echo "== $p =="
   git apply --check "$PATCHES/$p.patch" || { echo "$p 贴不上，先停下处理冲突"; break; }
   git apply "$PATCHES/$p.patch"
@@ -149,10 +152,10 @@ git status --short | head -30
    是否都有对应改动（对照表见同目录 `README.md`），没有文件被漏贴、没有多余改动。
    可用 `git diff --stat <新底包> HEAD` 看改动规模是否与旧的底包→test6 规模
    （102 文件、+9089 / -3883）大致相当；明显偏小说明有块没贴上，明显偏大说明
-   混入了无关改动。贴了 15、16、17、18、19、20、21 七块后，规模应与底包→正式版 26.12.1.1
-   （118 文件、+9568 / -4693）大致相当；与正式版树对比时，仅 9 个正式版身份文件
+   混入了无关改动。贴了 15、16、17、18、19、20、21、22、23 九块后，规模应与底包→正式版 26.12.1.2
+   （126 文件、+9549 / -5011）大致相当；与正式版树对比时，仅 9 个正式版身份文件
    可以不同（见 README“校验结果”），其余文件必须一致。
-   **最严的校验**：把 23 块补丁按顺序贴到全新底包副本上，再与 rebase 工作树
+   **最严的校验**：把 25 块补丁按顺序贴到全新底包副本上，再与 rebase 工作树
    `diff -r`——应当仅差 9 个正式版身份文件；多出任何差异都说明某块补丁文件
    与实际改动不一致（v26.12.1 这次就是这么验出来的）。
 2. **DEX 检查**：构建出 APK 后跑 `~/workspace/adfinger/verify_dex.py`

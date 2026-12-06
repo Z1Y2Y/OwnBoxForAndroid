@@ -1,0 +1,178 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+index 9af50d6..172eb77 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+@@ -96,7 +96,6 @@ object Key {
+     const val HIDE_FROM_RECENT_APPS = "hideFromRecentApps"
+     const val PREVIEW_HINT_DISMISSED_VERSION = "previewHintDismissedVersion"
+     const val SHOW_BOTTOM_BAR = "showBottomBar"
+-    const val BOTTOM_BAR_STYLE = "bottomBarStyle"
+     const val MOTION_EFFECT_LEVEL = "motionEffectLevel"
+     const val CONFIRM_PROFILE_DELETE = "confirmProfileDelete"
+     const val GROUP_LAYOUT_MODE = "groupLayoutMode"
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+index 311a582..261ce2d 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+@@ -104,7 +104,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+     var enableClashAPI by configurationStore.boolean(Key.ENABLE_CLASH_API) { true }
+     var enableConnectionsMonitor by configurationStore.boolean(Key.ENABLE_CONNECTIONS_MONITOR) { false }
+     var showBottomBar by configurationStore.boolean(Key.SHOW_BOTTOM_BAR)
+-    var bottomBarStyle by configurationStore.stringToInt(Key.BOTTOM_BAR_STYLE) { 0 }
+     var motionEffectLevel by configurationStore.stringToInt(Key.MOTION_EFFECT_LEVEL) { 3 }
+     var confirmProfileDelete by configurationStore.boolean(Key.CONFIRM_PROFILE_DELETE) { true }
+     var groupLayoutMode by configurationStore.stringToInt(Key.GROUP_LAYOUT_MODE) { 0 }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+index e7f93a7..bdcdc6a 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+@@ -1058,12 +1058,13 @@ class MainActivity : ThemedActivity(),
+     private var lastFabScrollTransY: Float = 0f
+ 
+     private fun applyBottomBarLayoutStyle() {
+-        val style = DataStore.bottomBarStyle.coerceIn(0, 2)
++        // 补丁 22：底部控制栏样式已撤销（设置项已删），写死经典凹槽样式（2）。
++        val style = 2
+         binding.stats.applyStyleMode(style)
+         syncFabPositionForBottomBar(style)
+     }
+ 
+-    private fun syncFabPositionForBottomBar(style: Int = DataStore.bottomBarStyle.coerceIn(0, 2)) {
++    private fun syncFabPositionForBottomBar(style: Int = 2) {
+         val fabLp = binding.fabContainer.layoutParams as? CoordinatorLayout.LayoutParams ?: return
+         val prevTop = binding.fabContainer.top
+         val prevLeft = binding.fabContainer.left
+@@ -1386,9 +1387,6 @@ class MainActivity : ThemedActivity(),
+                 Key.SHOW_LANDING_IP -> {
+                     binding.stats.refreshDisplay()
+                 }
+-                Key.BOTTOM_BAR_STYLE -> {
+-                    applyBottomBarLayoutStyle()
+-                }
+                 Key.SHOW_BOTTOM_BAR -> {
+                     syncMainControls(
+                         showWhenConnected = DataStore.showBottomBar,
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
+index d4cdeae..72d9b89 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
+@@ -90,7 +90,8 @@ class StatsBar @JvmOverloads constructor(
+     private var modernStatusText: TextView? = null
+     private var modernBtnRefresh: View? = null
+ 
+-    private var bottomBarStyle: Int = DataStore.bottomBarStyle
++    // 补丁 22：底部控制栏样式已撤销，写死经典凹槽样式（2）；现代容器代码保留不删，永远不显示。
++    private var bottomBarStyle: Int = 2
+     private var appliedStyleMode: Int = -1
+     private var lastThemeSignature: String = ""
+     private var modernCardDrawable: GradientDrawable? = null
+@@ -421,7 +422,7 @@ class StatsBar @JvmOverloads constructor(
+                 v.setOnClickListener(onCardClick)
+                 v.setOnLongClickListener(onCardLongClick)
+             }
+-            applyStyleMode(DataStore.bottomBarStyle)
++            applyStyleMode(2)
+         }
+     }
+ 
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index bbdbfde..39cef2d 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -938,10 +938,6 @@
+     <string name="observatory_settings">连通性检测</string>
+     <string name="advanced_settings">进阶设置</string>
+     <string name="test_node_latency">测试节点延迟</string>
+-    <string name="bottom_bar_style">底部控制栏样式</string>
+-    <string name="bottom_bar_style_right">悬浮一体 · 右侧开关</string>
+-    <string name="bottom_bar_style_center">悬浮一体 · 居中开关</string>
+-    <string name="bottom_bar_style_classic">经典凹槽样式</string>
+     <string name="widget_toggle">点击切换连接</string>
+     <string name="change_icon">修改应用图标</string>
+         <string name="app_icon_dynamic">跟随系统 (默认)</string>
+diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
+index 696f5b2..bc83978 100644
+--- a/app/src/main/res/values-zh-rHK/strings.xml
++++ b/app/src/main/res/values-zh-rHK/strings.xml
+@@ -214,10 +214,6 @@
+     <string name="observatory_settings">連通性檢測</string>
+     <string name="advanced_settings">進階設定</string>
+     <string name="test_node_latency">測試節點延遲</string>
+-    <string name="bottom_bar_style">底部控制列樣式</string>
+-    <string name="bottom_bar_style_right">懸浮一體 · 右側開關</string>
+-    <string name="bottom_bar_style_center">懸浮一體 · 居中開關</string>
+-    <string name="bottom_bar_style_classic">經典凹槽樣式</string>
+     <string name="widget_toggle">点击切换连接</string>
+     <string name="balancer_custom_url_sum">針對此負載均衡節點的獨立探測地址（留空使用全域預設）</string>
+     <string name="balancer_interval">觀測間隔 (s)</string>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index ee4c763..1a16c7a 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -776,10 +776,6 @@
+     <string name="observatory_settings">連通性檢測</string>
+     <string name="advanced_settings">進階設定</string>
+     <string name="test_node_latency">測試節點延遲</string>
+-    <string name="bottom_bar_style">底部控制列樣式</string>
+-    <string name="bottom_bar_style_right">懸浮一體 · 右側開關</string>
+-    <string name="bottom_bar_style_center">懸浮一體 · 居中開關</string>
+-    <string name="bottom_bar_style_classic">經典凹槽樣式</string>
+     <string name="widget_toggle">点击切换连接</string>
+     <string name="balancer_custom_url_sum">針對此負載均衡節點的獨立探測位址（留空使用全域預設）</string>
+     <string name="balancer_interval">觀測間隔 (s)</string>
+diff --git a/app/src/main/res/values/arrays.xml b/app/src/main/res/values/arrays.xml
+index 03a11f1..e9b1318 100644
+--- a/app/src/main/res/values/arrays.xml
++++ b/app/src/main/res/values/arrays.xml
+@@ -40,17 +40,6 @@
+         <item>1</item>
+     </string-array>
+ 
+-    <string-array name="bottom_bar_style_entries">
+-        <item>@string/bottom_bar_style_right</item>
+-        <item>@string/bottom_bar_style_center</item>
+-        <item>@string/bottom_bar_style_classic</item>
+-    </string-array>
+-    <string-array name="bottom_bar_style_values" translatable="false">
+-        <item>0</item>
+-        <item>1</item>
+-        <item>2</item>
+-    </string-array>
+-
+     <string-array name="int_array_2">
+         <item>0</item>
+         <item>1</item>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index cdff253..cf55730 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1032,10 +1032,6 @@
+     <string name="observatory_settings">Connectivity Check</string>
+     <string name="advanced_settings">Advanced Settings</string>
+     <string name="test_node_latency">Test Node Latency</string>
+-    <string name="bottom_bar_style">Bottom Control Bar Style</string>
+-    <string name="bottom_bar_style_right">Floating Pill · Right Button</string>
+-    <string name="bottom_bar_style_center">Floating Pill · Center Button</string>
+-    <string name="bottom_bar_style_classic">Classic Notched Bar</string>
+     <string name="widget_toggle">Tap to toggle connection</string>
+     <string name="change_icon">Change app icon</string>
+         <string name="app_icon_dynamic">Follow System (Default)</string>
+diff --git a/app/src/main/res/xml/settings_appearance.xml b/app/src/main/res/xml/settings_appearance.xml
+index 121a5d4..38b863d 100644
+--- a/app/src/main/res/xml/settings_appearance.xml
++++ b/app/src/main/res/xml/settings_appearance.xml
+@@ -196,14 +196,6 @@
+             app:icon="@drawable/solar_slider_minimalistic_horizontal_linear"
+             app:key="showBottomBar"
+             app:title="@string/show_bottom_bar" />
+-        <moe.matsuri.nb4a.ui.SimpleMenuPreference
+-            app:defaultValue="0"
+-            app:entries="@array/bottom_bar_style_entries"
+-            app:entryValues="@array/bottom_bar_style_values"
+-            app:icon="@drawable/solar_widget_5_linear"
+-            app:key="bottomBarStyle"
+-            app:title="@string/bottom_bar_style"
+-            app:useSimpleSummaryProvider="true" />
+         <Preference
+             app:icon="@drawable/solar_bolt_circle_linear"
+             app:key="motionEffectLevel"

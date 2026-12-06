@@ -1,0 +1,482 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+index 172eb77..4318a28 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+@@ -96,7 +96,6 @@ object Key {
+     const val HIDE_FROM_RECENT_APPS = "hideFromRecentApps"
+     const val PREVIEW_HINT_DISMISSED_VERSION = "previewHintDismissedVersion"
+     const val SHOW_BOTTOM_BAR = "showBottomBar"
+-    const val MOTION_EFFECT_LEVEL = "motionEffectLevel"
+     const val CONFIRM_PROFILE_DELETE = "confirmProfileDelete"
+     const val GROUP_LAYOUT_MODE = "groupLayoutMode"
+     const val PROFILE_CARD_STYLE = "profileCardStyle"
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+index 261ce2d..82ec8cb 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+@@ -104,7 +104,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+     var enableClashAPI by configurationStore.boolean(Key.ENABLE_CLASH_API) { true }
+     var enableConnectionsMonitor by configurationStore.boolean(Key.ENABLE_CONNECTIONS_MONITOR) { false }
+     var showBottomBar by configurationStore.boolean(Key.SHOW_BOTTOM_BAR)
+-    var motionEffectLevel by configurationStore.stringToInt(Key.MOTION_EFFECT_LEVEL) { 3 }
+     var confirmProfileDelete by configurationStore.boolean(Key.CONFIRM_PROFILE_DELETE) { true }
+     var groupLayoutMode by configurationStore.stringToInt(Key.GROUP_LAYOUT_MODE) { 0 }
+     var profileCardStyle by configurationStore.stringToInt(Key.PROFILE_CARD_STYLE) { 0 }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt
+index b4294a5..6a90abe 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt
+@@ -34,7 +34,6 @@ import io.nekohasekai.sagernet.utils.UiScaleManager
+ import moe.matsuri.nb4a.ui.ColorPickerPreference
+ import moe.matsuri.nb4a.ui.SimpleMenuPreference
+ import moe.matsuri.nb4a.ui.TelegramGroupedPreferenceDecoration
+-import io.nekohasekai.sagernet.ui.motion.MotionIntensityDialog
+ import io.nekohasekai.sagernet.ui.motion.SmoothMotion.showSmooth
+ 
+ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
+@@ -92,16 +91,6 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
+             }
+         }
+ 
+-        val motionPref = findPreference<Preference>(Key.MOTION_EFFECT_LEVEL)
+-        motionPref?.summary = MotionIntensityDialog.formatSummary(requireContext(), DataStore.motionEffectLevel)
+-        motionPref?.setOnPreferenceClickListener {
+-            MotionIntensityDialog.show(requireContext()) { lvl ->
+-                DataStore.motionEffectLevel = lvl
+-                motionPref.summary = MotionIntensityDialog.formatSummary(requireContext(), lvl)
+-            }
+-            true
+-        }
+-
+         findPreference<Preference>("uiScaleSettings")?.apply {
+             summary = UiScaleManager.formatSummary()
+             setOnPreferenceClickListener {
+@@ -309,8 +298,6 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
+ 
+     override fun onResume() {
+         super.onResume()
+-        findPreference<Preference>(Key.MOTION_EFFECT_LEVEL)?.summary =
+-            MotionIntensityDialog.formatSummary(requireContext(), DataStore.motionEffectLevel)
+         findPreference<Preference>("uiScaleSettings")?.summary = UiScaleManager.formatSummary()
+         if (::notificationPermission.isInitialized) {
+             notificationPermission.setSummary(
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/motion/MotionIntensityDialog.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/motion/MotionIntensityDialog.kt
+deleted file mode 100644
+index 191fb03..0000000
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/motion/MotionIntensityDialog.kt
++++ /dev/null
+@@ -1,209 +0,0 @@
+-package io.nekohasekai.sagernet.ui.motion
+-
+-import android.content.Context
+-import android.graphics.Color
+-import android.graphics.Typeface
+-import android.graphics.drawable.GradientDrawable
+-import android.util.TypedValue
+-import android.view.Gravity
+-import android.view.View
+-import android.widget.LinearLayout
+-import android.widget.TextView
+-import androidx.core.graphics.ColorUtils
+-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+-import io.nekohasekai.sagernet.R
+-import io.nekohasekai.sagernet.database.DataStore
+-import io.nekohasekai.sagernet.ktx.getColorAttr
+-import io.nekohasekai.sagernet.ui.motion.SmoothMotion.performSubtleHaptic
+-import io.nekohasekai.sagernet.ui.motion.SmoothMotion.playTapPop
+-import io.nekohasekai.sagernet.ui.motion.SmoothMotion.showSmooth
+-import io.nekohasekai.sagernet.utils.Theme
+-
+-/**
+- * Interactive 5-bar rising stepped intensity picker dialog (0 = Off, 1..5 stepped bars)
+- * with live tap-to-preview bounce feedback directly inside the dialog.
+- */
+-object MotionIntensityDialog {
+-
+-    private const val RECOMMENDED_LEVEL = 3
+-
+-    fun formatSummary(context: Context, level: Int = SmoothMotion.level()): String {
+-        val clamped = level.coerceIn(0, 5)
+-        val labels = context.resources.getStringArray(R.array.motion_intensity_levels)
+-        val label = labels.getOrElse(clamped) { labels[0] }
+-        if (clamped == 0) return label
+-        val bars = buildString(5) {
+-            for (i in 1..5) append(if (i <= clamped) '▮' else '▯')
+-        }
+-        return "$bars  $label"
+-    }
+-
+-    fun show(
+-        context: Context,
+-        anchor: View? = null,
+-        onConfirm: (level: Int) -> Unit,
+-    ) {
+-        val primary = context.getColorAttr(R.attr.colorPrimary)
+-        val textPrimary = context.getColorAttr(android.R.attr.textColorPrimary)
+-        val textSecondary = context.getColorAttr(android.R.attr.textColorSecondary)
+-        val surfaceTray = context.getColorAttr(R.attr.popupMenuSurfaceColor)
+-        val strokeTray = context.getColorAttr(R.attr.popupMenuStrokeColor)
+-        val isDark = Theme.isBlackTheme(context) || Theme.usingNightMode(context)
+-        val density = context.resources.displayMetrics.density
+-        val dp = { v: Float -> (v * density).toInt() }
+-
+-        val labels = context.resources.getStringArray(R.array.motion_intensity_levels)
+-        val stepLabels = context.resources.getStringArray(R.array.motion_intensity_short_labels)
+-        var selected = DataStore.motionEffectLevel.coerceIn(0, 5)
+-
+-        val root = LinearLayout(context).apply {
+-            orientation = LinearLayout.VERTICAL
+-            setPadding(dp(20f), dp(8f), dp(20f), dp(8f))
+-        }
+-
+-        val hintView = TextView(context).apply {
+-            text = context.getString(R.string.motion_picker_hint)
+-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+-            setTextColor(textSecondary)
+-            setPadding(0, 0, 0, dp(12f))
+-        }
+-        root.addView(hintView)
+-
+-        val statusView = TextView(context).apply {
+-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+-            setTypeface(null, Typeface.BOLD)
+-            gravity = Gravity.CENTER_HORIZONTAL
+-            setPadding(0, 0, 0, dp(12f))
+-        }
+-        root.addView(statusView)
+-
+-        val barRow = LinearLayout(context).apply {
+-            orientation = LinearLayout.HORIZONTAL
+-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+-            setPadding(dp(10f), dp(16f), dp(10f), dp(12f))
+-            background = GradientDrawable().apply {
+-                shape = GradientDrawable.RECTANGLE
+-                cornerRadius = 18f * density
+-                setColor(surfaceTray)
+-                setStroke(dp(1f).coerceAtLeast(1), strokeTray)
+-            }
+-        }
+-
+-        val barViews = ArrayList<View>(5)
+-        val barCaptions = ArrayList<TextView>(5)
+-        val offPill = TextView(context)
+-
+-        fun updateVisuals() {
+-            val labelText = labels.getOrElse(selected) { labels[0] }
+-            statusView.text = if (selected == 0) {
+-                labelText
+-            } else {
+-                "$selected 档 · $labelText"
+-            }
+-            statusView.setTextColor(if (selected == 0) textSecondary else primary)
+-
+-            val inactiveColor = if (isDark) Color.argb(58, 255, 255, 255) else Color.argb(38, 15, 23, 42)
+-            for (i in 0 until 5) {
+-                val lvl = i + 1
+-                val active = selected >= lvl
+-                val isExact = selected == lvl
+-                val fill = when {
+-                    !active -> inactiveColor
+-                    isExact -> primary
+-                    else -> ColorUtils.setAlphaComponent(primary, 190)
+-                }
+-                barViews[i].background = GradientDrawable().apply {
+-                    shape = GradientDrawable.RECTANGLE
+-                    cornerRadius = 9f * density
+-                    setColor(fill)
+-                }
+-                barCaptions[i].setTextColor(if (isExact) primary else if (active) textPrimary else textSecondary)
+-                barCaptions[i].setTypeface(null, if (isExact) Typeface.BOLD else Typeface.NORMAL)
+-            }
+-
+-            val isOff = selected == 0
+-            val offBg = GradientDrawable().apply {
+-                shape = GradientDrawable.RECTANGLE
+-                cornerRadius = 99f * density
+-                if (isOff) {
+-                    setColor(ColorUtils.setAlphaComponent(primary, if (isDark) 52 else 28))
+-                    setStroke(dp(1.2f).coerceAtLeast(1), primary)
+-                } else {
+-                    setColor(inactiveColor)
+-                }
+-            }
+-            offPill.background = offBg
+-            offPill.setTextColor(if (isOff) primary else textSecondary)
+-            offPill.setTypeface(null, if (isOff) Typeface.BOLD else Typeface.NORMAL)
+-        }
+-
+-        val heightsDp = floatArrayOf(22f, 34f, 46f, 60f, 74f)
+-        for (i in 0 until 5) {
+-            val lvl = i + 1
+-            val col = LinearLayout(context).apply {
+-                orientation = LinearLayout.VERTICAL
+-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+-                isClickable = true
+-                isFocusable = true
+-                setPadding(dp(4f), dp(6f), dp(4f), dp(2f))
+-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+-            }
+-            val bar = View(context).apply {
+-                layoutParams = LinearLayout.LayoutParams(dp(28f), dp(heightsDp[i])).apply {
+-                    bottomMargin = dp(8f)
+-                }
+-            }
+-            val caption = TextView(context).apply {
+-                text = stepLabels.getOrElse(i) { "$lvl" }
+-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+-                gravity = Gravity.CENTER
+-                maxLines = 1
+-            }
+-            col.addView(bar)
+-            col.addView(caption)
+-            col.setOnClickListener {
+-                selected = lvl
+-                updateVisuals()
+-                it.performSubtleHaptic()
+-                bar.playTapPop(dipFactor = 0.74f, levelOverride = lvl)
+-                barRow.playTapPop(dipFactor = 0.95f, levelOverride = lvl)
+-            }
+-            barViews.add(bar)
+-            barCaptions.add(caption)
+-            barRow.addView(col)
+-        }
+-        root.addView(barRow)
+-
+-        offPill.apply {
+-            text = context.getString(R.string.motion_turn_off_btn)
+-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+-            gravity = Gravity.CENTER
+-            setPadding(dp(18f), dp(9f), dp(18f), dp(9f))
+-            isClickable = true
+-            isFocusable = true
+-            layoutParams = LinearLayout.LayoutParams(
+-                LinearLayout.LayoutParams.WRAP_CONTENT,
+-                LinearLayout.LayoutParams.WRAP_CONTENT,
+-            ).apply {
+-                gravity = Gravity.CENTER_HORIZONTAL
+-                topMargin = dp(12f)
+-            }
+-            setOnClickListener {
+-                selected = 0
+-                updateVisuals()
+-            }
+-        }
+-        root.addView(offPill)
+-
+-        updateVisuals()
+-
+-        MaterialAlertDialogBuilder(context)
+-            .setTitle(R.string.motion_effect_level)
+-            .setView(root)
+-            .setNegativeButton(android.R.string.cancel, null)
+-            .setPositiveButton(android.R.string.ok) { _, _ ->
+-                onConfirm(selected)
+-            }
+-            .showSmooth(anchor)
+-    }
+-}
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/motion/SmoothMotion.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/motion/SmoothMotion.kt
+index 47fad7d..b6c75ce 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/motion/SmoothMotion.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/motion/SmoothMotion.kt
+@@ -1,9 +1,7 @@
+ package io.nekohasekai.sagernet.ui.motion
+ 
+-import android.animation.ValueAnimator
+ import android.annotation.SuppressLint
+ import android.graphics.Canvas
+-import android.os.Build
+ import android.view.HapticFeedbackConstants
+ import android.view.MotionEvent
+ import android.view.View
+@@ -56,12 +54,9 @@ object SmoothMotion {
+     val smoothOutInterpolator = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
+     val smoothInInterpolator = PathInterpolator(0.4f, 0.0f, 1.0f, 1.0f)
+ 
+-    fun level(): Int {
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ValueAnimator.areAnimatorsEnabled()) {
+-            return 0
+-        }
+-        return runCatching { DataStore.motionEffectLevel }.getOrDefault(3).coerceIn(0, 5)
+-    }
++    // 补丁 23：动效强度已撤销（设置项已删），档位写死 0（关闭）；
++    // 引擎代码保留不删，所有弹簧动效走 isEnabled() 门控，恒为关闭。
++    fun level(): Int = 0
+ 
+     fun isEnabled(): Boolean = level() > 0
+ 
+@@ -526,7 +521,7 @@ object SmoothMotion {
+     fun AlertDialog.showSmooth(anchor: View? = null): AlertDialog {
+         if (anchor != null) TouchOriginTracker.capture(anchor)
+         if (!isEnabled()) {
+-            window?.setWindowAnimations(0)
++            // 补丁 23：0 档不杀窗口动画，保留系统默认对话框动画（同 .24）。
+             show()
+             return this
+         }
+@@ -578,7 +573,7 @@ object SmoothMotion {
+ 
+     fun BottomSheetDialog.showSmooth(): BottomSheetDialog {
+         if (!isEnabled()) {
+-            window?.setWindowAnimations(0)
++            // 补丁 23：0 档不杀窗口动画，保留系统默认动画（同 .24）。
+             show()
+             return this
+         }
+diff --git a/app/src/main/java/moe/matsuri/nb4a/ui/SimpleMenuPreference.kt b/app/src/main/java/moe/matsuri/nb4a/ui/SimpleMenuPreference.kt
+index 59f0662..dabebb2 100644
+--- a/app/src/main/java/moe/matsuri/nb4a/ui/SimpleMenuPreference.kt
++++ b/app/src/main/java/moe/matsuri/nb4a/ui/SimpleMenuPreference.kt
+@@ -32,6 +32,7 @@ import androidx.preference.PreferenceViewHolder
+ import io.nekohasekai.sagernet.R
+ import io.nekohasekai.sagernet.ktx.getColorAttr
+ import io.nekohasekai.sagernet.ui.motion.SmoothMenuPopup
++import io.nekohasekai.sagernet.ui.motion.SmoothMotion
+ 
+ /**
+  * Bend [DropDownPreference] to support
+@@ -61,6 +62,11 @@ open class SimpleMenuPreference
+     }
+ 
+     override fun onClick() {
++        // 补丁 23：动效关闭（0 档）时走标准下拉（同 .24），不用新样式单选弹窗。
++        if (!SmoothMotion.isEnabled()) {
++            super.onClick()
++            return
++        }
+         val anchor = boundAnchorView
+         val entryLabels = entries
+         val values = entryValues
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 39cef2d..264da40 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -1715,18 +1715,4 @@
+     <string name="traffic_stats_action_connections">查看连接</string>
+     <string name="traffic_stats_action_per_app">分应用代理</string>
+     <string name="traffic_stats_action_clear_node">清除该节点记录</string>
+-    <string name="motion_effect_level">灵动过渡动效</string>
+-    <string name="motion_picker_hint">点击下方阶梯柱可当场感受不同档位的回弹力度</string>
+-    <string name="motion_turn_off_btn">关闭过渡动效</string>
+-    <string name="motion_level_0">关闭</string>
+-    <string name="motion_level_1">微柔</string>
+-    <string name="motion_level_2">紧致</string>
+-    <string name="motion_level_3">标准 Q 弹（推荐）</string>
+-    <string name="motion_level_4">灵动果冻</string>
+-    <string name="motion_level_5">拉满超 Q 弹</string>
+-    <string name="motion_step_1">1档</string>
+-    <string name="motion_step_2">2档</string>
+-    <string name="motion_step_3">3档</string>
+-    <string name="motion_step_4">4档</string>
+-    <string name="motion_step_5">5档</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
+index bc83978..e34f5ac 100644
+--- a/app/src/main/res/values-zh-rHK/strings.xml
++++ b/app/src/main/res/values-zh-rHK/strings.xml
+@@ -331,18 +331,4 @@
+     <string name="strategy_member_time_fail">失敗%s</string>
+     <string name="strategy_clear_learned">清除網站選擇記憶</string>
+     <string name="strategy_learned_cleared">已清除網站選擇記憶</string>
+-    <string name="motion_effect_level">靈動過渡動效</string>
+-    <string name="motion_picker_hint">點擊下方階梯條可當場感受不同檔位的回彈力度</string>
+-    <string name="motion_turn_off_btn">關閉過渡動效</string>
+-    <string name="motion_level_0">關閉</string>
+-    <string name="motion_level_1">微柔</string>
+-    <string name="motion_level_2">緊緻</string>
+-    <string name="motion_level_3">標準 Q 彈（推薦）</string>
+-    <string name="motion_level_4">靈動果凍</string>
+-    <string name="motion_level_5">拉滿超 Q 彈</string>
+-    <string name="motion_step_1">1檔</string>
+-    <string name="motion_step_2">2檔</string>
+-    <string name="motion_step_3">3檔</string>
+-    <string name="motion_step_4">4檔</string>
+-    <string name="motion_step_5">5檔</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index 1a16c7a..c99067c 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -1063,18 +1063,4 @@
+     <string name="strategy_clear_learned">清除網站選擇記憶</string>
+     <string name="strategy_learned_cleared">已清除網站選擇記憶</string>
+     <string name="lan_sharing_local_network_permission_denied">Android 17+ 需要授予區域網路權限才能使用區域網路共享。</string>
+-    <string name="motion_effect_level">靈動過渡動效</string>
+-    <string name="motion_picker_hint">點擊下方階梯條可當場感受不同檔位的回彈力度</string>
+-    <string name="motion_turn_off_btn">關閉過渡動效</string>
+-    <string name="motion_level_0">關閉</string>
+-    <string name="motion_level_1">微柔</string>
+-    <string name="motion_level_2">緊緻</string>
+-    <string name="motion_level_3">標準 Q 彈（推薦）</string>
+-    <string name="motion_level_4">靈動果凍</string>
+-    <string name="motion_level_5">拉滿超 Q 彈</string>
+-    <string name="motion_step_1">1檔</string>
+-    <string name="motion_step_2">2檔</string>
+-    <string name="motion_step_3">3檔</string>
+-    <string name="motion_step_4">4檔</string>
+-    <string name="motion_step_5">5檔</string>
+ </resources>
+diff --git a/app/src/main/res/values/arrays.xml b/app/src/main/res/values/arrays.xml
+index e9b1318..069b55b 100644
+--- a/app/src/main/res/values/arrays.xml
++++ b/app/src/main/res/values/arrays.xml
+@@ -888,20 +888,5 @@
+         <item>br</item>
+     </string-array>
+ 
+-    <string-array name="motion_intensity_levels">
+-        <item>@string/motion_level_0</item>
+-        <item>@string/motion_level_1</item>
+-        <item>@string/motion_level_2</item>
+-        <item>@string/motion_level_3</item>
+-        <item>@string/motion_level_4</item>
+-        <item>@string/motion_level_5</item>
+-    </string-array>
+-    <string-array name="motion_intensity_short_labels">
+-        <item>@string/motion_step_1</item>
+-        <item>@string/motion_step_2</item>
+-        <item>@string/motion_step_3</item>
+-        <item>@string/motion_step_4</item>
+-        <item>@string/motion_step_5</item>
+-    </string-array>
+ 
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index cf55730..8e62c9f 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1795,18 +1795,4 @@
+     <string name="traffic_stats_action_connections">View Connections</string>
+     <string name="traffic_stats_action_per_app">Per-App Proxy</string>
+     <string name="traffic_stats_action_clear_node">Clear Node Stats</string>
+-    <string name="motion_effect_level">Motion &amp; Transitions</string>
+-    <string name="motion_picker_hint">Tap any stepped bar below to preview bounce feel immediately</string>
+-    <string name="motion_turn_off_btn">Turn Off Motion Effects</string>
+-    <string name="motion_level_0">Off</string>
+-    <string name="motion_level_1">Gentle Smooth</string>
+-    <string name="motion_level_2">Crisp</string>
+-    <string name="motion_level_3">Standard Spring (Recommended)</string>
+-    <string name="motion_level_4">Lively Jelly</string>
+-    <string name="motion_level_5">Max Bounce</string>
+-    <string name="motion_step_1">Lv.1</string>
+-    <string name="motion_step_2">Lv.2</string>
+-    <string name="motion_step_3">Lv.3</string>
+-    <string name="motion_step_4">Lv.4</string>
+-    <string name="motion_step_5">Lv.5</string>
+ </resources>
+diff --git a/app/src/main/res/xml/settings_appearance.xml b/app/src/main/res/xml/settings_appearance.xml
+index 38b863d..15fe59c 100644
+--- a/app/src/main/res/xml/settings_appearance.xml
++++ b/app/src/main/res/xml/settings_appearance.xml
+@@ -196,11 +196,6 @@
+             app:icon="@drawable/solar_slider_minimalistic_horizontal_linear"
+             app:key="showBottomBar"
+             app:title="@string/show_bottom_bar" />
+-        <Preference
+-            app:icon="@drawable/solar_bolt_circle_linear"
+-            app:key="motionEffectLevel"
+-            app:persistent="false"
+-            app:title="@string/motion_effect_level" />
+         <SwitchPreferenceCompat
+             app:defaultValue="true"
+             app:icon="@drawable/solar_smartphone_vibration_linear"
