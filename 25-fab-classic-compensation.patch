@@ -1,0 +1,41 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+index f9e575c..9204eea 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+@@ -1143,10 +1143,15 @@ class MainActivity : ThemedActivity(),
+                 rightMargin = 0,
+                 bottomMargin = 0,
+             )
+-            if (lastFabScrollTransY != 0f || binding.fabContainer.translationY != 0f) {
+-                lastFabScrollTransY = 0f
++            // 补丁 25：经典样式下 FAB 容器锚定底栏顶部，底栏隐藏（断开/滚动）
++            // 时容器随底栏 translationY 下沉，只剩上半圆。.85 的 FAB 带
++            // Behavior 补偿、底栏滑下后完整常驻；这里给容器做反向补偿
++            // -stats.translationY 回到 .85 位置，底栏显隐逻辑本身不动。
++            val desiredTransY = -binding.stats.translationY
++            if (lastFabScrollTransY != desiredTransY || binding.fabContainer.translationY != desiredTransY) {
++                lastFabScrollTransY = desiredTransY
+                 binding.fabContainer.animate().cancel()
+-                binding.fabContainer.translationY = 0f
++                binding.fabContainer.translationY = desiredTransY
+                 binding.fab.translationY = 0f
+                 binding.fabProgress.translationY = 0f
+             }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
+index db1a2c6..6d543b5 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
+@@ -300,9 +300,10 @@ class StatsBar @JvmOverloads constructor(
+             alpha = 1f
+             isClickable = true
+         }
+-        if (changed) {
+-            onVisualBoundsChanged?.invoke()
+-        }
++        // 补丁 25：无条件通知。上面 syncHiddenPosition()/translationY=0 可能在
++        // bounds 未变时修正 translationY（如 insets/高度变化后 hiddenOffset 变了），
++        // 只在 changed 时通知会漏掉 FAB 容器的反向补偿同步。
++        onVisualBoundsChanged?.invoke()
+     }
+ 
+     private fun applyBottomBarScale() {

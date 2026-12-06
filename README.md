@@ -57,16 +57,19 @@ Python 里用 bytes 而不用 text 模式）——text 模式的通用换行会�
 
 底包换成上游 **v26.12.1.25-preview**，commit `b4a92bc1`（用户 2026-12-06 确认跟进
 preview 线做正式版；相对 v26.12.1 稳定版领先 61 个提交、152 个文件；
-SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.4 / 2682**，formal 分支
-`c55b0830`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f），CI run 47628192048
-成功。26.12.1.3（formal `882bed66`，CI run 47620909635）真机启动失败，根因与修复见
-下面补丁 13 与“校验结果”末尾的 26.12.1.4 记录。要求清单：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用
-+ 第 16–19 项 + 第 20 项 = 补丁 24 隐藏死开关 + 第 21 项 = explicit-nodes 入口常显跟上游）。
+SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.5 / 2683**，formal 分支
+`610fa078`（包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f），CI run 47630865251
+成功；补丁 25 修经典底栏隐藏时 FAB 半圆，补丁 26 把侧边栏「分流连接」移到可选
+仪表盘之前。26.12.1.4（formal `c55b0830`，CI run 47628192048）为上一版；
+26.12.1.3（formal `882bed66`，CI run 47620909635）真机启动失败，根因与修复见
+下面补丁 13 与“校验结果”末尾记录。要求清单：`~/workspace/ownbox/REQUIREMENTS-26.12.1.25.md`（15 项沿用
++ 第 16–19 项 + 第 20 项 = 补丁 24 隐藏死开关 + 第 21 项 = explicit-nodes 入口常显跟上游
++ 第 22 项 = 补丁 25 FAB 补偿 + 第 23 项 = 补丁 26 侧边栏顺序）。
 
 应用顺序（v26.12.1.25-preview 底包）：
-`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24`
-（无 12；00 是测试版身份，正式版不贴）。26 块逐块 `git apply` 全部贴上；全贴后与
-正式版 26.12.1.4 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
+`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26`
+（无 12；00 是测试版身份，正式版不贴）。28 块逐块 `git apply` 全部贴上；全贴后与
+正式版 26.12.1.5 树对比，仅差 9 个正式版身份文件（见“校验结果”）。
 
 改编情况（相对 v26.12.1 版补丁文件）：
 
@@ -75,7 +78,7 @@ SINGBOX_VERSION v1.15.0-alpha.16）。正式版状态：**26.12.1.4 / 2682**，f
 | 干净打上 | 00b、00c、02、04、05、07、08、10、11、13、17、18、19、20、21、22（16 块） |
 | 改编打上 | 00a、01、03、06、09、14、15、16、23（9 块） |
 | 上游已吸收 | 无（0 块） |
-| 新增 | 24（隐藏「从连接中学习」死开关，恢复 v26.12.1 rebase 时丢失的隐藏行） |
+| 新增 | 24（隐藏「从连接中学习」死开关，恢复 v26.12.1 rebase 时丢失的隐藏行）；25（经典底栏隐藏时 FAB 容器反向补偿，恢复 .85 完整常驻）；26（侧边栏「分流连接」移到可选仪表盘之前，紧贴自定义路由下方） |
 
 改编要点（只列与 v26.12.1 版补丁文件的差异）：
 - **00a**：等效 CRLF→LF 转换（新底包 strings.xml 仍是 CRLF，按新底包重新生成）。
@@ -587,6 +590,51 @@ MotionIntensityDialog、TouchOriginTracker），5 档强度（0 关闭、3 标�
 
 ---
 
+## 25-fab-classic-compensation.patch（正式版修复 26.12.1.5：经典底栏隐藏时飞机按钮完整常驻）
+
+2 个文件，+12 / -6。来源：用户 2026-12-06 真机反馈关闭代理后底栏缩回半圆，
+要求改回 .85。
+
+.12.1 起 FAB 被包进锚定 StatsBar 顶部的 `fab_container`，容器没有 .85 FAB 的
+Behavior 补偿；非 Connected 或滚动隐藏底栏时，容器随底栏 `translationY` 下沉，
+只剩上半圆。补丁 22 强制经典样式后尤其明显。本补丁在经典样式分支给容器做
+反向补偿 `fabContainer.translationY = -stats.translationY`，并让 StatsBar
+`onLayout` 无条件通知 `onVisualBoundsChanged`，避免 bounds 未变但 translationY
+被修正时漏同步。底栏显隐与滚动逻辑本身不动，恢复 .85 的完整飞机按钮常驻、
+直接点启动。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | 经典样式下 FAB 容器反向补偿 `-stats.translationY` |
+| app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt | `onLayout` 无条件通知视觉边界变化，保证补偿同步 |
+
+真机验收：关闭代理后飞机按钮完整常驻并可直接启动；连接后底栏正常显示；
+滚动显隐与 .85 一致。
+
+---
+
+## 26-drawer-connections-order.patch（正式版调整 26.12.1.5：侧边栏「分流连接」紧贴自定义路由下方）
+
+2 个文件，+7 / -5。来源：用户 2026-12-06 要求把侧边栏「分流连接」放到
+「自定义路由」下面。
+
+改前顺序为配置→分组→代理模式卡片（智能/全局、应用代理、自定义路由）→
+Sing-box 仪表盘（仅 Clash API 开启时可见）→分流连接→流量图表→工具→日志→
+诊断→文档。本补丁只在 `main_drawer_menu.xml` 把 `nav_connections` 移到
+`nav_dashboard` 之前，保证仪表盘无论显示与否，分流连接都紧贴代理模式卡片
+（自定义路由）下方；同步 `DrawerMenuOrderContractTest` 顺序断言。入口显隐、
+点击行为和高级设置里的「启用分流连接」开关均不动。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/res/menu/main_drawer_menu.xml | `nav_connections` 移到 `nav_dashboard` 之前 |
+| app/src/test/java/io/nekohasekai/sagernet/ui/DrawerMenuOrderContractTest.kt | 顺序断言同步为 connections → dashboard |
+
+真机验收：侧边栏「分流连接」位于自定义路由正下方；开启 Clash API 后仪表盘
+排在分流连接下方，其余顺序不变。
+
+---
+
 ## 拆分说明（成功拆分的 hunk）
 
 - **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
@@ -786,3 +834,30 @@ MotionIntensityDialog、TouchOriginTracker），5 档强度（0 关闭、3 标�
   （9 个方法代码变化）；motion/bottom_bar_style/renderSubscriptionInfo 标记
   缺席，subscriptionUpdateConnectionMode/appIconSettings 在场，补丁 24 隐藏行
   与 OR 拆分源码在场。未真机测试，待用户装机确认启动与底栏/FAB 恢复。
+
+- **26.12.1.5 补丁 25/26 复验（2026-12-06）**：用户真机反馈关闭代理后经典底栏
+  只剩飞机按钮上半圆，并要求侧边栏「分流连接」放到「自定义路由」下面。补丁 25
+  在经典样式下给锚定 StatsBar 的 FAB 容器做反向补偿
+  `fabContainer.translationY = -stats.translationY`，StatsBar `onLayout` 无条件
+  通知视觉边界变化，底栏显隐/滚动逻辑不动，恢复 .85 完整飞机按钮常驻。补丁 26
+  把 `nav_connections` 移到可选 `nav_dashboard` 之前，保证分流连接紧贴代理模式
+  卡片（自定义路由）下方，仪表盘仅 Clash API 开启时显示在其后；同步
+  DrawerMenuOrderContractTest。版本升 26.12.1.5 / 2683，formal `610fa078`
+  （父 `9b24705f`，push-tree VERIFIED 1401 文件）。先派发的仅补丁 25 的 CI run
+  47630348393 已取消并在成功后删除；含补丁 25/26 的 CI run 47630865251 成功
+  （libcore、单元测试、APK 自检均过）。28 块补丁对全新 .25-preview 底包重放
+  全部成功，与正式版树仅差 9 个身份文件（workflow、Constants.kt、
+  OwnBoxWidgetProvider.kt、OwnBoxWidgets.kt、values/strings.xml、
+  values-zh-rCN/strings.xml、shortcuts.xml、DashboardManagerTest.kt、
+  nb4a.properties）；底包→补丁集规模 123 文件、+9494 / -5117。APK
+  `~/workspace/ownbox/MyBox-26.12.1.5-arm64-v8a.apk`，23,393,087 字节，SHA256
+  `73036c0ada9803de93086664ec3e1c5cc7462281d461a9c7896e3a834e4f7fa0`
+  （与 CI sha256sums.txt 一致），包名 com.ownbox.fork、应用名 MyBox、
+  versionName 26.12.1.5、versionCode 2683、证书 a9094d2f、仅
+  lib/arm64-v8a/libgojni.so（42,225,424 字节）。`verify_dex.py` 对 26.12.1.4：
+  0 findings，10 个方法代码变化，类/方法增删 0。DEX 标记：motionEffectLevel /
+  MotionIntensityDialog / bottom_bar_style / motion 字符串 / renderSubscriptionInfo /
+  groupTrafficProgress 缺席；subscriptionUpdateConnectionMode / appIconSettings /
+  AppIconManager 在场；补丁 24 隐藏行与 OR 拆分源码在场。未真机测试，待用户装机
+  确认关闭代理后飞机按钮完整常驻、连接后底栏正常、侧边栏顺序正确。
+

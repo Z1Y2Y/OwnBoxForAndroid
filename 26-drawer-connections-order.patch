@@ -1,0 +1,41 @@
+diff --git a/app/src/main/res/menu/main_drawer_menu.xml b/app/src/main/res/menu/main_drawer_menu.xml
+index 14e0b06..06201ee 100644
+--- a/app/src/main/res/menu/main_drawer_menu.xml
++++ b/app/src/main/res/menu/main_drawer_menu.xml
+@@ -23,15 +23,15 @@
+     <group
+         android:id="@+id/misc"
+         android:checkableBehavior="single">
++        <item
++            android:id="@+id/nav_connections"
++            android:icon="@drawable/ic_baseline_link_24"
++            android:title="@string/menu_connections" />
+         <item
+             android:id="@+id/nav_dashboard"
+             android:icon="@drawable/ic_dashboard"
+             android:title="@string/menu_dashboard"
+             android:visible="false" />
+-        <item
+-            android:id="@+id/nav_connections"
+-            android:icon="@drawable/ic_baseline_link_24"
+-            android:title="@string/menu_connections" />
+         <item
+             android:id="@+id/nav_live_graphs"
+             android:icon="@drawable/ic_baseline_show_chart_24"
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/DrawerMenuOrderContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/DrawerMenuOrderContractTest.kt
+index ede6b52..c2bf2c5 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/ui/DrawerMenuOrderContractTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/ui/DrawerMenuOrderContractTest.kt
+@@ -16,9 +16,11 @@ class DrawerMenuOrderContractTest {
+         val xml = sourceFile("src/main/res/menu/main_drawer_menu.xml").readText()
+         // MyBox .85 drawer order: diagnostics lives in the about group
+         // (patch 02), nav_faq was removed upstream, Telegram entry removed.
++        // Patch 26: connections sits directly below the proxy-mode card
++        // (custom routing), before the optional Sing-box dashboard entry.
+         val expectedOrder = listOf(
+-            "@+id/nav_dashboard",
+             "@+id/nav_connections",
++            "@+id/nav_dashboard",
+             "@+id/nav_live_graphs",
+             "@+id/nav_tools",
+             "@+id/nav_logcat",
