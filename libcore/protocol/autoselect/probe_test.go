@@ -397,3 +397,350 @@ func TestProberTwoPhaseStartupSplitsTop8ThenRemaining(t *testing.T) {
 		t.Fatalf("expected all %d unique nodes probed across two phases, got %d", len(tags), len(seen))
 	}
 }
+
+func TestProberCommitsCompletedResultsOnBatchDeadlineExceeded(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	opts := AutoSelectOptions{
+		Outbounds: []string{"n1", "n2", "n3"},
+	}.normalized()
+	hist := urltest.NewHistoryStorage()
+	s := newScorer([]string{"n1", "n2", "n3"}, opts)
+	p := newProber(opts, s, nil, hist, nil, nil, nil)
+	p.nowFn = func() time.Time { return now }
+
+	p.probeFn = func(ctx context.Context, tag string) (uint16, error) {
+		switch tag {
+		case "n1":
+			return 45, nil
+		case "n2":
+			return 70, nil
+		default:
+			<-ctx.Done()
+			return 0, ctx.Err()
+		}
+	}
+
+	batchCtx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+
+	delays := p.runProbeBatch(batchCtx, []string{"n1", "n2", "n3"}, now)
+	if delays["n1"] != 45 || delays["n2"] != 70 {
+		t.Fatalf("expected completed probes n1=45 and n2=70 preserved on deadline, got %v", delays)
+	}
+	total1, fails1, delay1 := s.sampleCounts("n1")
+	total2, fails2, delay2 := s.sampleCounts("n2")
+	total3, fails3, _ := s.sampleCounts("n3")
+	if total1 != 1 || fails1 != 0 || delay1 != 45 {
+		t.Fatalf("expected n1 recorded cleanly, got total=%d fails=%d delay=%d", total1, fails1, delay1)
+	}
+	if total2 != 1 || fails2 != 0 || delay2 != 70 {
+		t.Fatalf("expected n2 recorded cleanly, got total=%d fails=%d delay=%d", total2, fails2, delay2)
+	}
+	if total3 != 0 || fails3 != 0 {
+		t.Fatalf("expected deadline-canceled n3 not falsely marked failed, got total=%d fails=%d", total3, fails3)
+	}
+	if p.LastCheckTime().IsZero() {
+		t.Fatalf("expected LastCheckTime to update when completed probes commit")
+	}
+}
+
+func TestProberDefersInterfaceUpdatedAfterOfflineRecovery(t *testing.T) {
+	cur := time.Unix(1_700_000_000, 0)
+	var mu sync.Mutex
+	getNow := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		cur = cur.Add(d)
+		mu.Unlock()
+	}
+
+	opts := AutoSelectOptions{
+		Outbounds: []string{"n1", "n2"},
+	}.normalized()
+	s := newScorer([]string{"n1", "n2"}, opts)
+	p := newProber(opts, s, nil, nil, nil, nil, nil)
+	p.nowFn = getNow
+
+	var probeRounds atomic.Int64
+	doneCh := make(chan struct{}, 10)
+	p.probeFn = func(ctx context.Context, tag string) (uint16, error) {
+		if tag == "n1" {
+			probeRounds.Add(1)
+			select {
+			case doneCh <- struct{}{}:
+			default:
+			}
+		}
+		return 40, nil
+	}
+
+	p.Start(context.Background())
+	defer p.Close()
+
+	// Drain initial startup probe.
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for startup probe")
+	}
+
+	// Simulate post-offline state inside the 15s debounce window (with 120ms remaining).
+	p.localOffline.Store(true)
+	advance(minInterfaceDebounce - 120*time.Millisecond)
+	p.InterfaceUpdated(context.Background())
+
+	// Should not fire immediately before 120ms remaining elapses, then must fire via pendingInterfaceTimer.
+	if rounds := probeRounds.Load(); rounds != 1 {
+		t.Fatalf("expected no immediate probe while inside debounce window, got %d rounds", rounds)
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for deferred post-offline recovery probe")
+	}
+	if rounds := probeRounds.Load(); rounds != 2 {
+		t.Fatalf("expected deferred recovery probe to run once, got %d rounds", rounds)
+	}
+}
+
+func TestProberTriggerUrgentProbeRespectsCooldown(t *testing.T) {
+	cur := time.Unix(1_700_000_000, 0)
+	var mu sync.Mutex
+	getNow := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		cur = cur.Add(d)
+		mu.Unlock()
+	}
+
+	opts := AutoSelectOptions{
+		Outbounds: []string{"n1", "n2"},
+	}.normalized()
+	s := newScorer([]string{"n1", "n2"}, opts)
+	p := newProber(opts, s, nil, nil, nil, nil, nil)
+	p.nowFn = getNow
+	p.mu.Lock()
+	p.started = true
+	p.ctx = context.Background()
+	p.mu.Unlock()
+	defer p.Close()
+
+	var probeRounds atomic.Int64
+	doneCh := make(chan struct{}, 10)
+	p.probeFn = func(ctx context.Context, tag string) (uint16, error) {
+		if tag == "n2" {
+			probeRounds.Add(1)
+			select {
+			case doneCh <- struct{}{}:
+			default:
+			}
+		}
+		return 50, nil
+	}
+
+	if !p.TriggerUrgentProbe("n2") {
+		t.Fatalf("expected first TriggerUrgentProbe to run")
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for first urgent probe")
+	}
+
+	advance(5 * time.Second)
+	if p.TriggerUrgentProbe("n2") {
+		t.Fatalf("expected TriggerUrgentProbe inside 10s cooldown to be rejected")
+	}
+
+	advance(5 * time.Second)
+	if !p.TriggerUrgentProbe("n2") {
+		t.Fatalf("expected TriggerUrgentProbe after 10s cooldown to run")
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for post-cooldown urgent probe")
+	}
+	if rounds := probeRounds.Load(); rounds != 2 {
+		t.Fatalf("expected 2 urgent probe rounds total, got %d", rounds)
+	}
+}
+
+func TestProberDeviceWakeProbesLightweightSubsetWithCooldown(t *testing.T) {
+	cur := time.Unix(1_700_000_000, 0)
+	var mu sync.Mutex
+	getNow := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		cur = cur.Add(d)
+		mu.Unlock()
+	}
+
+	tags := []string{"n1", "n2", "n3", "n4", "n5"}
+	opts := AutoSelectOptions{
+		Outbounds:     tags,
+		SelectionMode: SelectionModeLatency,
+		CheckInterval: badoption.Duration(300 * time.Second),
+	}.normalized()
+	s := newScorer(tags, opts)
+	s.recordSample("n1", 80, nil, cur)
+	s.recordSample("n2", 120, nil, cur)
+	s.evaluate(cur, nil)
+
+	p := newProber(opts, s, nil, urltest.NewHistoryStorage(), nil, nil, nil)
+	p.nowFn = getNow
+	p.mu.Lock()
+	p.started = true
+	p.ctx = context.Background()
+	p.nextCheckAt = cur.Add(300 * time.Second)
+	p.mu.Unlock()
+	defer p.Close()
+
+	var failTopThree atomic.Bool
+	var probedMu sync.Mutex
+	var probedTags []string
+	var switchCount atomic.Int64
+	batchDone := make(chan struct{}, 10)
+	p.onSwitchFn = func() {
+		switchCount.Add(1)
+	}
+	p.probeFn = func(ctx context.Context, tag string) (uint16, error) {
+		probedMu.Lock()
+		probedTags = append(probedTags, tag)
+		probedMu.Unlock()
+		if failTopThree.Load() && (tag == "n1" || tag == "n2" || tag == "n3") {
+			return 0, errTestFail
+		}
+		if tag == "n2" {
+			return 20, nil
+		}
+		if tag == "n4" {
+			return 40, nil
+		}
+		if tag == "n5" {
+			return 90, nil
+		}
+		return 60, nil
+	}
+	p.onPersistFn = func() {
+		select {
+		case batchDone <- struct{}{}:
+		default:
+		}
+	}
+
+	// 1. Device wake probes ONLY active node n1 when healthy, never pre-switches or resets 300s schedule.
+	if !p.OnDeviceWake() {
+		t.Fatalf("expected OnDeviceWake to trigger active health verification")
+	}
+	deadlineWait := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadlineWait) {
+		if !p.IsChecking() {
+			probedMu.Lock()
+			c := len(probedTags)
+			probedMu.Unlock()
+			if c > 0 {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	p.probeMu.Lock()
+	p.probeMu.Unlock()
+
+	probedMu.Lock()
+	gotProbed := append([]string(nil), probedTags...)
+	probedTags = nil
+	probedMu.Unlock()
+	if len(gotProbed) != 1 || gotProbed[0] != "n1" {
+		t.Fatalf("expected OnDeviceWake when active healthy to probe ONLY n1, got %v", gotProbed)
+	}
+	if s.activeTagSnapshot() != "n1" || switchCount.Load() != 0 {
+		t.Fatalf("expected wake check not to pre-switch healthy n1 before 300s, active=%q switches=%d", s.activeTagSnapshot(), switchCount.Load())
+	}
+	if rem := p.NextCheckRemainingSec(cur); rem != 300 {
+		t.Fatalf("expected 300s periodic countdown untouched on healthy wake check, got %ds", rem)
+	}
+
+	// 2. Call within 30s cooldown must be rejected.
+	advance(10 * time.Second)
+	if p.OnDeviceWake() {
+		t.Fatalf("expected OnDeviceWake within 30s cooldown to be suppressed")
+	}
+
+	// 3. Past 30s cooldown when active n1 fails -> probes backups and fails over to healthy n4.
+	advance(25 * time.Second)
+	failTopThree.Store(true)
+	if !p.OnDeviceWake() {
+		t.Fatalf("expected OnDeviceWake past cooldown to trigger")
+	}
+	select {
+	case <-batchDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for wake full-group fallback probe")
+	}
+	p.probeMu.Lock()
+	p.probeMu.Unlock()
+	if s.activeTagSnapshot() != "n4" {
+		t.Fatalf("expected wake verification to fail over to healthy n4 when active n1 died, got %q", s.activeTagSnapshot())
+	}
+}
+
+func TestProberActiveBlipConfirmationPreventsFalseSwitchWhenTrafficRecent(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	opts := AutoSelectOptions{
+		Outbounds:     []string{"n1", "n2"},
+		SelectionMode: SelectionModePriority,
+	}.normalized()
+	s := newScorer([]string{"n1", "n2"}, opts)
+	s.recordSample("n1", 40, nil, now)
+	s.recordSample("n2", 80, nil, now)
+	s.evaluate(now, nil)
+
+	p := newProber(opts, s, nil, nil, nil, nil, nil)
+	p.nowFn = func() time.Time { return now }
+	p.recentTrafficSuccessFn = func(tag string, _ time.Time) bool {
+		return tag == "n1"
+	}
+
+	var n1Attempts atomic.Int32
+	var forceFailBoth atomic.Bool
+	p.probeFn = func(ctx context.Context, tag string) (uint16, error) {
+		if tag == "n1" {
+			attempt := n1Attempts.Add(1)
+			if forceFailBoth.Load() || attempt == 1 {
+				return 0, errTestFail
+			}
+			return 45, nil
+		}
+		return 80, nil
+	}
+
+	// Single probe blip on active node with recent real traffic -> confirms immediately and keeps n1 active!
+	p.runProbeBatch(context.Background(), []string{"n1", "n2"}, now.Add(5*time.Second))
+	if n1Attempts.Load() != 2 {
+		t.Fatalf("expected confirmation retry on n1 blip, got %d attempts", n1Attempts.Load())
+	}
+	if s.activeTagSnapshot() != "n1" {
+		t.Fatalf("expected n1 to stay active after confirmation probe passed, got %q", s.activeTagSnapshot())
+	}
+
+	// When both initial probe AND confirmation probe fail -> must fail over to n2 immediately!
+	forceFailBoth.Store(true)
+	p.runProbeBatch(context.Background(), []string{"n1", "n2"}, now.Add(15*time.Second))
+	if s.activeTagSnapshot() != "n2" {
+		t.Fatalf("expected immediate failover to n2 when confirmation probe also failed, got %q", s.activeTagSnapshot())
+	}
+}

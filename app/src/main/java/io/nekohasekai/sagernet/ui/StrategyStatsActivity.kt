@@ -27,6 +27,7 @@ import io.nekohasekai.sagernet.bg.StrategyMemberSnapshot
 import io.nekohasekai.sagernet.bg.StrategySnapshot
 import io.nekohasekai.sagernet.bg.StrategySnapshotHelper
 import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.databinding.ActivityStrategyStatsBinding
 import io.nekohasekai.sagernet.databinding.ItemStrategyMemberBinding
 import io.nekohasekai.sagernet.ktx.dp2px
@@ -47,6 +48,7 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
         const val EXTRA_PROFILE_ID = "profile_id"
         const val EXTRA_GROUP_ID = "group_id"
         private const val PAYLOAD_TIME = "time"
+        private const val PAYLOAD_GROUP_META = "group_meta"
     }
 
     private lateinit var binding: ActivityStrategyStatsBinding
@@ -56,11 +58,15 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
     private var currentSnapshot: StrategyGroupSnapshot? = null
     private var snapshotReceivedAtMs: Long = 0L
     private var tickerJob: Job? = null
+    private var groupNamesJob: Job? = null
     private var checkingNow = false
     private var pinUpdating = false
     private var activityVisible = false
+    private var sortByLatency = true
     private var fallbackEditProfileId = 0L
     private var fallbackEditGroupId = 0L
+    private var memberGroupNames: Map<Long, String> = emptyMap()
+    private var loadedGroupProfileIds: Set<Long> = emptySet()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,8 +93,16 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
             itemAnimator = null
         }
 
+        sortByLatency = DataStore.getStrategyStatsSortByLatency()
+        binding.btnToggleSort.setOnClickListener {
+            sortByLatency = !sortByLatency
+            DataStore.setStrategyStatsSortByLatency(sortByLatency)
+            updateSortButtonState()
+            currentSnapshot?.let { renderMemberList(it) }
+        }
         binding.btnCheckAll.setOnClickListener { triggerCheckAll() }
         binding.btnRestoreAuto.setOnClickListener { triggerRestoreAuto() }
+        updateSortButtonState()
 
         connection.connect(this, this)
     }
@@ -159,6 +173,7 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
 
     override fun onDestroy() {
         tickerJob?.cancel()
+        groupNamesJob?.cancel()
         tickerJob = null
         connection.disconnect(this)
         super.onDestroy()
@@ -241,6 +256,13 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
                 if (snap != null) {
                     snapshotReceivedAtMs = System.currentTimeMillis()
                     renderSnapshot(snap)
+                    val total = snap.totalCount.coerceAtLeast(snap.members.size)
+                    val avail = snap.availableCount.coerceIn(0, total)
+                    Toast.makeText(
+                        this@StrategyStatsActivity,
+                        getString(R.string.strategy_check_done, total, avail),
+                        Toast.LENGTH_SHORT,
+                    ).show()
                 } else {
                     refreshSnapshot()
                 }
@@ -354,6 +376,7 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
         binding.textStrategyCounts.visibility = View.GONE
         binding.textStrategySubtitle.text = ""
         binding.textStrategySubtitle.visibility = View.GONE
+        binding.btnToggleSort.visibility = View.GONE
         binding.btnRestoreAuto.visibility = View.GONE
         binding.btnCheckAll.isEnabled = false
         binding.btnCheckAll.setText(R.string.strategy_check_all)
@@ -424,26 +447,69 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
 
     private fun renderSnapshot(snap: StrategyGroupSnapshot) {
         currentSnapshot = snap
-        supportActionBar?.subtitle = snap.groupName.takeIf { it.isNotBlank() }?.let {
-            getString(R.string.strategy_toolbar_subtitle_group, it)
-        }
+        supportActionBar?.subtitle = StrategySnapshot.formatToolbarSubtitle(this, snap.groupName)
 
         renderHeader(snap)
 
         binding.btnRestoreAuto.visibility = if (snap.isPinned) View.VISIBLE else View.GONE
+        updateSortButtonState()
         updateCheckButtonState(coreChecking = snap.checking)
+        renderMemberList(snap)
+        invalidateOptionsMenu()
+    }
 
+    private fun updateSortButtonState() {
+        val snap = currentSnapshot
+        val showSort = snap != null && snap.members.size > 1
+        binding.btnToggleSort.visibility = if (showSort) View.VISIBLE else View.GONE
+        binding.btnToggleSort.setText(
+            if (sortByLatency) R.string.strategy_sort_latency_asc else R.string.strategy_sort_default
+        )
+    }
+
+    private fun renderMemberList(snap: StrategyGroupSnapshot) {
         val hasMembers = snap.members.isNotEmpty()
         binding.textStrategyEmpty.visibility = if (hasMembers) View.GONE else View.VISIBLE
         binding.recyclerStrategyMembers.visibility = if (hasMembers) View.VISIBLE else View.GONE
 
-        val sortedMembers = StrategySnapshot.sortMembersForDisplay(snap.members)
+        ensureMemberGroupNamesLoaded(snap.members)
+        val sortMode = if (sortByLatency) {
+            StrategySnapshot.MemberDisplaySort.LATENCY_ASC
+        } else {
+            StrategySnapshot.MemberDisplaySort.DEFAULT_ORDER
+        }
+        val effectiveMode = snap.selectionMode.ifBlank { snap.strategyType }
+        val sortedMembers = StrategySnapshot.sortMembersForDisplay(snap.members, sortMode, effectiveMode)
         val previousMembers = memberAdapter.currentList
         memberAdapter.submitList(sortedMembers)
         if (hasMembers && previousMembers == sortedMembers) {
             memberAdapter.notifyItemRangeChanged(0, sortedMembers.size, PAYLOAD_TIME)
         }
-        invalidateOptionsMenu()
+    }
+
+    private fun ensureMemberGroupNamesLoaded(members: List<StrategyMemberSnapshot>) {
+        val profileIds = members.mapNotNull { it.profileId.takeIf { id -> id > 0L } }.toSet()
+        if (profileIds.isEmpty() || loadedGroupProfileIds.containsAll(profileIds)) return
+        groupNamesJob?.cancel()
+        groupNamesJob = lifecycleScope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                val groupMap = runCatching { SagerDatabase.groupDao.allGroups() }
+                    .getOrDefault(emptyList())
+                    .filter { !it.ungrouped }
+                    .associate { it.id to it.displayName() }
+                val entities = runCatching { SagerDatabase.proxyDao.getEntities(profileIds.toList()) }
+                    .getOrDefault(emptyList())
+                buildMap<Long, String> {
+                    for (entity in entities) {
+                        val groupName = groupMap[entity.groupId]?.takeIf { it.isNotBlank() } ?: continue
+                        put(entity.id, groupName)
+                    }
+                }
+            }
+            loadedGroupProfileIds = loadedGroupProfileIds + profileIds
+            memberGroupNames = memberGroupNames + resolved
+            memberAdapter.updateGroupNames(memberGroupNames)
+        }
     }
 
     private fun updateCheckButtonState(coreChecking: Boolean) {
@@ -455,6 +521,16 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
     private class StrategyMemberAdapter(
         private val onClick: (StrategyMemberSnapshot) -> Unit,
     ) : ListAdapter<StrategyMemberSnapshot, StrategyMemberAdapter.ViewHolder>(DIFF_CALLBACK) {
+
+        private var groupNameByProfileId: Map<Long, String> = emptyMap()
+
+        fun updateGroupNames(names: Map<Long, String>) {
+            if (groupNameByProfileId == names) return
+            groupNameByProfileId = names
+            if (itemCount > 0) {
+                notifyItemRangeChanged(0, itemCount, PAYLOAD_GROUP_META)
+            }
+        }
 
         companion object {
             private val DIFF_CALLBACK = object : DiffUtil.ItemCallback<StrategyMemberSnapshot>() {
@@ -496,6 +572,8 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
                 } else {
                     binding.textMemberBadge.visibility = View.GONE
                 }
+
+                bindGroupOnly(item)
 
                 val subtitleKind = StrategySnapshot.resolveMemberSubtitleKind(item)
                 val fluctuationText = if (StrategySnapshot.shouldShowPartialFailureWarning(item)) {
@@ -566,6 +644,17 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
                 binding.rowRoot.setOnClickListener { onClick(item) }
             }
 
+            fun bindGroupOnly(item: StrategyMemberSnapshot) {
+                val groupName = groupNameByProfileId[item.profileId]?.takeIf { it.isNotBlank() }
+                if (groupName != null) {
+                    binding.textMemberGroup.visibility = View.VISIBLE
+                    binding.textMemberGroup.text = groupName
+                } else {
+                    binding.textMemberGroup.visibility = View.GONE
+                    binding.textMemberGroup.text = ""
+                }
+            }
+
             fun bindTimeOnly(item: StrategyMemberSnapshot) {
                 val context = binding.root.context
                 binding.textMemberTime.text = when {
@@ -603,8 +692,10 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
         }
 
         override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
-            if (payloads.contains(PAYLOAD_TIME) && payloads.size == 1) {
-                holder.bindTimeOnly(getItem(position))
+            if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_TIME || it == PAYLOAD_GROUP_META }) {
+                val item = getItem(position)
+                if (PAYLOAD_TIME in payloads) holder.bindTimeOnly(item)
+                if (PAYLOAD_GROUP_META in payloads) holder.bindGroupOnly(item)
                 return
             }
             super.onBindViewHolder(holder, position, payloads)

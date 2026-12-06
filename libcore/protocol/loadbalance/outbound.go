@@ -59,13 +59,23 @@ var (
 	_ adapter.OutboundGroup            = (*LoadBalance)(nil)
 	_ adapter.ConnectionHandler        = (*LoadBalance)(nil)
 	_ adapter.PacketConnectionHandler  = (*LoadBalance)(nil)
+	_ adapter.InterfaceUpdateListener  = (*LoadBalance)(nil)
 	_ adapter.Referrer                 = (*LoadBalance)(nil)
 	_ urltestPkg.StrategyGroupController = (*LoadBalance)(nil)
+)
+
+const (
+	lbMinInterfaceDebounce   = 15 * time.Second
+	lbMinWakeProbeCooldown   = 30 * time.Second
+	lbMinUrgentProbeCooldown = 10 * time.Second
 )
 
 type nodeStats struct {
 	consecutiveFails atomic.Int32
 	lastFailTime     atomic.Int64 // UnixMilli
+	noRespFails      atomic.Int32
+	lastNoRespTime   atomic.Int64 // UnixMilli
+	lastDataAtMs     atomic.Int64 // UnixMilli
 	totalDials       atomic.Int64
 	successDials     atomic.Int64
 	latencyEmaMs     atomic.Int64
@@ -96,17 +106,53 @@ func (s *nodeStats) recordDialSuccess() {
 	s.setHealthHint(healthHintAvailable)
 }
 
+func (s *nodeStats) updateLatencyEma(latencyMs int64) {
+	if latencyMs <= 0 {
+		return
+	}
+	old := s.latencyEmaMs.Load()
+	if old <= 0 {
+		s.latencyEmaMs.Store(latencyMs)
+	} else {
+		newEma := (old*8 + latencyMs*2) / 10
+		s.latencyEmaMs.Store(newEma)
+	}
+}
+
 func (s *nodeStats) recordSuccess(latencyMs int64) {
 	s.recordDialSuccess()
-	if latencyMs > 0 {
-		old := s.latencyEmaMs.Load()
-		if old <= 0 {
-			s.latencyEmaMs.Store(latencyMs)
-		} else {
-			newEma := (old*8 + latencyMs*2) / 10
-			s.latencyEmaMs.Store(newEma)
+	s.noRespFails.Store(0)
+	s.updateLatencyEma(latencyMs)
+}
+
+func (s *nodeStats) recordLiveData(nowMs int64) {
+	if s == nil || nowMs <= 0 {
+		return
+	}
+	for {
+		prev := s.lastDataAtMs.Load()
+		if nowMs <= prev {
+			return
+		}
+		if s.lastDataAtMs.CompareAndSwap(prev, nowMs) {
+			return
 		}
 	}
+}
+
+func (s *nodeStats) hasRecentLiveData(nowMs, windowMs int64) bool {
+	if s == nil || windowMs <= 0 {
+		return false
+	}
+	last := s.lastDataAtMs.Load()
+	return last > 0 && nowMs-last <= windowMs
+}
+
+func (s *nodeStats) recordTrafficSuccess(latencyMs, nowMs int64) {
+	s.consecutiveFails.Store(0)
+	s.noRespFails.Store(0)
+	s.recordLiveData(nowMs)
+	s.updateLatencyEma(latencyMs)
 }
 
 func (s *nodeStats) recordFailure() {
@@ -114,6 +160,12 @@ func (s *nodeStats) recordFailure() {
 	s.totalDials.Add(1)
 	s.lastFailTime.Store(time.Now().UnixMilli())
 	s.setHealthHint(healthHintUnavailable)
+}
+
+func (s *nodeStats) recordNoRespFailure(nowMs int64) int32 {
+	fails := s.noRespFails.Add(1)
+	s.lastNoRespTime.Store(nowMs)
+	return fails
 }
 
 const virtualNodesPerPhysicalNode = 160
@@ -212,11 +264,13 @@ func (r *consistentHashRing) getCandidates(destHash uint32, n int, isDegraded fu
 type LoadBalance struct {
 	outbound.Adapter
 	ctx                          context.Context
+	router                       adapter.Router
 	outbound                     adapter.OutboundManager
 	connection                   adapter.ConnectionManager
 	history                      *urltest.HistoryStorage
 	pause                        pause.Manager
 	pauseCallback                *list.Element[pause.Callback]
+	wakePauseCallback            *list.Element[pause.Callback]
 	logger                       log.ContextLogger
 	tags                         []string
 	strategy                     string
@@ -230,6 +284,7 @@ type LoadBalance struct {
 	interval                     time.Duration
 	tolerance                    uint16
 	idleTimeout                  time.Duration
+	stallTimeout                 time.Duration
 	interruptExternalConnections bool
 	outbounds                    []adapter.Outbound
 	counter                      uint64
@@ -253,6 +308,14 @@ type LoadBalance struct {
 	metaMu                       sync.RWMutex
 	probeMeta                    map[string]urltestPkg.ProbeMeta
 	lastCheckTime                time.Time
+	lastInterfaceAt              time.Time
+	hadRealInterfaceUpdate       bool
+	pendingInterfaceTimer        *time.Timer
+	pendingInterfaceCtx          context.Context
+	lastWakeProbeAt              time.Time
+	lastUrgentProbeAt            time.Time
+	nowFn                        func() time.Time
+	checkFn                      func(ctx context.Context)
 	checkDoneMu                  sync.Mutex
 	checkDoneCh                  chan struct{}
 }
@@ -273,6 +336,7 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
 	lb := &LoadBalance{
 		Adapter:                      outbound.NewAdapter(TypeLoadBalance, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.Outbounds),
 		ctx:                          ctx,
+		router:                       router,
 		outbound:                     service.FromContext[adapter.OutboundManager](ctx),
 		connection:                   service.FromContext[adapter.ConnectionManager](ctx),
 		history:                      service.PtrFromContext[urltest.HistoryStorage](ctx),
@@ -288,11 +352,13 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
 		interval:                     interval,
 		tolerance:                    options.Tolerance,
 		idleTimeout:                  idleTimeout,
+		stallTimeout:                 urltestPkg.DefaultFirstByteStallTimeout,
 		interruptExternalConnections: options.InterruptExistConnections,
 		interruptGroup:               interrupt.NewGroup(),
 		stickySessions:               make(map[string]stickyEntry),
 		stickyFlights:                make(map[string]*stickyFlight),
 		close:                        make(chan struct{}),
+		nowFn:                        time.Now,
 	}
 	stickyStore, err := appsticky.Open(options.StickyStorePath, options.PersistStickyByApp && options.StickyByApp)
 	if err != nil {
@@ -362,6 +428,12 @@ func (s *LoadBalance) PinOutbound(tag string) bool {
 		s.manualMu.Lock()
 		s.manualTag = ""
 		s.manualMu.Unlock()
+		if s.router != nil {
+			s.router.ResetNetwork()
+		}
+		if s.interruptExternalConnections && s.interruptGroup != nil {
+			s.interruptGroup.Interrupt(true)
+		}
 		if s.history != nil {
 			s.history.NotifyUpdated()
 		}
@@ -377,10 +449,20 @@ func (s *LoadBalance) PinOutbound(tag string) bool {
 	if foundIdx < 0 {
 		return false
 	}
+	if foundIdx < len(s.stats) && s.stats[foundIdx] != nil {
+		s.stats[foundIdx].consecutiveFails.Store(0)
+		s.stats[foundIdx].noRespFails.Store(0)
+	}
 	s.manualMu.Lock()
 	s.manualTag = tag
 	s.manualMu.Unlock()
 	s.lastSelectedIdx.Store(int32(foundIdx))
+	if s.router != nil {
+		s.router.ResetNetwork()
+	}
+	if s.interruptExternalConnections && s.interruptGroup != nil {
+		s.interruptGroup.Interrupt(true)
+	}
 	if s.history != nil {
 		s.history.NotifyUpdated()
 	}
@@ -452,16 +534,24 @@ func (s *LoadBalance) URLTest(ctx context.Context) (map[string]uint16, error) {
 	result, meta := urltestPkg.URLTestOutboundsWithMeta(ctx, s.outbound, s.history, s.logger, s.outbounds, s.link, s.interval, true)
 	urltestPkg.MergeProbeMeta(&s.metaMu, &s.probeMeta, meta)
 	s.metaMu.Lock()
-	s.lastCheckTime = time.Now()
+	s.lastCheckTime = s.now()
 	s.metaMu.Unlock()
 	for i, detour := range s.outbounds {
+		if detour == nil {
+			continue
+		}
 		tag := detour.Tag()
 		if delay, ok := result[tag]; ok && delay > 0 {
 			if i < len(s.stats) && s.stats[i] != nil {
 				s.stats[i].recordSuccess(int64(delay))
 			}
-		} else if i < len(s.stats) && s.stats[i] != nil {
+		} else if len(result) > 0 && i < len(s.stats) && s.stats[i] != nil {
 			s.stats[i].setHealthHint(healthHintUnavailable)
+			s.stats[i].recordFailure()
+			if s.stats[i].consecutiveFails.Load() >= 2 {
+				s.invalidateStickyForNode(i)
+				s.resetFailedOutbound(i)
+			}
 		}
 	}
 	return result, nil
@@ -514,10 +604,182 @@ func (s *LoadBalance) isLeastPing() bool {
 	return s.strategy == "leastPing" || s.strategy == "least_ping"
 }
 
-func (s *LoadBalance) CheckOutbounds() {
-	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
+func (s *LoadBalance) now() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+func (s *LoadBalance) isClosed() bool {
+	if s.close == nil {
+		return false
+	}
+	select {
+	case <-s.close:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *LoadBalance) runCheck(ctx context.Context) {
+	if ctx == nil {
+		ctx = s.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+	}
+	if s.checkFn != nil {
+		s.checkFn(ctx)
+		return
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	_, _ = s.URLTest(ctx)
+	_, _ = s.URLTest(checkCtx)
+}
+
+func (s *LoadBalance) CheckOutbounds() {
+	s.runCheck(s.ctx)
+}
+
+func (s *LoadBalance) invalidateStickyForNode(idx int) {
+	s.stickyMu.Lock()
+	defer s.stickyMu.Unlock()
+	for k, v := range s.stickySessions {
+		if v.nodeIdx == idx {
+			delete(s.stickySessions, k)
+		}
+	}
+}
+
+func (s *LoadBalance) resetFailedOutbound(idx int) {
+	if idx < 0 || idx >= len(s.outbounds) || s.outbounds[idx] == nil {
+		return
+	}
+	urltestPkg.ResetFailedOutbound(s.ctx, s.outbounds[idx])
+}
+
+func (s *LoadBalance) triggerUrgentCheck() bool {
+	now := s.now()
+	s.access.Lock()
+	if !s.started || s.isClosed() {
+		s.access.Unlock()
+		return false
+	}
+	if !s.lastUrgentProbeAt.IsZero() && now.Sub(s.lastUrgentProbeAt) < lbMinUrgentProbeCooldown {
+		s.access.Unlock()
+		return false
+	}
+	s.lastUrgentProbeAt = now
+	s.access.Unlock()
+	go s.CheckOutbounds()
+	return true
+}
+
+const lbLiveDataStallExemptMs int64 = 6000
+
+func (s *LoadBalance) onNodePassiveFailure(idx int) {
+	nowMs := s.now().UnixMilli()
+	if idx >= 0 && idx < len(s.stats) && s.stats[idx] != nil {
+		if s.stats[idx].hasRecentLiveData(nowMs, lbLiveDataStallExemptMs) {
+			return
+		}
+		fails := s.stats[idx].recordNoRespFailure(nowMs)
+		if fails >= 2 {
+			s.invalidateStickyForNode(idx)
+			s.resetFailedOutbound(idx)
+			if s.router != nil {
+				s.router.ResetNetwork()
+			}
+			s.triggerUrgentCheck()
+		}
+	}
+}
+
+func (s *LoadBalance) onNodePassiveStall(idx int) {
+	if idx < 0 || idx >= len(s.stats) || s.stats[idx] == nil {
+		return
+	}
+	if s.stats[idx].hasRecentLiveData(s.now().UnixMilli(), lbLiveDataStallExemptMs) {
+		return
+	}
+	s.triggerUrgentCheck()
+}
+
+func (s *LoadBalance) InterfaceUpdated(ctx context.Context) {
+	now := s.now()
+	s.access.Lock()
+	if !s.started || s.isClosed() {
+		s.access.Unlock()
+		return
+	}
+	if !s.lastInterfaceAt.IsZero() && now.Sub(s.lastInterfaceAt) < lbMinInterfaceDebounce {
+		paused := s.pause != nil && s.pause.IsPaused()
+		if paused || s.hadRealInterfaceUpdate {
+			remaining := lbMinInterfaceDebounce - now.Sub(s.lastInterfaceAt)
+			if remaining < 50*time.Millisecond {
+				remaining = 50 * time.Millisecond
+			}
+			s.pendingInterfaceCtx = ctx
+			if s.pendingInterfaceTimer == nil {
+				s.pendingInterfaceTimer = time.AfterFunc(remaining, func() {
+					s.access.Lock()
+					if !s.started || s.isClosed() {
+						s.pendingInterfaceTimer = nil
+						s.pendingInterfaceCtx = nil
+						s.access.Unlock()
+						return
+					}
+					s.pendingInterfaceTimer = nil
+					deferredCtx := s.ctx
+					if deferredCtx == nil {
+						deferredCtx = s.pendingInterfaceCtx
+					}
+					s.pendingInterfaceCtx = nil
+					s.lastInterfaceAt = s.now()
+					s.hadRealInterfaceUpdate = true
+					s.access.Unlock()
+					s.runCheck(deferredCtx)
+				})
+			}
+		}
+		s.access.Unlock()
+		return
+	}
+	if s.pendingInterfaceTimer != nil {
+		s.pendingInterfaceTimer.Stop()
+		s.pendingInterfaceTimer = nil
+	}
+	s.pendingInterfaceCtx = nil
+	s.lastInterfaceAt = now
+	s.hadRealInterfaceUpdate = true
+	baseCtx := s.ctx
+	if baseCtx == nil {
+		baseCtx = ctx
+	}
+	s.access.Unlock()
+	go s.runCheck(baseCtx)
+}
+
+func (s *LoadBalance) OnDeviceWake() bool {
+	now := s.now()
+	lastCheck := s.LastCheckTime()
+	s.access.Lock()
+	if !s.started || s.isClosed() {
+		s.access.Unlock()
+		return false
+	}
+	if (!s.lastWakeProbeAt.IsZero() && now.Sub(s.lastWakeProbeAt) < lbMinWakeProbeCooldown) ||
+		(!lastCheck.IsZero() && now.Sub(lastCheck) < lbMinWakeProbeCooldown) {
+		s.access.Unlock()
+		return false
+	}
+	s.lastWakeProbeAt = now
+	baseCtx := s.ctx
+	s.access.Unlock()
+	go s.runCheck(baseCtx)
+	return true
 }
 
 func (s *LoadBalance) PerformUpdateCheck() {
@@ -596,7 +858,15 @@ func (s *LoadBalance) Start(stage adapter.StartStage, scope *adapter.Scope) erro
 	case adapter.StartStateStarted:
 		s.access.Lock()
 		s.started = true
-		s.lastActive.Store(time.Now())
+		s.lastActive.Store(s.now())
+		s.lastInterfaceAt = s.now()
+		if s.pause != nil && s.wakePauseCallback == nil {
+			s.wakePauseCallback = s.pause.RegisterCallback(func(event int) {
+				if event == pause.EventDeviceWake || event == pause.EventNetworkWake {
+					go s.OnDeviceWake()
+				}
+			})
+		}
 		if s.interval > 0 && s.isLeastPing() {
 			go s.CheckOutbounds()
 		}
@@ -607,15 +877,21 @@ func (s *LoadBalance) Start(stage adapter.StartStage, scope *adapter.Scope) erro
 }
 
 func (s *LoadBalance) Close() error {
+	var pauseCb, wakeCb *list.Element[pause.Callback]
 	s.access.Lock()
+	if s.pendingInterfaceTimer != nil {
+		s.pendingInterfaceTimer.Stop()
+		s.pendingInterfaceTimer = nil
+	}
+	s.pendingInterfaceCtx = nil
 	if s.ticker != nil {
 		s.ticker.Stop()
 		s.ticker = nil
-		if s.pause != nil && s.pauseCallback != nil {
-			s.pause.UnregisterCallback(s.pauseCallback)
-			s.pauseCallback = nil
-		}
+		pauseCb = s.pauseCallback
+		s.pauseCallback = nil
 	}
+	wakeCb = s.wakePauseCallback
+	s.wakePauseCallback = nil
 	if s.close != nil {
 		select {
 		case <-s.close:
@@ -624,6 +900,14 @@ func (s *LoadBalance) Close() error {
 		}
 	}
 	s.access.Unlock()
+	if s.pause != nil {
+		if pauseCb != nil {
+			s.pause.UnregisterCallback(pauseCb)
+		}
+		if wakeCb != nil {
+			s.pause.UnregisterCallback(wakeCb)
+		}
+	}
 	if s.interruptGroup != nil {
 		s.interruptGroup.Interrupt(true)
 	}
@@ -850,7 +1134,7 @@ func (s *LoadBalance) setStickySession(key string, nodeIdx int) {
 	if key == "" || nodeIdx < 0 || nodeIdx >= len(s.outbounds) {
 		return
 	}
-	now := time.Now().UnixMilli()
+	now := s.now().UnixMilli()
 	s.stickyMu.Lock()
 	defer s.stickyMu.Unlock()
 	s.setStickySessionLocked(key, nodeIdx, now)
@@ -893,13 +1177,18 @@ func (s *LoadBalance) isNodeDegraded(idx int, now int64) bool {
 	if idx < 0 || idx >= len(s.stats) || s.stats[idx] == nil {
 		return false
 	}
-	stats := s.stats[idx]
-	if stats.healthHint.Load() == healthHintUnavailable && stats.healthHintUntil.Load() > now {
+	st := s.stats[idx]
+	if st.healthHint.Load() == healthHintUnavailable && st.healthHintUntil.Load() > now {
 		return true
 	}
-	fails := stats.consecutiveFails.Load()
-	lastFail := stats.lastFailTime.Load()
-	return fails >= 2 && now-lastFail < 10_000
+	fails := st.consecutiveFails.Load()
+	lastFail := st.lastFailTime.Load()
+	if fails >= 2 && now-lastFail < 10_000 {
+		return true
+	}
+	noResp := st.noRespFails.Load()
+	lastNoResp := st.lastNoRespTime.Load()
+	return noResp >= 2 && now-lastNoResp < 30_000
 }
 
 func (s *LoadBalance) healthPriority(idx int, now int64) int {
@@ -959,7 +1248,7 @@ func (s *LoadBalance) candidateIndices(ctx context.Context, dest M.Socksaddr) []
 	for i := 0; i < n; i++ {
 		indices[i] = i
 	}
-	now := time.Now().UnixMilli()
+	now := s.now().UnixMilli()
 
 	var result []int
 	switch s.strategy {
@@ -1277,8 +1566,35 @@ func (c *trackedConn) SyscallConn() (syscall.RawConn, error) {
 	return syscallConn.SyscallConn()
 }
 
+func (s *LoadBalance) recordDialOutcomeSuccess(ctx context.Context, idx int, destination M.Socksaddr) {
+	s.lastSelectedIdx.Store(int32(idx))
+	if idx < len(s.stats) && s.stats[idx] != nil {
+		s.stats[idx].recordDialSuccess()
+	}
+	if s.isStickyEnabled() {
+		// MyBox: session key is the app key under stickyByApp (destination
+		// key only for consistent_hash), and app bindings persist when the
+		// persist switch is on. Upstream used destinationKey unconditionally.
+		if sessionKey := s.stickySessionKey(ctx, destination); sessionKey != "" {
+			s.setStickySession(sessionKey, idx)
+			s.persistAppStickyBinding(sessionKey, idx)
+		}
+	}
+}
+
+func (s *LoadBalance) recordDialOutcomeFailure(idx int) {
+	if idx < len(s.stats) && s.stats[idx] != nil {
+		s.stats[idx].recordFailure()
+		if s.stats[idx].consecutiveFails.Load() >= 2 {
+			s.invalidateStickyForNode(idx)
+			s.resetFailedOutbound(idx)
+		}
+	}
+}
+
 func (s *LoadBalance) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
 	destination = urltestPkg.RewriteSniffedDestination(ctx, destination)
+	ctx = urltestPkg.MarkSniffOverrideConsumed(ctx)
 	s.Touch()
 	// test3: app-sticky singleflight — serialise same-app dials before
 	// candidate selection so concurrent dials share one bound member.
@@ -1350,22 +1666,18 @@ func (s *LoadBalance) DialContext(ctx context.Context, network string, destinati
 			// A cancelled sticky leader whose outbound ignored cancellation
 			// must not return a live connection or overwrite the newer binding.
 			if stickyKey != "" && ctx.Err() != nil {
-				conn.Close()
+				if conn != nil {
+					conn.Close()
+				}
 				return nil, ctx.Err()
 			}
-			s.lastSelectedIdx.Store(int32(idx))
+			s.recordDialOutcomeSuccess(ctx, idx, destination)
 			adapter.RecordActiveOutbound(ctx, candidate.Tag())
-			if idx < len(s.stats) && s.stats[idx] != nil {
-				s.stats[idx].recordDialSuccess()
-			}
 			if stickyFlight != nil {
 				s.finishStickyDial(stickyKey, stickyFlight, idx)
-				s.persistAppStickyBinding(stickyKey, idx)
-			} else if s.isStickyEnabled() {
-				if sessionKey := s.stickySessionKey(ctx, destination); sessionKey != "" {
-					s.setStickySession(sessionKey, idx)
-					s.persistAppStickyBinding(sessionKey, idx)
-				}
+			}
+			if conn == nil {
+				return nil, nil
 			}
 			if (s.strategy == "leastLoad" || s.strategy == "least_load") && idx < len(s.activeConns) && s.activeConns[idx] != nil {
 				s.activeConns[idx].Add(1)
@@ -1379,11 +1691,25 @@ func (s *LoadBalance) DialContext(ctx context.Context, network string, destinati
 					},
 				}
 			}
+			nodeIdx := idx
+			pc := urltestPkg.NewPassiveConn(conn, func(ttfb time.Duration) {
+				if nodeIdx >= 0 && nodeIdx < len(s.stats) && s.stats[nodeIdx] != nil {
+					s.stats[nodeIdx].recordTrafficSuccess(ttfb.Milliseconds(), s.now().UnixMilli())
+				}
+			}, func() {
+				s.onNodePassiveFailure(nodeIdx)
+			}, func() {
+				s.onNodePassiveStall(nodeIdx)
+			}, s.stallTimeout, s.nowFn)
+			pc.SetOnActivity(func(_ int) {
+				if nodeIdx >= 0 && nodeIdx < len(s.stats) && s.stats[nodeIdx] != nil {
+					s.stats[nodeIdx].recordLiveData(s.now().UnixMilli())
+				}
+			})
+			conn = pc
 			return s.interruptGroup.NewConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
 		}
-		if idx < len(s.stats) && s.stats[idx] != nil {
-			s.stats[idx].recordFailure()
-		}
+		s.recordDialOutcomeFailure(idx)
 		lastErr = err
 	}
 	return nil, lastErr
@@ -1430,6 +1756,7 @@ func (c *trackedPacketConn) SyscallConn() (syscall.RawConn, error) {
 func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 	origDest := destination
 	destination = urltestPkg.RewriteSniffedDestination(ctx, destination)
+	ctx = urltestPkg.MarkSniffOverrideConsumed(ctx)
 	s.Touch()
 	// test3: app-sticky singleflight — serialise same-app dials before
 	// candidate selection so concurrent dials share one bound member.
@@ -1507,22 +1834,18 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
 			// See DialContext: a cancelled sticky leader must not return a
 			// live connection or overwrite the newer binding.
 			if stickyKey != "" && ctx.Err() != nil {
-				conn.Close()
+				if conn != nil {
+					conn.Close()
+				}
 				return nil, ctx.Err()
 			}
-			s.lastSelectedIdx.Store(int32(idx))
+			s.recordDialOutcomeSuccess(ctx, idx, destination)
 			adapter.RecordActiveOutbound(ctx, candidate.Tag())
-			if idx < len(s.stats) && s.stats[idx] != nil {
-				s.stats[idx].recordDialSuccess()
-			}
 			if stickyFlight != nil {
 				s.finishStickyDial(stickyKey, stickyFlight, idx)
-				s.persistAppStickyBinding(stickyKey, idx)
-			} else if s.isStickyEnabled() {
-				if sessionKey := s.stickySessionKey(ctx, destination); sessionKey != "" {
-					s.setStickySession(sessionKey, idx)
-					s.persistAppStickyBinding(sessionKey, idx)
-				}
+			}
+			if conn == nil {
+				return nil, nil
 			}
 			if (s.strategy == "leastLoad" || s.strategy == "least_load") && idx < len(s.activeConns) && s.activeConns[idx] != nil {
 				s.activeConns[idx].Add(1)
@@ -1536,11 +1859,23 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
 					},
 				}
 			}
+			nodeIdx := idx
+			// Monitor UDP TTFB and active byte flow without treating one-way/fallback packet closes
+			// as node blackhole failures.
+			ppc := urltestPkg.NewPassivePacketConn(conn, func(ttfb time.Duration) {
+				if nodeIdx >= 0 && nodeIdx < len(s.stats) && s.stats[nodeIdx] != nil {
+					s.stats[nodeIdx].recordTrafficSuccess(ttfb.Milliseconds(), s.now().UnixMilli())
+				}
+			}, nil, nil, 0, s.nowFn)
+			ppc.SetOnActivity(func(_ int) {
+				if nodeIdx >= 0 && nodeIdx < len(s.stats) && s.stats[nodeIdx] != nil {
+					s.stats[nodeIdx].recordLiveData(s.now().UnixMilli())
+				}
+			})
+			conn = ppc
 			return s.interruptGroup.NewPacketConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
 		}
-		if idx < len(s.stats) && s.stats[idx] != nil {
-			s.stats[idx].recordFailure()
-		}
+		s.recordDialOutcomeFailure(idx)
 		lastErr = err
 	}
 	return nil, lastErr

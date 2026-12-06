@@ -7,7 +7,13 @@ import (
 	"time"
 )
 
-const recentFailureWindow = 45 * time.Second
+const (
+	recentFailureWindow        = 45 * time.Second
+	flapWindow                 = 10 * time.Minute
+	flapFailCountThreshold     = 2
+	flapRecoveryPassesRequired = 2
+	flapFailbackCooldown       = 60 * time.Second
+)
 
 type memberState struct {
 	tag              string
@@ -16,6 +22,9 @@ type memberState struct {
 	checkCount       int
 	failCount        int
 	consecutiveFails int
+	consecutivePasses int
+	recentFailTimes  []time.Time
+	lastFailAt       time.Time
 	available        bool
 	lastCheckedAt    time.Time
 	lastDelay        uint16
@@ -29,8 +38,9 @@ type scorer struct {
 	cfg          normalizedConfig
 	hasTiers     bool
 	tierCount    int
-	activeTag    string
-	pinnedTag    string
+	activeTag     string
+	prevActiveTag string
+	pinnedTag     string
 	lastSwitchAt time.Time
 	switchReason string
 
@@ -91,6 +101,51 @@ func newScorer(order []string, cfg normalizedConfig) *scorer {
 	}
 }
 
+func recordFailureEventLocked(st *memberState, now time.Time) {
+	if st == nil {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	st.consecutivePasses = 0
+	st.lastFailAt = now
+	cutoff := now.Add(-flapWindow)
+	pruned := st.recentFailTimes[:0]
+	for _, ts := range st.recentFailTimes {
+		if !ts.Before(cutoff) {
+			pruned = append(pruned, ts)
+		}
+	}
+	st.recentFailTimes = append(pruned, now)
+}
+
+func (s *scorer) isFlapGatedLocked(st *memberState, now time.Time) bool {
+	if st == nil || len(st.recentFailTimes) == 0 {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cutoff := now.Add(-flapWindow)
+	pruned := st.recentFailTimes[:0]
+	for _, ts := range st.recentFailTimes {
+		if !ts.Before(cutoff) {
+			pruned = append(pruned, ts)
+		}
+	}
+	st.recentFailTimes = pruned
+	if len(st.recentFailTimes) < flapFailCountThreshold {
+		return false
+	}
+	if st.consecutivePasses < flapRecoveryPassesRequired ||
+		(!st.lastFailAt.IsZero() && now.Sub(st.lastFailAt) < flapFailbackCooldown) {
+		return true
+	}
+	st.recentFailTimes = nil
+	return false
+}
+
 func (s *scorer) recordSample(tag string, delay uint16, err error, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -108,6 +163,7 @@ func (s *scorer) recordSample(tag string, delay uint16, err error, now time.Time
 	st.lastCheckedAt = now
 	if okProbe {
 		st.consecutiveFails = 0
+		st.consecutivePasses++
 		st.available = true
 		st.lastDelay = delay
 		st.lastError = ""
@@ -116,6 +172,7 @@ func (s *scorer) recordSample(tag string, delay uint16, err error, now time.Time
 
 	st.failCount++
 	st.consecutiveFails++
+	recordFailureEventLocked(st, now)
 	if err != nil {
 		st.lastError = err.Error()
 	} else {
@@ -137,6 +194,36 @@ func (s *scorer) recordSample(tag string, delay uint16, err error, now time.Time
 	// Single probe failure marks the node unavailable immediately in latency/priority modes.
 	st.available = false
 	st.lastDelay = 0
+}
+
+func (s *scorer) recordTrafficVerified(tag string, ttfb time.Duration, now time.Time) {
+	if tag == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st, ok := s.members[tag]
+	if !ok {
+		return
+	}
+	if st.available && st.lastDelay > 0 {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	ms := ttfb.Milliseconds()
+	if ms < 1 {
+		ms = 1
+	} else if ms > 65535 {
+		ms = 65535
+	}
+	st.available = true
+	st.lastDelay = uint16(ms)
+	st.consecutiveFails = 0
+	st.lastError = ""
+	st.lastCheckedAt = now
 }
 
 func (s *scorer) sampleCounts(tag string) (total, fails int, lastDelay uint16) {
@@ -166,12 +253,17 @@ func (s *scorer) pin(tag string, now time.Time) bool {
 		return false
 	}
 	s.pinnedTag = tag
+	s.setActiveLocked(tag, "pinned", now)
+	return true
+}
+
+func (s *scorer) setActiveLocked(tag, reason string, now time.Time) {
 	if s.activeTag != tag {
+		s.prevActiveTag = s.activeTag
 		s.activeTag = tag
 		s.lastSwitchAt = now
 	}
-	s.switchReason = "pinned"
-	return true
+	s.switchReason = reason
 }
 
 func (s *scorer) pinned() string {
@@ -184,6 +276,12 @@ func (s *scorer) activeTagSnapshot() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.activeTag
+}
+
+func (s *scorer) lastTransition() (prevTag, activeTag, reason string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.prevActiveTag, s.activeTag, s.switchReason
 }
 
 func (s *scorer) isCurrentActiveHealthy() bool {
@@ -285,9 +383,7 @@ func (s *scorer) restorePersisted(activeTag string, delays map[string]uint16, no
 	}
 	if activeTag != "" {
 		if st, ok := s.members[activeTag]; ok && (st.available || len(delays) == 0) {
-			s.activeTag = activeTag
-			s.lastSwitchAt = now
-			s.switchReason = "cached resume"
+			s.setActiveLocked(activeTag, "cached resume", now)
 			restoredAny = true
 		}
 	}
@@ -354,11 +450,7 @@ func (s *scorer) evaluateLocked(now time.Time) (string, string, bool, bool) {
 	if s.pinnedTag != "" {
 		if _, ok := s.members[s.pinnedTag]; ok {
 			changed := s.activeTag != s.pinnedTag
-			if changed {
-				s.activeTag = s.pinnedTag
-				s.lastSwitchAt = now
-			}
-			s.switchReason = "pinned"
+			s.setActiveLocked(s.pinnedTag, "pinned", now)
 			return s.activeTag, s.switchReason, changed, false
 		}
 	}
@@ -390,8 +482,9 @@ func (s *scorer) evaluateLocked(now time.Time) (string, string, bool, bool) {
 
 func (s *scorer) evaluateFallbackLocked(now time.Time, items []scoredEntryRef, current *scoredEntryRef) (string, string, bool, bool) {
 	var firstHealthy *scoredEntryRef
+	skipFlap := current != nil && current.available
 	for i := range items {
-		if items[i].available {
+		if items[i].available && (!skipFlap || items[i].st.tag == current.st.tag || !s.isFlapGatedLocked(items[i].st, now)) {
 			firstHealthy = &items[i]
 			break
 		}
@@ -401,9 +494,7 @@ func (s *scorer) evaluateFallbackLocked(now time.Time, items []scoredEntryRef, c
 	}
 
 	if current == nil || s.activeTag == "" {
-		s.activeTag = firstHealthy.st.tag
-		s.lastSwitchAt = now
-		s.switchReason = "fallback select"
+		s.setActiveLocked(firstHealthy.st.tag, "fallback select", now)
 		return s.activeTag, s.switchReason, true, false
 	}
 
@@ -412,16 +503,12 @@ func (s *scorer) evaluateFallbackLocked(now time.Time, items []scoredEntryRef, c
 	}
 
 	if !current.available {
-		s.activeTag = firstHealthy.st.tag
-		s.lastSwitchAt = now
-		s.switchReason = "fallback failover"
+		s.setActiveLocked(firstHealthy.st.tag, "fallback failover", now)
 		return s.activeTag, s.switchReason, true, false
 	}
 
 	if s.cfg.fallbackAutoRevert && firstHealthy.st.index < current.st.index {
-		s.activeTag = firstHealthy.st.tag
-		s.lastSwitchAt = now
-		s.switchReason = "fallback auto-revert"
+		s.setActiveLocked(firstHealthy.st.tag, "fallback auto-revert", now)
 		return s.activeTag, s.switchReason, true, true
 	}
 
@@ -433,8 +520,9 @@ func (s *scorer) evaluatePriorityLocked(now time.Time, items []scoredEntryRef, c
 		return s.evaluatePriorityTieredLocked(now, items, current)
 	}
 	var firstHealthy *scoredEntryRef
+	skipFlap := current != nil && current.available
 	for i := range items {
-		if items[i].available {
+		if items[i].available && (!skipFlap || items[i].st.tag == current.st.tag || !s.isFlapGatedLocked(items[i].st, now)) {
 			firstHealthy = &items[i]
 			break
 		}
@@ -445,9 +533,7 @@ func (s *scorer) evaluatePriorityLocked(now time.Time, items []scoredEntryRef, c
 	}
 
 	if current == nil || s.activeTag == "" {
-		s.activeTag = firstHealthy.st.tag
-		s.lastSwitchAt = now
-		s.switchReason = "priority select"
+		s.setActiveLocked(firstHealthy.st.tag, "priority select", now)
 		return s.activeTag, s.switchReason, true, false
 	}
 
@@ -456,17 +542,13 @@ func (s *scorer) evaluatePriorityLocked(now time.Time, items []scoredEntryRef, c
 	}
 
 	if !current.available {
-		s.activeTag = firstHealthy.st.tag
-		s.lastSwitchAt = now
-		s.switchReason = "priority failover"
+		s.setActiveLocked(firstHealthy.st.tag, "priority failover", now)
 		return s.activeTag, s.switchReason, true, false
 	}
 
 	// Higher-priority member is healthy: fail back immediately.
 	if firstHealthy.st.index < current.st.index {
-		s.activeTag = firstHealthy.st.tag
-		s.lastSwitchAt = now
-		s.switchReason = "priority failback"
+		s.setActiveLocked(firstHealthy.st.tag, "priority failback", now)
 		return s.activeTag, s.switchReason, true, true
 	}
 
@@ -487,11 +569,15 @@ func betterTieredFallback(a, b *scoredEntryRef) bool {
 }
 
 func (s *scorer) evaluatePriorityTieredLocked(now time.Time, items []scoredEntryRef, current *scoredEntryRef) (string, string, bool, bool) {
+	skipFlap := current != nil && current.available
 	bestTier := -1
 	var bestInTier *scoredEntryRef
 	for i := range items {
 		it := &items[i]
 		if !it.available {
+			continue
+		}
+		if skipFlap && it.st.tag != current.st.tag && s.isFlapGatedLocked(it.st, now) {
 			continue
 		}
 		t := it.st.tier
@@ -511,27 +597,21 @@ func (s *scorer) evaluatePriorityTieredLocked(now time.Time, items []scoredEntry
 			}
 		}
 		if current == nil || s.activeTag == "" {
-			s.activeTag = fallback.st.tag
-			s.lastSwitchAt = now
-			s.switchReason = "priority select"
+			s.setActiveLocked(fallback.st.tag, "priority select", now)
 			return s.activeTag, s.switchReason, true, false
 		}
 		if fallback.st.tag == current.st.tag {
 			return s.activeTag, s.switchReason, false, false
 		}
 		if !current.available && betterTieredFallback(fallback, current) {
-			s.activeTag = fallback.st.tag
-			s.lastSwitchAt = now
-			s.switchReason = "priority failover"
+			s.setActiveLocked(fallback.st.tag, "priority failover", now)
 			return s.activeTag, s.switchReason, true, false
 		}
 		return s.activeTag, s.switchReason, false, false
 	}
 
 	if current == nil || s.activeTag == "" {
-		s.activeTag = bestInTier.st.tag
-		s.lastSwitchAt = now
-		s.switchReason = "priority select"
+		s.setActiveLocked(bestInTier.st.tag, "priority select", now)
 		return s.activeTag, s.switchReason, true, false
 	}
 
@@ -540,17 +620,13 @@ func (s *scorer) evaluatePriorityTieredLocked(now time.Time, items []scoredEntry
 	}
 
 	if !current.available {
-		s.activeTag = bestInTier.st.tag
-		s.lastSwitchAt = now
-		s.switchReason = "priority failover"
+		s.setActiveLocked(bestInTier.st.tag, "priority failover", now)
 		return s.activeTag, s.switchReason, true, false
 	}
 
 	// Higher tier has a healthy node: fail back immediately.
 	if bestTier < current.st.tier {
-		s.activeTag = bestInTier.st.tag
-		s.lastSwitchAt = now
-		s.switchReason = "priority failback"
+		s.setActiveLocked(bestInTier.st.tag, "priority failback", now)
 		return s.activeTag, s.switchReason, true, true
 	}
 
@@ -558,9 +634,7 @@ func (s *scorer) evaluatePriorityTieredLocked(now time.Time, items []scoredEntry
 		if current.delay > 0 && int(current.delay)-int(bestInTier.delay) <= int(s.cfg.tolerance) {
 			return s.activeTag, s.switchReason, false, false
 		}
-		s.activeTag = bestInTier.st.tag
-		s.lastSwitchAt = now
-		s.switchReason = "tier best available"
+		s.setActiveLocked(bestInTier.st.tag, "tier best available", now)
 		return s.activeTag, s.switchReason, true, false
 	}
 
@@ -568,9 +642,10 @@ func (s *scorer) evaluatePriorityTieredLocked(now time.Time, items []scoredEntry
 }
 
 func (s *scorer) evaluateLatencyLocked(now time.Time, items []scoredEntryRef, current *scoredEntryRef) (string, string, bool, bool) {
+	skipFlap := current != nil && current.available
 	healthy := make([]scoredEntryRef, 0, len(items))
 	for _, it := range items {
-		if it.available {
+		if it.available && (!skipFlap || it.st.tag == current.st.tag || !s.isFlapGatedLocked(it.st, now)) {
 			healthy = append(healthy, it)
 		}
 	}
@@ -599,9 +674,7 @@ func (s *scorer) evaluateLatencyLocked(now time.Time, items []scoredEntryRef, cu
 	}
 
 	if current == nil || s.activeTag == "" {
-		s.activeTag = best.st.tag
-		s.lastSwitchAt = now
-		s.switchReason = "best available"
+		s.setActiveLocked(best.st.tag, "best available", now)
 		return s.activeTag, s.switchReason, true, false
 	}
 
@@ -616,13 +689,11 @@ func (s *scorer) evaluateLatencyLocked(now time.Time, items []scoredEntryRef, cu
 		}
 	}
 
-	s.activeTag = best.st.tag
-	s.lastSwitchAt = now
+	reason := "best available"
 	if !current.available {
-		s.switchReason = "failover"
-	} else {
-		s.switchReason = "best available"
+		reason = "failover"
 	}
+	s.setActiveLocked(best.st.tag, reason, now)
 	return s.activeTag, s.switchReason, true, false
 }
 
@@ -650,6 +721,7 @@ func (s *scorer) switchFromConnectionFailure(
 	if now.IsZero() {
 		now = time.Now()
 	}
+	recordFailureEventLocked(s.members[failedTag], now)
 
 	threshold := s.failureThresholdLocked()
 	type cand struct {
@@ -717,9 +789,7 @@ func (s *scorer) switchFromConnectionFailure(
 	if chosen == "" || chosen == s.activeTag {
 		return false
 	}
-	s.activeTag = chosen
-	s.lastSwitchAt = now
-	s.switchReason = reason
+	s.setActiveLocked(chosen, reason, now)
 	return true
 }
 
@@ -757,9 +827,7 @@ func (s *scorer) promoteRecoveredNode(
 	st.consecutiveFails = 0
 	st.lastError = ""
 	st.available = true
-	s.activeTag = tag
-	s.lastSwitchAt = now
-	s.switchReason = "dial recovered"
+	s.setActiveLocked(tag, "dial recovered", now)
 	return true
 }
 
@@ -852,9 +920,7 @@ func (s *scorer) advanceRotation(now time.Time, passive *passiveTracker) string 
 	s.lastRotateAt = now
 	chosen := pool[s.rotationIndex]
 	if chosen != s.activeTag {
-		s.activeTag = chosen
-		s.lastSwitchAt = now
-		s.switchReason = "rotation"
+		s.setActiveLocked(chosen, "rotation", now)
 	}
 	return chosen
 }
@@ -890,9 +956,7 @@ func (s *scorer) pickConnectionCarrierLocked(now time.Time, passive *passiveTrac
 		s.rotationIndex = (s.rotationIndex + 1) % len(pool)
 		s.lastRotateAt = now
 		if pool[s.rotationIndex] != s.activeTag {
-			s.activeTag = pool[s.rotationIndex]
-			s.lastSwitchAt = now
-			s.switchReason = "rotation"
+			s.setActiveLocked(pool[s.rotationIndex], "rotation", now)
 		}
 	}
 	return pool[s.rotationIndex%len(pool)]

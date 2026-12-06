@@ -166,42 +166,41 @@ class BalancerMemberResolverTest {
     }
 
     @Test
-    fun countryFilterMatchesIsoCodesFlagsAndKeywordsWithoutFalsePositives() {
+    fun legacyCountryFilterAndMatchModeAreIgnoredWithoutFilteringNodes() {
         val nodes = listOf(
-            socksEntity(1L, 10L, "🇩🇪 Frankfurt 01"),
-            socksEntity(2L, 10L, "Amsterdam-NL-02"),
-            socksEntity(3L, 10L, "🇯🇵 Tokyo Premium"),
-            socksEntity(4L, 10L, "Australia 01"), // contains "us" as substring, must not match US
-            socksEntity(5L, 10L, "London UK 01"),
-            socksEntity(6L, 10L, "🇵🇱 Warsaw 01"),
-            socksEntity(7L, 10L, "🇺🇸 Los Angeles 01"),
+            socksEntity(1L, 10L, "GPON01"),
+            socksEntity(2L, 10L, "日本🇯🇵01"),
+            socksEntity(3L, 10L, "HK-CrossBorder"),
+            socksEntity(4L, 10L, "🇺🇸 Los Angeles 01"),
         )
         val result = BalancerMemberResolver.resolve(
             spec = BalancerMemberResolver.FilterSpec(
                 balancerType = BalancerBean.TYPE_GROUP,
                 targetGroupIds = listOf(10L),
                 explicitProxyIds = emptyList(),
-                countryFilter = "DE, nl; 日本 GB PL",
-            ),
-            groupProfilesProvider = { nodes },
-            entitiesByIdsProvider = { emptyList() },
-            isGroupDisabled = { false },
-        )
-        assertEquals(listOf(1L, 2L, 3L, 5L, 6L), result.members.map { it.id })
-        assertEquals(5, result.matchedCandidateCount)
-
-        val usOnly = BalancerMemberResolver.resolve(
-            spec = BalancerMemberResolver.FilterSpec(
-                balancerType = BalancerBean.TYPE_GROUP,
-                targetGroupIds = listOf(10L),
-                explicitProxyIds = emptyList(),
                 countryFilter = "US",
+                countryMatchMode = BalancerBean.COUNTRY_MATCH_IP,
             ),
             groupProfilesProvider = { nodes },
             entitiesByIdsProvider = { emptyList() },
             isGroupDisabled = { false },
         )
-        assertEquals(listOf(7L), usOnly.members.map { it.id })
+        assertEquals(listOf(1L, 2L, 3L, 4L), result.members.map { it.id })
+        assertEquals(4, result.matchedCandidateCount)
+
+        val bean = BalancerBean().apply {
+            balancerType = BalancerBean.TYPE_GROUP
+            targetGroupIds = arrayListOf(10L)
+            countryFilter = "JP"
+            countryMatchMode = BalancerBean.COUNTRY_MATCH_NAME
+        }
+        val viaBean = BalancerMemberResolver.resolve(
+            balancer = bean,
+            groupProfilesProvider = { nodes },
+            entitiesByIdsProvider = { emptyList() },
+            isGroupDisabled = { false },
+        )
+        assertEquals(listOf(1L, 2L, 3L, 4L), viaBean.members.map { it.id })
     }
 
     @Test
@@ -343,6 +342,17 @@ class BalancerMemberResolverTest {
         )
         assertEquals(8, uncapped.members.size)
         assertEquals(listOf(4, 4, 0), uncapped.tierCounts)
+    }
+
+    @Test
+    fun configBuilderOnlyThrowsOnMainOrSelectedEmptyBalancer() {
+        val configBuilderSource = listOf(
+            File("src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt"),
+            File("app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt"),
+        ).first { it.isFile }.readText()
+
+        assertTrue(configBuilderSource.contains("EmptyUnselectedBalancerException"))
+        assertTrue(configBuilderSource.contains("isMainChain = (it.id == proxy.id)"))
     }
 
     @Test

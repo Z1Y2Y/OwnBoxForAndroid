@@ -5,6 +5,7 @@ import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.RuleEntity
 import io.nekohasekai.sagernet.utils.PackageCache
+import libcore.Libcore
 import java.io.File
 
 /**
@@ -14,7 +15,7 @@ import java.io.File
  */
 object SmartRouteRules {
 
-    /** 浏览器与通用混合型宿主应用：不在应用层一刀切锁定，放行至下层按访问的目标域名与 IP 动态分流 */
+    /** 浏览器与通用网页组件：不在应用层锁定，交由下层按域名与真实 IP 动态分流 */
     val BROWSER_AND_HYBRID_PACKAGES = setOf(
         "com.android.chrome",
         "com.chrome.beta",
@@ -64,6 +65,26 @@ object SmartRouteRules {
         "com.android.webview",
         "idm.internet.download.manager",
         "idm.internet.download.manager.plus"
+    )
+
+    /** 国际版/海外发行版国内厂商应用：不归入中国大陆直连，交由海外规则或下层域名动态分流 */
+    private val INTERNATIONAL_CN_EXCLUDED_PACKAGES = setOf(
+        "com.bilibili.app.in",
+        "cn.wps.moffice_eng"
+    )
+
+    /** 含站外网页/跨境内容的混合型国内内容与社交应用：智能分流下不在应用层强制直连，交由域名与真实 IP 动态分流（分应用代理手动选择除外） */
+    val HYBRID_CONTENT_PACKAGES = setOf(
+        "com.tencent.mm",
+        "com.tencent.mobileqq",
+        "com.tencent.tim",
+        "com.xingin.xhs",
+        "com.zhihu.android",
+        "com.sina.weibo",
+        "com.sina.weibolite",
+        "com.coolapk.market",
+        "tv.danmaku.bili",
+        "com.douban.frodo"
     )
 
     /** 系统底层核心组件：不参与应用层强绑 */
@@ -186,7 +207,7 @@ object SmartRouteRules {
         "com.supercell."
     )
 
-    /** 中国大陆核心本土应用白名单 */
+    /** 中国大陆核心本土应用白名单（保留供分应用代理识别使用；混合内容应用由 HYBRID_CONTENT_PACKAGES 控制在智能分流中放行） */
     private val CN_EXPLICIT_PACKAGES = setOf(
         "com.tencent.mm",
         "com.tencent.mobileqq",
@@ -210,7 +231,6 @@ object SmartRouteRules {
         "com.jingdong.app.mall",
         "com.xunmeng.pinduoduo",
         "tv.danmaku.bili",
-        "com.bilibili.app.in",
         "com.ss.android.ugc.aweme",
         "com.ss.android.ugc.aweme.lite",
         "com.ss.android.article.news",
@@ -258,8 +278,7 @@ object SmartRouteRules {
         "com.hunantv.imgo.activity",
         "com.wudaokou.hippo",
         "com.achievo.vipshop",
-        "com.yinxiang",
-        "cn.wps.moffice_eng"
+        "com.yinxiang"
     )
 
     private val CN_PACKAGE_PREFIXES = listOf(
@@ -294,6 +313,40 @@ object SmartRouteRules {
         "com.oppo.",
         "com.vivo.",
         "com.bbk.",
+        "com.icbc.",
+        "com.cmbchina.",
+        "com.chinamworld.",
+        "com.abchina.",
+        "com.bankcomm.",
+        "com.cebbank.",
+        "com.pingan.",
+        "com.spdb.",
+        "com.cib.",
+        "com.ecitic.",
+        "com.cmbc.",
+        "com.psbc."
+    )
+
+    /** 智能分流专用收紧前缀：移除易误伤出海游戏/国际应用的泛厂商前缀（com.tencent./com.bytedance./com.ss.android./com.netease./OEM等） */
+    private val SMART_CN_PACKAGE_PREFIXES = listOf(
+        "cn.",
+        "com.cn.",
+        "com.alibaba.",
+        "com.taobao.",
+        "com.alipay.",
+        "com.autonavi.",
+        "com.baidu.",
+        "com.sina.",
+        "com.weibo.",
+        "com.sankuai.",
+        "com.meituan.",
+        "com.jingdong.",
+        "com.jd.",
+        "com.xunmeng.",
+        "com.youku.",
+        "com.qiyi.",
+        "com.iqiyi.",
+        "com.hunantv.",
         "com.icbc.",
         "com.cmbchina.",
         "com.chinamworld.",
@@ -468,14 +521,20 @@ object SmartRouteRules {
     ): Pair<Set<String>, Set<String>> {
         val normCountry = country.trim().lowercase().ifBlank { "cn" }
         val explicitDomestic = domesticExplicitPackages(normCountry)
-        val domesticPrefixes = domesticPackagePrefixes(normCountry)
+        val domesticPrefixes = if (normCountry == "cn") SMART_CN_PACKAGE_PREFIXES else domesticPackagePrefixes(normCountry)
 
         val resolvedForeign = LinkedHashSet<String>()
         val resolvedDomestic = LinkedHashSet<String>()
 
         if (installedPackages.isNotEmpty()) {
             for (pkg in installedPackages) {
-                if (pkg in SYSTEM_EXCLUDED_PACKAGES || pkg in BROWSER_AND_HYBRID_PACKAGES) continue
+                if (pkg in SYSTEM_EXCLUDED_PACKAGES ||
+                    pkg in BROWSER_AND_HYBRID_PACKAGES ||
+                    pkg in HYBRID_CONTENT_PACKAGES ||
+                    pkg in INTERNATIONAL_CN_EXCLUDED_PACKAGES
+                ) {
+                    continue
+                }
 
                 when {
                     pkg in CORE_FOREIGN_PACKAGES -> resolvedForeign.add(pkg)
@@ -489,14 +548,22 @@ object SmartRouteRules {
 
         // 确保核心常用应用即使在未完成全量包扫描时也有保底覆盖
         for (pkg in CORE_FOREIGN_PACKAGES) {
-            if (pkg !in SYSTEM_EXCLUDED_PACKAGES && pkg !in BROWSER_AND_HYBRID_PACKAGES) {
+            if (pkg !in SYSTEM_EXCLUDED_PACKAGES &&
+                pkg !in BROWSER_AND_HYBRID_PACKAGES &&
+                pkg !in HYBRID_CONTENT_PACKAGES
+            ) {
                 if (installedPackages.isEmpty() || pkg in installedPackages) {
                     resolvedForeign.add(pkg)
                 }
             }
         }
         for (pkg in explicitDomestic) {
-            if (pkg !in SYSTEM_EXCLUDED_PACKAGES && pkg !in BROWSER_AND_HYBRID_PACKAGES && pkg !in resolvedForeign) {
+            if (pkg !in SYSTEM_EXCLUDED_PACKAGES &&
+                pkg !in BROWSER_AND_HYBRID_PACKAGES &&
+                pkg !in HYBRID_CONTENT_PACKAGES &&
+                pkg !in INTERNATIONAL_CN_EXCLUDED_PACKAGES &&
+                pkg !in resolvedForeign
+            ) {
                 if (installedPackages.isEmpty() || pkg in installedPackages) {
                     resolvedDomestic.add(pkg)
                 }
@@ -554,17 +621,28 @@ object SmartRouteRules {
     private fun hasLocalDb(fileName: String): Boolean = runCatching {
         val extDir = SagerNet.application.getExternalFilesDir(null) ?: SagerNet.application.filesDir
         val filesDir = SagerNet.application.filesDir
+        if (File(extDir, fileName).isFile || File(filesDir, fileName).isFile) {
+            return@runCatching true
+        }
+        runCatching { Libcore.ensureGeoAssets() }
         File(extDir, fileName).isFile || File(filesDir, fileName).isFile
     }.getOrDefault(false)
 
+    private fun hasGeositeCategory(code: String, catalog: RuleSetCatalog?): Boolean {
+        if (hasLocalDb("geosite.db")) {
+            val supported = runCatching { Libcore.hasGeositeCode(code) }.getOrNull()
+            if (supported != null) return supported
+        }
+        return catalog?.urlOf("geosite:$code") != null
+    }
+
     /**
-     * 构建当前国家/地区的完整四维智能分流规则列表：
-     * 1. Google Play 与核心下载服务防误伤规则 -> 代理
-     * 2. 国外专属软件 (App) -> 代理 + 远程 DNS
-     * 3. 本国专属软件 (App) -> 直连 + 本地直连 DNS
-     * 4. 本国域名 (geosite:<country> + 核心本国域名后缀) -> 直连 + 本地直连 DNS
-     * 5. 本国 IP 段 (geoip:<country>) -> 直连
-     * 6. 其余未命中流量由 route.final 兜底走主代理节点
+     * 构建当前国家/地区的完整四层精准智能分流规则列表：
+     * 1. 私有内网域名 (geosite:private) -> 直连 + 本地 DNS
+     * 2. Google Play 商店 + 海外专属软件 + 海外明确域名库 (geosite:geolocation-!cn) -> 代理 + 远程抗污染 DNS
+     * 3. 本国专属软件 + 本国域名 (geosite:<country> + 核心本国域名后缀) -> 直连 + 本地直连 DNS
+     * 4. 本国 IP 段 (geoip:<country>) -> 直连（在 ConfigBuilder 前置按需无污染解析）
+     * 5. 其余未命中流量由 route.final 兜底走主代理节点
      */
     fun buildSmartRules(
         rawCountry: String = "cn",
@@ -574,6 +652,7 @@ object SmartRouteRules {
     ): List<RuleEntity> {
         val country = rawCountry.trim().lowercase().ifBlank { "cn" }
         val rules = ArrayList<RuleEntity>()
+        val catalog = runCatching { RuleSetCatalog.current() }.getOrNull()
 
         // Explicit force policies must precede every destination exception and automatic rule.
         val (domesticApps, foreignApps) = classifyApps(country, appPolicies = appPolicies)
@@ -602,12 +681,25 @@ object SmartRouteRules {
             )
         }
 
-        // 1. Google Play 商店专线保护（防止被 .cn 等后缀直连规则误伤）
-        rules.add(
-            RuleEntity(
-                name = "Smart-GooglePlay",
-                domains = listOf(
-                    "geosite:google-play",
+        // 1. 私有内网域名优先直连（防止局域网/公司内网域名泄漏或走远程 DNS）
+        if (hasGeositeCategory("private", catalog)) {
+            rules.add(
+                RuleEntity(
+                    name = "Smart-Private",
+                    domains = "geosite:private",
+                    outbound = -1L,
+                    enabled = true
+                )
+            )
+        }
+
+        // 2. Google Play 商店专线保护（防止被 .cn 等后缀直连规则误伤）
+        val playDomains = buildList {
+            if (hasGeositeCategory("google-play", catalog)) {
+                add("geosite:google-play")
+            }
+            addAll(
+                listOf(
                     "domain:googleapis.cn",
                     "domain:gvt1.com",
                     "domain:gvt2.com",
@@ -619,13 +711,19 @@ object SmartRouteRules {
                     "domain:android.clients.google.com",
                     "domain:xn--ngstr-lra8j.com",
                     "domain:xn--ngstr-cn-8za9o.com"
-                ).joinToString("\n"),
+                )
+            )
+        }
+        rules.add(
+            RuleEntity(
+                name = "Smart-GooglePlay",
+                domains = playDomains.joinToString("\n"),
                 outbound = 0L,
                 enabled = true
             )
         )
 
-        // 2. 应用级智能识别：国外软件走代理，本国软件走直连（浏览器与混合应用自动穿透到域名/IP 层）
+        // 3. 应用级与明确海外域名分类：混合应用放行至下层按域名/IP 动态分流
         // Automatic sets exclude explicitly forced apps (already covered by the rules above).
         val automaticForeignApps = foreignApps - forceProxyPackages
         val automaticDomesticApps = domesticApps - forceDirectPackages
@@ -634,6 +732,16 @@ object SmartRouteRules {
                 RuleEntity(
                     name = "Smart-Foreign-Apps",
                     packages = automaticForeignApps,
+                    outbound = 0L,
+                    enabled = true
+                )
+            )
+        }
+        if (country == "cn" && hasGeositeCategory("geolocation-!cn", catalog)) {
+            rules.add(
+                RuleEntity(
+                    name = "Smart-Foreign-Domains",
+                    domains = "geosite:geolocation-!cn",
                     outbound = 0L,
                     enabled = true
                 )
@@ -650,11 +758,10 @@ object SmartRouteRules {
             )
         }
 
-        // 3. 域名级智能分流：本国 GeoSite 规则集 + 本国核心域名后缀走直连与本地抗污染 DNS
-        val catalog = runCatching { RuleSetCatalog.current() }.getOrNull()
+        // 4. 本国域名级智能分流：仅在当前离线库/目录实际支持该国家代码时附加 geosite:<country>
         val domainEntries = LinkedHashSet<String>()
         val geositeTag = "geosite:$country"
-        if (catalog?.urlOf(geositeTag) != null || hasLocalDb("geosite.db")) {
+        if (hasGeositeCategory(country, catalog)) {
             domainEntries.add(geositeTag)
         }
         domesticCoreDomainSuffixes(country).forEach { suffix ->
@@ -671,7 +778,7 @@ object SmartRouteRules {
             )
         }
 
-        // 4. IP 级智能分流：本国 GeoIP 地址段走直连
+        // 5. 本国 GeoIP 地址段兜底直连（未知长尾域名在 ConfigBuilder 内先通过无污染 DNS 解析真实 IP）
         val ipEntries = LinkedHashSet<String>()
         val geoipTag = "geoip:$country"
         if (catalog?.urlOf(geoipTag) != null || hasLocalDb("geoip.db")) {

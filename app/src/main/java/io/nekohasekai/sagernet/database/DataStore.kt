@@ -469,6 +469,7 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var serverEncryption by profileCacheStore.string(Key.SERVER_ENCRYPTION)
     var serverALPN by profileCacheStore.string(Key.SERVER_ALPN)
     var serverCertificates by profileCacheStore.string(Key.SERVER_CERTIFICATES)
+    var serverPinSha256 by profileCacheStore.string(Key.SERVER_PIN_SHA256)
     var serverMTU by profileCacheStore.stringToInt(Key.SERVER_MTU)
     var serverHeaders by profileCacheStore.string(Key.SERVER_HEADERS)
     var serverAllowInsecure by profileCacheStore.boolean(Key.SERVER_ALLOW_INSECURE)
@@ -532,6 +533,7 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var balancerBalanceMode by profileCacheStore.string("balancerBalanceMode") { "timed_rotation" }
     var balancerBalanceIntervalSec by profileCacheStore.stringToInt("balancerBalanceIntervalSec") { 30 }
     var balancerCountryFilter by profileCacheStore.string("balancerCountryFilter") { "" }
+    var balancerCountryMatchMode by profileCacheStore.string("balancerCountryMatchMode") { "smart" }
     var balancerInterval by profileCacheStore.stringToInt("balancerInterval") { 300 }
     var balancerTolerance by profileCacheStore.stringToInt("balancerTolerance") { 30 }
     var balancerToleranceUnit by profileCacheStore.string("balancerToleranceUnit") { "ms" }
@@ -612,6 +614,14 @@ object DataStore : OnPreferenceDataStoreChangeListener {
         } else {
             configurationStore.remove("strategy_pin_$strategyKey")
         }
+    }
+
+    fun getStrategyStatsSortByLatency(): Boolean {
+        return configurationStore.getBoolean("strategy_stats_sort_by_latency", true)
+    }
+
+    fun setStrategyStatsSortByLatency(enabled: Boolean) {
+        configurationStore.putBoolean("strategy_stats_sort_by_latency", enabled)
     }
 
     var subscriptionLink by profileCacheStore.string(Key.SUBSCRIPTION_LINK)

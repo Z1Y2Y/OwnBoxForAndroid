@@ -268,6 +268,7 @@ class BalancerBeanMigrationTest {
         name: String = "Test Balancer",
         balancerType: Int = BalancerBean.TYPE_MIXED,
         proxies: List<Long> = emptyList(),
+        countryMatchMode: String = BalancerBean.COUNTRY_MATCH_SMART,
     ): ByteArray {
         val baos = ByteArrayOutputStream()
         val out = baos.byteBuffer()
@@ -306,6 +307,10 @@ class BalancerBeanMigrationTest {
             out.writeBoolean(persistStickyByApp)
             out.writeBoolean(useFrontProxy)
             out.writeBoolean(useLandingProxy)
+        }
+        if (version >= 12) {
+            // v12: upstream countryMatchMode appended after the MyBox v11 tail.
+            out.writeString(countryMatchMode)
         }
         // AbstractBean extras
         out.writeInt(1)
@@ -376,7 +381,25 @@ class BalancerBeanMigrationTest {
         assertTrue(bean.persistStickyByApp)
         assertTrue(bean.useFrontProxy)
         assertFalse(bean.useLandingProxy)
+        // v11 data predates countryMatchMode: defaults to SMART.
+        assertEquals(BalancerBean.COUNTRY_MATCH_SMART, bean.countryMatchMode)
         assertTrue(bean.displayAddress().contains("一致性哈希"))
+    }
+
+    @Test
+    fun `v12 blob reads countryMatchMode after MyBox tail`() {
+        val bean = KryoConverters.deserialize(
+            BalancerBean(),
+            buildV10Blob(
+                version = 12,
+                legacyStrategy = BalancerBean.STRATEGY_ROUND_ROBIN,
+                stickyByApp = true,
+                countryMatchMode = BalancerBean.COUNTRY_MATCH_IP,
+            ),
+        )
+        assertEquals(BalancerBean.STRATEGY_ROUND_ROBIN, bean.legacyStrategy)
+        assertTrue(bean.stickyByApp)
+        assertEquals(BalancerBean.COUNTRY_MATCH_IP, bean.countryMatchMode)
     }
 
     @Test
@@ -388,6 +411,7 @@ class BalancerBeanMigrationTest {
             persistStickyByApp = true
             useFrontProxy = true
             useLandingProxy = true
+            countryMatchMode = BalancerBean.COUNTRY_MATCH_NAME
         }
         val cloned = original.clone()
         assertEquals(BalancerBean.STRATEGY_LEAST_LOAD, cloned.legacyStrategy)
@@ -395,6 +419,7 @@ class BalancerBeanMigrationTest {
         assertTrue(cloned.persistStickyByApp)
         assertTrue(cloned.useFrontProxy)
         assertTrue(cloned.useLandingProxy)
+        assertEquals(BalancerBean.COUNTRY_MATCH_NAME, cloned.countryMatchMode)
         assertTrue(cloned.displayAddress().contains("最低负载"))
     }
 
@@ -604,5 +629,30 @@ class BalancerBeanMigrationTest {
         assertEquals(2, reSerialized.tiers.size)
         assertEquals("IEPL", reSerialized.tiers[0].nameFilter)
         assertEquals(15, fromV6.clone().tolerance)
+        assertEquals(BalancerBean.COUNTRY_MATCH_SMART, fromV6.countryMatchMode)
+        assertEquals(BalancerBean.COUNTRY_MATCH_SMART, fromV7.countryMatchMode)
+    }
+
+    @Test
+    fun `v10 countryMatchMode serializes and normalizes safely`() {
+        val ipMode = BalancerBean().apply {
+            initializeDefaultValues()
+            countryFilter = "US, JP"
+            countryMatchMode = BalancerBean.COUNTRY_MATCH_IP
+        }
+        val clonedIp = ipMode.clone()
+        assertEquals(BalancerBean.COUNTRY_MATCH_IP, clonedIp.countryMatchMode)
+
+        val nameMode = BalancerBean().apply {
+            initializeDefaultValues()
+            countryMatchMode = BalancerBean.COUNTRY_MATCH_NAME
+        }
+        assertEquals(BalancerBean.COUNTRY_MATCH_NAME, nameMode.clone().countryMatchMode)
+
+        val unknownMode = BalancerBean().apply {
+            initializeDefaultValues()
+            countryMatchMode = "unknown_value"
+        }
+        assertEquals(BalancerBean.COUNTRY_MATCH_SMART, unknownMode.clone().countryMatchMode)
     }
 }

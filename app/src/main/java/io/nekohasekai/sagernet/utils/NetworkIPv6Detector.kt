@@ -43,6 +43,33 @@ object NetworkIPv6Detector {
             !addr.isAnyLocalAddress
     }
 
+    internal fun normalizeIPv6Prefix64(addr: Inet6Address): String {
+        val bytes = addr.address.copyOf()
+        for (i in 8 until 16) {
+            bytes[i] = 0
+        }
+        val prefixAddr = InetAddress.getByAddress(bytes).hostAddress
+        return "$prefixAddr/64"
+    }
+
+    internal fun buildAddressSignature(addresses: Iterable<InetAddress?>): String {
+        val usable = ArrayList<String>()
+        for (addr in addresses) {
+            if (addr == null) continue
+            if (isUsableIPv4Address(addr)) {
+                addr.hostAddress?.let { usable.add(it) }
+            } else if (isPublicIPv6Address(addr)) {
+                usable.add(normalizeIPv6Prefix64(addr as Inet6Address))
+            }
+        }
+        return usable.distinct().sorted().joinToString(",")
+    }
+
+    fun buildAddressSignature(linkProperties: LinkProperties?): String {
+        if (linkProperties == null) return ""
+        return buildAddressSignature(linkProperties.linkAddresses.mapNotNull { it.address })
+    }
+
     internal fun evaluateCapabilities(
         addresses: Collection<InetAddress>,
         hasRoutesInfo: Boolean,

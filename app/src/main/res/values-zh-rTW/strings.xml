@@ -10,6 +10,12 @@
     <string name="menu_configuration">設定檔</string>
     <string name="menu_group">群組</string>
     <string name="menu_about">關於</string>
+    <string name="contributors_title">貢獻者（隨機排序）</string>
+    <string name="contributors_hint">可拖動 · 點擊頭像</string>
+    <string name="contributors_refresh">↻ 重新整理</string>
+    <string name="contributors_refreshing">重新整理中…</string>
+    <string name="contributors_refreshed">貢獻者名單已更新</string>
+    <string name="contributors_refresh_failed">重新整理失敗，請檢查網路連線</string>
     <string name="quick_toggle">切換</string>
     <string name="quick_enable">啟用</string>
     <string name="quick_disable">停用</string>
@@ -179,6 +185,7 @@
     <string name="document">文件</string>
     <string name="early_data_header_name">前置資料標頭</string>
     <string name="certificates">憑證</string>
+    <string name="cert_pin_sha256">憑證 SHA-256 指紋</string>
     <string name="alpn">應用層通訊協定協商</string>
     <string name="grpc_service_name">gRPC 服務名稱</string>
     <string name="http_path">HTTP 路徑</string>
@@ -1063,4 +1070,7 @@
     <string name="strategy_clear_learned">清除網站選擇記憶</string>
     <string name="strategy_learned_cleared">已清除網站選擇記憶</string>
     <string name="lan_sharing_local_network_permission_denied">Android 17+ 需要授予區域網路權限才能使用區域網路共享。</string>
+    <string name="strategy_sort_latency_asc">排序：延遲升序</string>
+    <string name="strategy_sort_default">排序：策略順位</string>
+    <string name="strategy_check_done">檢查完成：%1$d 個中 %2$d 個可用</string>
 </resources>

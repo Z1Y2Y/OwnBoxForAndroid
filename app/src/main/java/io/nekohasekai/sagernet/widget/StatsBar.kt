@@ -905,6 +905,14 @@ class StatsBar @JvmOverloads constructor(
         }
     }
 
+    fun resetForPendingSwitch() {
+        runOnUi {
+            landingIpJob?.cancel()
+            landingIpJob = null
+            updateStatusViews()
+        }
+    }
+
     fun refreshDisplay() {
         runOnUi {
             updateThemeColors()
@@ -983,18 +991,23 @@ class StatsBar @JvmOverloads constructor(
                 return@runOnUi
             }
 
+            if (forceRefresh) {
+                LandingIpManager.clearCache(resetBackoff = true)
+            }
             btnIpDetail?.visibility = View.VISIBLE
             if (forceRefresh || cached == null) {
-                statusIpText.text = context.getString(R.string.landing_ip_querying)
+                val queryingText = context.getString(R.string.landing_ip_querying)
+                statusIpText.text = queryingText
                 statusIpText.visibility = View.VISIBLE
+                modernIpText?.text = queryingText
             }
 
             landingIpJob?.cancel()
             val activity = context as? MainActivity
             val scope = activity?.lifecycleScope ?: CoroutineScope(Dispatchers.Main)
             landingIpJob = scope.launch {
-                if (forceRefresh) {
-                    delay(if (isAutoRefresh) AUTO_LANDING_IP_DEBOUNCE_MS else 120L)
+                if (forceRefresh && isAutoRefresh) {
+                    delay(AUTO_LANDING_IP_DEBOUNCE_MS)
                 }
                 if (currentState != BaseService.State.Connected && !DataStore.serviceState.connected) return@launch
                 if (!DataStore.showLandingIp) return@launch
@@ -1006,8 +1019,10 @@ class StatsBar @JvmOverloads constructor(
                 ) { intermediateInfo ->
                     runOnUi {
                         if ((currentState == BaseService.State.Connected || DataStore.serviceState.connected) && DataStore.showLandingIp) {
-                            statusIpText.text = "${intermediateInfo.countryFlag} ${intermediateInfo.countryCode} ${intermediateInfo.ip}"
+                            val display = "${intermediateInfo.countryFlag} ${intermediateInfo.countryCode} ${intermediateInfo.ip}"
+                            statusIpText.text = display
                             statusIpText.visibility = View.VISIBLE
+                            modernIpText?.text = display
                         }
                     }
                 }

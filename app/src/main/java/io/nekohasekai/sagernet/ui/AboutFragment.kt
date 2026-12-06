@@ -3,6 +3,7 @@ package io.nekohasekai.sagernet.ui
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,8 +13,12 @@ import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.util.Linkify
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.component1
 import androidx.activity.result.component2
@@ -21,6 +26,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.doOnPreDraw
+import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
 import com.danielstone.materialaboutlibrary.MaterialAboutFragment
 import com.danielstone.materialaboutlibrary.items.MaterialAboutActionItem
@@ -40,11 +46,21 @@ import androidx.core.net.toUri
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.ui.about.AboutProjectFragment
+import io.nekohasekai.sagernet.ui.about.ContributorItem
+import io.nekohasekai.sagernet.ui.about.ContributorRepository
 import moe.matsuri.nb4a.utils.Util
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.StringReader
 import java.util.Properties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 
 class AboutFragment : ToolbarFragment(R.layout.layout_about) {
 
@@ -72,9 +88,91 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
             }
         }
 
-        childFragmentManager.beginTransaction()
-            .replace(R.id.about_fragment_holder, AboutContent())
-            .commitAllowingStateLoss()
+        binding.contributorsCard.apply {
+            strokeWidth = resources.getDimensionPixelSize(R.dimen.card_stroke_width)
+            strokeColor = ContextCompat.getColor(requireContext(), R.color.card_stroke)
+            radius = resources.getDimension(R.dimen.card_corner_radius)
+            cardElevation = 0f
+        }
+        binding.contributorsCloud.onContributorClick = { item, bitmap ->
+            showContributorDetailDialog(item, bitmap)
+        }
+
+        val appCtx = requireContext().applicationContext
+        binding.contributorsRefresh.setOnClickListener {
+            binding.contributorsRefresh.isEnabled = false
+            binding.contributorsRefresh.text = getString(R.string.contributors_refreshing)
+            runOnIoDispatcher {
+                val remote = ContributorRepository.refreshRemoteIfNeeded(appCtx, force = true)
+                if (remote != null) {
+                    val randomized = pinnedShuffle(remote)
+                    onMainDispatcher {
+                        if (isAdded && view != null) {
+                            binding.contributorsCard.isVisible = true
+                            binding.contributorsCloud.setContributors(randomized)
+                            Toast.makeText(
+                                requireContext(),
+                                R.string.contributors_refreshed,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                    loadContributorAvatars(appCtx, binding, randomized, cachedOnly = true)
+                    loadContributorAvatars(appCtx, binding, randomized, forceRefresh = true)
+                } else {
+                    onMainDispatcher {
+                        if (isAdded && view != null) {
+                            Toast.makeText(
+                                requireContext(),
+                                R.string.contributors_refresh_failed,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                }
+                onMainDispatcher {
+                    if (isAdded && view != null) {
+                        binding.contributorsRefresh.isEnabled = true
+                        binding.contributorsRefresh.text =
+                            getString(R.string.contributors_refresh)
+                    }
+                }
+            }
+        }
+
+        if (savedInstanceState == null) {
+            childFragmentManager.beginTransaction()
+                .replace(R.id.about_fragment_holder, AboutContent())
+                .replace(R.id.about_project_holder, AboutProjectFragment())
+                .commitAllowingStateLoss()
+        }
+
+        runOnDefaultDispatcher {
+            val initial = ContributorRepository.loadInitial(appCtx)
+            if (initial.isNotEmpty()) {
+                val randomized = pinnedShuffle(initial)
+                onMainDispatcher {
+                    if (!isAdded || view == null) return@onMainDispatcher
+                    binding.contributorsCard.isVisible = true
+                    binding.contributorsCloud.setContributors(randomized)
+                }
+                loadContributorAvatars(appCtx, binding, randomized, cachedOnly = true)
+                loadContributorAvatars(appCtx, binding, randomized)
+            }
+
+            runOnIoDispatcher {
+                val remote = ContributorRepository.refreshRemoteIfNeeded(appCtx) ?: return@runOnIoDispatcher
+                if (remote != initial) {
+                    val randomized = pinnedShuffle(remote)
+                    onMainDispatcher {
+                        if (!isAdded || view == null) return@onMainDispatcher
+                        binding.contributorsCard.isVisible = true
+                        binding.contributorsCloud.setContributors(randomized)
+                    }
+                    loadContributorAvatars(appCtx, binding, randomized)
+                }
+            }
+        }
 
         runOnDefaultDispatcher {
             val license = view.context.assets.open("LICENSE").bufferedReader().readText()
@@ -85,8 +183,153 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
         }
     }
 
+    /**
+     * First [PINNED_CONTRIBUTORS] entries keep their list order (core maintainer
+     * in the center, the next ones around them); the rest are shuffled.
+     */
+    private fun pinnedShuffle(items: List<ContributorItem>): List<ContributorItem> =
+        items.take(PINNED_CONTRIBUTORS) + items.drop(PINNED_CONTRIBUTORS).shuffled()
+
+    private suspend fun loadContributorAvatars(
+        appCtx: Context,
+        binding: LayoutAboutBinding,
+        items: List<ContributorItem>,
+        forceRefresh: Boolean = false,
+        cachedOnly: Boolean = false,
+    ) {
+        val client = if (cachedOnly) null else ContributorRepository.newAvatarHttpClient()
+        val semaphore = Semaphore(AVATAR_PARALLELISM)
+        coroutineScope {
+            val jobs = items.map { item ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        val bmp = if (cachedOnly) {
+                            ContributorRepository.loadCachedAvatarBitmap(appCtx, item)
+                        } else {
+                            ContributorRepository.loadAvatarBitmap(
+                                appCtx,
+                                item,
+                                forceRefresh = forceRefresh,
+                                client = client,
+                            )
+                        } ?: return@withPermit
+                        onMainDispatcher {
+                            if (isAdded && view != null) {
+                                binding.contributorsCloud.updateAvatar(item.name, bmp)
+                            }
+                        }
+                    }
+                }
+            }
+            // A single stuck download must not hold the whole batch (or the
+            // refresh button) hostage; late finishers still update the wall.
+            withTimeoutOrNull(AVATAR_BATCH_TIMEOUT_MS) { jobs.awaitAll() }
+        }
+    }
+
+    private fun showContributorDetailDialog(item: ContributorItem, bitmap: Bitmap?) {
+        val ctx = context ?: return
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            val padH = dp2px(24)
+            val padTop = dp2px(20)
+            val padBottom = dp2px(8)
+            setPadding(padH, padTop, padH, padBottom)
+        }
+
+        if (bitmap != null) {
+            val avatarPx = dp2px(68)
+            val avatarView = ImageView(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(avatarPx, avatarPx).apply {
+                    bottomMargin = dp2px(12)
+                }
+                setImageBitmap(ContributorRepository.createCircularBitmap(bitmap, avatarPx))
+            }
+            container.addView(avatarView)
+        }
+
+        val nameView = TextView(ctx).apply {
+            text = item.name
+            textSize = 17f
+            setTextColor(ctx.getColorAttr(android.R.attr.textColorPrimary))
+            gravity = Gravity.CENTER
+        }
+        container.addView(nameView)
+
+        val roleText = item.role.trim()
+        if (roleText.isNotEmpty()) {
+            val metaView = TextView(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = dp2px(6)
+                }
+                text = roleText
+                textSize = 13.5f
+                setTextColor(ctx.getColorAttr(android.R.attr.textColorSecondary))
+                gravity = Gravity.CENTER
+            }
+            container.addView(metaView)
+        }
+
+        MaterialAlertDialogBuilder(ctx).apply {
+            setView(container)
+            setPositiveButton(R.string.close, null)
+        }.show()
+    }
+
     companion object {
         private const val LICENSE_COLLAPSED_MAX_LINES = 8
+        private const val PINNED_CONTRIBUTORS = 6
+        private const val AVATAR_PARALLELISM = 8
+        private const val AVATAR_BATCH_TIMEOUT_MS = 20_000L
+
+        internal fun applyOwnBoxAboutCardListStyle(fragment: MaterialAboutFragment, view: View) {
+            val ctx = fragment.context ?: return
+            view.layoutParams = (view.layoutParams ?: ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )).apply {
+                height = ViewGroup.LayoutParams.WRAP_CONTENT
+            }
+            view.findViewById<RecyclerView>(R.id.mal_recyclerview)?.apply {
+                isNestedScrollingEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+                layoutParams = (layoutParams ?: ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )).apply {
+                    height = ViewGroup.LayoutParams.WRAP_CONTENT
+                }
+
+                val cardStrokeWidth = ctx.resources.getDimensionPixelSize(R.dimen.card_stroke_width)
+                val cardStrokeColor = ContextCompat.getColor(ctx, R.color.card_stroke)
+                val cardCornerRadius = ctx.resources.getDimension(R.dimen.card_corner_radius)
+                fun applyApplicationCardStyle(child: View) {
+                    (child as? MaterialCardView)?.apply {
+                        strokeWidth = cardStrokeWidth
+                        strokeColor = cardStrokeColor
+                        radius = cardCornerRadius
+                        cardElevation = 0f
+                    }
+                }
+
+                addOnChildAttachStateChangeListener(
+                    object : RecyclerView.OnChildAttachStateChangeListener {
+                        override fun onChildViewAttachedToWindow(child: View) {
+                            applyApplicationCardStyle(child)
+                        }
+
+                        override fun onChildViewDetachedFromWindow(child: View) = Unit
+                    }
+                )
+                for (index in 0 until childCount) {
+                    applyApplicationCardStyle(getChildAt(index))
+                }
+            }
+        }
     }
 
     class AboutContent : MaterialAboutFragment() {
@@ -192,86 +435,12 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                             }
                         }
                         .build())
-                .addCard(
-                    MaterialAboutCard.Builder()
-                        .outline(true)
-                        .title(R.string.project)
-                        .addItem(
-                            MaterialAboutActionItem.Builder()
-                                .icon(R.drawable.ic_baseline_sanitizer_24)
-                                .text(R.string.github)
-                                .setOnClickAction {
-                                    requireContext().launchCustomTab(
-                                        "https://github.com/Own716/OwnBoxForAndroid"
-                                    )
-                                }
-                                .build())
-                        .addItem(
-                            MaterialAboutActionItem.Builder()
-                                .icon(R.drawable.ic_qu_shadowsocks_foreground)
-                                .text(R.string.telegram)
-                                .setOnClickAction {
-                                    requireContext().launchCustomTab(
-                                        "https://t.me/OwnBoxs"
-                                    )
-                                }
-                                .build())
-                        .build())
                 .build()
-
         }
 
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
-
-            view.layoutParams = (view.layoutParams ?: ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            )).apply {
-                height = ViewGroup.LayoutParams.WRAP_CONTENT
-            }
-            view.findViewById<RecyclerView>(R.id.mal_recyclerview)?.apply {
-                isNestedScrollingEnabled = false
-                overScrollMode = View.OVER_SCROLL_NEVER
-                layoutParams = (layoutParams ?: ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                )).apply {
-                    height = ViewGroup.LayoutParams.WRAP_CONTENT
-                }
-
-                val cardStrokeWidth = resources.getDimensionPixelSize(
-                    R.dimen.card_stroke_width
-                )
-                val cardStrokeColor = ContextCompat.getColor(
-                    requireContext(),
-                    R.color.card_stroke
-                )
-                val cardCornerRadius = resources.getDimension(
-                    R.dimen.card_corner_radius
-                )
-                fun applyApplicationCardStyle(child: View) {
-                    (child as? MaterialCardView)?.apply {
-                        strokeWidth = cardStrokeWidth
-                        strokeColor = cardStrokeColor
-                        radius = cardCornerRadius
-                        cardElevation = 0f
-                    }
-                }
-
-                addOnChildAttachStateChangeListener(
-                    object : RecyclerView.OnChildAttachStateChangeListener {
-                        override fun onChildViewAttachedToWindow(child: View) {
-                            applyApplicationCardStyle(child)
-                        }
-
-                        override fun onChildViewDetachedFromWindow(child: View) = Unit
-                    }
-                )
-                for (index in 0 until childCount) {
-                    applyApplicationCardStyle(getChildAt(index))
-                }
-            }
+            applyOwnBoxAboutCardListStyle(this, view)
         }
 
         fun checkUpdate(targetIsPreview: Boolean = false) {

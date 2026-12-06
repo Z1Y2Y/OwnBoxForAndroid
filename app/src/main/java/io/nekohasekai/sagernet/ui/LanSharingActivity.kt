@@ -42,12 +42,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class LanSharingActivity : ThemedActivity(), SagerConnection.Callback {
@@ -81,6 +79,7 @@ class LanSharingActivity : ThemedActivity(), SagerConnection.Callback {
 
     private var detectedWifiIp: String? = null
     private var detectedHotspotIp: String? = null
+    private var isHotspotCurrentlyActive = false
     private var isRestarting = false
 
     private val connection = SagerConnection(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_BACKGROUND)
@@ -92,17 +91,7 @@ class LanSharingActivity : ThemedActivity(), SagerConnection.Callback {
             .build()
     }
 
-    data class ClientDevice(
-        val ip: String,
-        var activeConnections: Int,
-        var uploadBytes: Long,
-        var downloadBytes: Long,
-        var lastHost: String,
-        var lastSeenTime: Long,
-        var isHotspot: Boolean
-    )
-
-    private val clientHistoryMap = ConcurrentHashMap<String, ClientDevice>()
+    private val clientAggregator = LanClientAggregator()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -175,6 +164,9 @@ class LanSharingActivity : ThemedActivity(), SagerConnection.Callback {
                 DataStore.allowAccess = isChecked
                 if (isChecked) {
                     ensureLocalNetworkPermissionIfNeeded()
+                } else {
+                    clientAggregator.clear()
+                    pollClientDevices()
                 }
                 updateUIState()
                 restartServiceIfNeeded(
@@ -228,7 +220,7 @@ class LanSharingActivity : ThemedActivity(), SagerConnection.Callback {
 
         // 刷新活跃设备按钮
         binding.btnRefreshDevices.setOnClickListener {
-            pollClientDevices()
+            pollClientDevices(forceRefresh = true)
             Toast.makeText(this, R.string.action_refresh, Toast.LENGTH_SHORT).show()
         }
 
@@ -438,6 +430,7 @@ class LanSharingActivity : ThemedActivity(), SagerConnection.Callback {
 
         detectedWifiIp = if (isWifiConnected) wifiIp else null
         detectedHotspotIp = hotspotIp
+        isHotspotCurrentlyActive = hotspotActive
         val port = DataStore.mixedPort
 
         val primaryColor = getColorAttr(R.attr.colorPrimary)
@@ -524,34 +517,42 @@ class LanSharingActivity : ThemedActivity(), SagerConnection.Callback {
     }
 
     // --- 活跃代理设备监控核心逻辑 ---
-    private fun isLocalAddress(ip: String): Boolean {
-        if (ip == "127.0.0.1" || ip == "::1" || ip.equals("localhost", ignoreCase = true)) return true
-        if (ip.startsWith("172.19.0.")) return true // VpnService 私有隧道地址
-        if (!detectedWifiIp.isNullOrBlank() && ip == detectedWifiIp) return true
-        if (!detectedHotspotIp.isNullOrBlank() && ip == detectedHotspotIp) return true
-        return false
-    }
-
-    private fun isHotspotClientIp(ip: String): Boolean {
-        val hotspot = detectedHotspotIp
-        if (!hotspot.isNullOrBlank()) {
-            val prefix = hotspot.substringBeforeLast('.') + "."
-            if (ip.startsWith(prefix)) return true
+    private fun collectLocalInterfaceIps(): Set<String> {
+        val localIps = HashSet<String>()
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            for (intf in interfaces) {
+                for (addr in intf.inetAddresses) {
+                    val hostAddr = addr.hostAddress ?: continue
+                    val normalized = LanSharingClientTracker.normalizeIp(hostAddr)
+                    if (normalized.isNotEmpty()) {
+                        localIps.add(normalized)
+                    }
+                }
+            }
         }
-        return isHotspotIpPattern(ip)
+        return localIps
     }
 
-    private fun fetchClientsFromArp(): Set<String> {
+    private fun fetchClientsFromArp(localIps: Set<String>): Set<String> {
         val ips = mutableSetOf<String>()
         runCatching {
             val file = File("/proc/net/arp")
             if (file.exists() && file.canRead()) {
                 file.forEachLine { line ->
                     val tokens = line.trim().split("\\s+".toRegex())
-                    if (tokens.size >= 4 && tokens[0] != "IP" && !tokens[0].startsWith("127.")) {
-                        val ip = tokens[0]
+                    if (tokens.size >= 4 && tokens[0] != "IP") {
+                        val ip = LanSharingClientTracker.normalizeIp(tokens[0])
                         val mac = tokens[3]
-                        if (mac != "00:00:00:00:00:00" && !isLocalAddress(ip)) {
+                        if (ip.isNotEmpty() &&
+                            mac != "00:00:00:00:00:00" &&
+                            !LanSharingClientTracker.isLocalAddress(
+                                rawIp = ip,
+                                localIps = localIps,
+                                detectedWifiIp = detectedWifiIp,
+                                detectedHotspotIp = detectedHotspotIp,
+                            )
+                        ) {
                             ips.add(ip)
                         }
                     }
@@ -561,119 +562,74 @@ class LanSharingActivity : ThemedActivity(), SagerConnection.Callback {
         return ips
     }
 
-    private fun fetchActiveClientsFromClash(): Map<String, ClientDevice> {
-        val result = mutableMapOf<String, ClientDevice>()
-        try {
-            val req = Request.Builder().url("http://127.0.0.1:9090/connections").build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyMap()
-                val bodyStr = resp.body?.string() ?: return emptyMap()
-                val root = JSONObject(bodyStr)
-                val connArray = root.optJSONArray("connections") ?: return emptyMap()
-                val now = System.currentTimeMillis()
-
-                for (i in 0 until connArray.length()) {
-                    val c = connArray.getJSONObject(i)
-                    val meta = c.optJSONObject("metadata") ?: continue
-                    val sourceIP = meta.optString("sourceIP")
-                    if (sourceIP.isBlank() || isLocalAddress(sourceIP)) continue
-
-                    val host = meta.optString("destinationHost").takeIf { it.isNotBlank() }
-                        ?: meta.optString("destinationIP")
-                    val port = meta.optString("destinationPort")
-                    val fullHost = if (port.isNotBlank()) "$host:$port" else host
-                    val up = c.optLong("upload", 0L)
-                    val down = c.optLong("download", 0L)
-
-                    val device = result.getOrPut(sourceIP) {
-                        ClientDevice(
-                            ip = sourceIP,
-                            activeConnections = 0,
-                            uploadBytes = 0L,
-                            downloadBytes = 0L,
-                            lastHost = fullHost,
-                            lastSeenTime = now,
-                            isHotspot = isHotspotClientIp(sourceIP)
-                        )
-                    }
-                    device.activeConnections += 1
-                    device.uploadBytes += up
-                    device.downloadBytes += down
-                    if (fullHost.isNotBlank()) {
-                        device.lastHost = fullHost
-                    }
-                }
+    private fun fetchLanConnections(nowMs: Long): List<ParsedLanConnection> {
+        val rawNative = runCatching { connection.service?.getActiveConnectionsJson() }.getOrNull().orEmpty()
+        if (rawNative.isNotBlank()) {
+            return LanSharingClientTracker.parseNativeConnectionsJson(rawNative, nowMs)
+        }
+        if (!DataStore.enableClashAPI && !DataStore.allowAccess) {
+            return emptyList()
+        }
+        return try {
+            val reqBuilder = Request.Builder().url("http://127.0.0.1:9090/connections")
+            val secret = DataStore.clashApiSecret
+            if (secret.isNotBlank()) {
+                reqBuilder.header("Authorization", "Bearer $secret")
+            }
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val bodyStr = resp.body?.string() ?: return emptyList()
+                LanSharingClientTracker.parseClashConnectionsJson(bodyStr, nowMs)
             }
         } catch (_: Exception) {
+            emptyList()
         }
-        return result
     }
 
-    private fun pollClientDevices() {
-        if (!DataStore.serviceState.connected) {
+    private fun pollClientDevices(forceRefresh: Boolean = false) {
+        if (!DataStore.serviceState.connected || !DataStore.allowAccess) {
+            clientAggregator.clear()
             binding.badgeDevicesCount.text = getString(R.string.lan_sharing_no_devices)
             binding.layoutNoDevices.visibility = View.VISIBLE
             binding.layoutDevicesList.visibility = View.GONE
-            binding.textNoDevicesHint.text = getString(R.string.lan_sharing_service_not_connected)
+            binding.textNoDevicesHint.text = getString(
+                if (!DataStore.serviceState.connected) {
+                    R.string.lan_sharing_service_not_connected
+                } else {
+                    R.string.lan_sharing_turn_off
+                }
+            )
             return
         }
 
+        val hotspotActive = isHotspotCurrentlyActive
+        val wifiIp = detectedWifiIp
+        val hotspotIp = detectedHotspotIp
+
         lifecycleScope.launch(Dispatchers.IO) {
-            val freshClients = fetchActiveClientsFromClash()
-            val arpClients = fetchClientsFromArp()
+            val nowMs = System.currentTimeMillis()
+            val localIps = collectLocalInterfaceIps()
+            val connections = fetchLanConnections(nowMs)
+            val arpClients = if (hotspotActive && !forceRefresh) fetchClientsFromArp(localIps) else emptySet()
 
             withContext(Dispatchers.Main) {
-                renderClientDevices(freshClients, arpClients)
+                if (isFinishing || isDestroyed) return@withContext
+                val displayList = clientAggregator.update(
+                    connections = connections,
+                    arpClients = arpClients,
+                    hotspotActive = hotspotActive,
+                    detectedHotspotIp = hotspotIp,
+                    detectedWifiIp = wifiIp,
+                    localIps = localIps,
+                    nowMs = nowMs,
+                    forceRefresh = forceRefresh,
+                )
+                renderClientDevices(displayList)
             }
         }
     }
 
-    private fun renderClientDevices(freshClients: Map<String, ClientDevice>, arpClients: Set<String>) {
-        val now = System.currentTimeMillis()
-
-        // 1. 将活跃连接并入历史缓存
-        for ((ip, client) in freshClients) {
-            val exist = clientHistoryMap[ip]
-            if (exist != null) {
-                exist.activeConnections = client.activeConnections
-                exist.uploadBytes = maxOf(exist.uploadBytes, client.uploadBytes)
-                exist.downloadBytes = maxOf(exist.downloadBytes, client.downloadBytes)
-                if (client.lastHost.isNotBlank()) exist.lastHost = client.lastHost
-                exist.lastSeenTime = now
-            } else {
-                clientHistoryMap[ip] = client
-            }
-        }
-
-        // 2. 将在 ARP 表中发现的热点局域网客户端并入
-        for (ip in arpClients) {
-            if (!clientHistoryMap.containsKey(ip)) {
-                clientHistoryMap[ip] = ClientDevice(
-                    ip = ip,
-                    activeConnections = 0,
-                    uploadBytes = 0L,
-                    downloadBytes = 0L,
-                    lastHost = "",
-                    lastSeenTime = now,
-                    isHotspot = isHotspotClientIp(ip)
-                )
-            }
-        }
-
-        // 3. 对之前活跃但当前 0 连接的设备，更新活跃状态
-        for ((ip, client) in clientHistoryMap) {
-            if (!freshClients.containsKey(ip)) {
-                client.activeConnections = 0
-            }
-        }
-
-        // 4. 清理超过 10 分钟未活跃的旧客户端
-        clientHistoryMap.values.removeIf { it.activeConnections == 0 && (now - it.lastSeenTime > 10 * 60 * 1000) }
-
-        val displayList = clientHistoryMap.values.sortedWith(
-            compareByDescending<ClientDevice> { it.activeConnections > 0 }
-                .thenByDescending { it.lastSeenTime }
-        )
+    private fun renderClientDevices(displayList: List<LanClientSnapshot>) {
 
         if (displayList.isEmpty()) {
             binding.badgeDevicesCount.text = getString(R.string.lan_sharing_no_devices)
@@ -697,27 +653,30 @@ class LanSharingActivity : ThemedActivity(), SagerConnection.Callback {
                 textIp.text = dev.ip
                 badgeType.text = if (dev.isHotspot) getString(R.string.lan_sharing_device_hotspot) else getString(R.string.lan_sharing_device_wifi)
 
-                if (dev.activeConnections > 0) {
-                    dotStatus.setBackgroundResource(R.drawable.bg_status_dot_green)
-                    val detail = if (dev.lastHost.isNotBlank()) {
-                        getString(R.string.lan_sharing_device_active, dev.activeConnections) + " · " + getString(R.string.lan_sharing_device_recent, dev.lastHost)
-                    } else {
-                        getString(R.string.lan_sharing_device_active, dev.activeConnections)
-                    }
-                    textDetail.text = detail
+                dotStatus.setBackgroundResource(
+                    if (dev.activeConnections > 0) R.drawable.bg_status_dot_green else R.drawable.bg_status_dot_gray
+                )
+                val statusSegment = if (dev.activeConnections > 0) {
+                    getString(R.string.lan_sharing_device_active, dev.activeConnections)
                 } else {
-                    dotStatus.setBackgroundResource(R.drawable.bg_status_dot_gray)
-                    val detail = if (dev.lastHost.isNotBlank()) {
-                        getString(R.string.lan_sharing_device_idle) + " · " + getString(R.string.lan_sharing_device_recent, dev.lastHost)
-                    } else {
-                        getString(R.string.lan_sharing_device_idle)
-                    }
-                    textDetail.text = detail
+                    getString(R.string.lan_sharing_device_idle)
                 }
+                val detailParts = ArrayList<String>(3)
+                detailParts.add(statusSegment)
+                val totalTrafficBytes = dev.uploadBytes + dev.downloadBytes
+                if (totalTrafficBytes > 0L) {
+                    detailParts.add(
+                        getString(R.string.lan_sharing_device_total, Formatter.formatFileSize(this, totalTrafficBytes))
+                    )
+                }
+                if (dev.lastHost.isNotBlank()) {
+                    detailParts.add(getString(R.string.lan_sharing_device_recent, dev.lastHost))
+                }
+                textDetail.text = detailParts.joinToString(" · ")
 
-                val upStr = Formatter.formatFileSize(this, dev.uploadBytes)
-                val downStr = Formatter.formatFileSize(this, dev.downloadBytes)
-                textTraffic.text = "▲ $upStr\n▼ $downStr"
+                val upSpeed = getString(R.string.speed, Formatter.formatFileSize(this, dev.uploadSpeedBps))
+                val downSpeed = getString(R.string.speed, Formatter.formatFileSize(this, dev.downloadSpeedBps))
+                textTraffic.text = "▲ $upSpeed\n▼ $downSpeed"
 
                 binding.layoutDevicesList.addView(itemView)
             }
@@ -817,7 +776,7 @@ class LanSharingActivity : ThemedActivity(), SagerConnection.Callback {
         return when (item.itemId) {
             R.id.action_refresh -> {
                 refreshNetworkInfo()
-                pollClientDevices()
+                pollClientDevices(forceRefresh = true)
                 Toast.makeText(this, R.string.action_refresh, Toast.LENGTH_SHORT).show()
                 true
             }

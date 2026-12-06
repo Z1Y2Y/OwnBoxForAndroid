@@ -37,6 +37,12 @@
     <string name="menu_configuration">Configuration</string>
     <string name="menu_group">Group</string>
     <string name="menu_about">About</string>
+    <string name="contributors_title">Contributors (Random Order)</string>
+    <string name="contributors_hint">Drag · Tap avatar</string>
+    <string name="contributors_refresh">↻ Refresh</string>
+    <string name="contributors_refreshing">Refreshing…</string>
+    <string name="contributors_refreshed">Contributors updated</string>
+    <string name="contributors_refresh_failed">Refresh failed, check your connection</string>
     <string name="theme">Theme</string>
     <string name="use_system_theme">Use system theme</string>
     <string name="use_system_theme_summary">Use system Monet colors (Android 12+)</string>
@@ -140,12 +146,13 @@
     <string name="lan_sharing_devices_category">Active Clients</string>
     <string name="lan_sharing_no_devices">No devices are currently using proxy</string>
     <string name="lan_sharing_devices_count">%1$d device(s) active</string>
-    <string name="lan_sharing_no_devices_hint">Configure proxy host and port on the client device. Active connections will appear here in real-time.</string>
+    <string name="lan_sharing_no_devices_hint">Configure proxy host and port on another device on the same hotspot or Wi-Fi. Active connections will appear here in real-time.</string>
     <string name="lan_sharing_device_hotspot">Hotspot Client</string>
     <string name="lan_sharing_device_wifi">LAN Client</string>
     <string name="lan_sharing_device_active">%1$d active connection(s)</string>
     <string name="lan_sharing_device_idle">Idle (recently active)</string>
     <string name="lan_sharing_device_recent">Recent: %1$s</string>
+    <string name="lan_sharing_device_total">Total %1$s</string>
     <string name="lan_sharing_service_restarting">Applying settings and restarting core...</string>
     <string name="lan_sharing_service_not_connected">VPN core not connected. Connect a node to share.</string>
     <string name="lan_sharing_menu_tutorial">Tutorial &amp; Guide</string>
@@ -267,6 +274,7 @@
     <string name="sni">Server Name Indication</string>
     <string name="alpn">Application-Layer Protocol Negotiation</string>
     <string name="certificates">Certificates</string>
+    <string name="cert_pin_sha256">Certificate SHA-256 Pin</string>
     <string name="mtls_client_certificate">Client Certificate (mTLS)</string>
     <string name="mtls_client_key">Client Private Key (mTLS)</string>
     <string name="mtls_field_dialog_hint">Paste PEM content or enter an absolute file path (e.g. /path/to/client.pem)</string>
@@ -1284,6 +1292,7 @@
 
     <string name="rr_basic">Rule</string>
     <string name="rr_common">Match</string>
+    <string name="rr_match_or_hint">When multiple conditions are set in one rule, matching any one of them takes effect.</string>
     <string name="rr_advanced">Advanced</string>
     <string name="rr_show_advanced">Show other conditions and options</string>
     <string name="rr_hide_advanced">Hide other conditions and options</string>
@@ -1511,14 +1520,15 @@
     <string name="balancer_server_source">Server Source</string>
     <string name="balancer_no_group_selected">No group selected</string>
     <string name="balancer_explicit_nodes">Explicit Profiles</string>
-    <string name="balancer_explicit_nodes_empty">Tap to select profiles</string>
+    <string name="balancer_explicit_nodes_empty">Tap to search and add profiles</string>
+    <string name="balancer_explicit_nodes_group_hint">Tap to search all subscriptions &amp; add nodes (auto-switches to Mixed)</string>
     <string name="balancer_node_list_hint">Priority order · Drag ≡ to reorder · Tap to replace</string>
     <string name="balancer_node_order_title">Node priority</string>
     <string name="balancer_node_order_hint">Drag ≡ to reorder · Tap a row to replace · Auto-saves on back</string>
-    <string name="balancer_node_order_empty">No nodes selected yet. Tap + above to add nodes.</string>
+    <string name="balancer_node_order_empty">No nodes selected yet. Tap + above to search &amp; add nodes.</string>
     <string name="balancer_node_order_summary">%1$d nodes: %2$s</string>
-    <string name="balancer_node_order_summary_empty">No nodes selected. Tap to pick and reorder.</string>
-    <string name="balancer_node_order_add">Add or pick nodes</string>
+    <string name="balancer_node_order_summary_empty">No nodes selected. Tap to search, pick and reorder.</string>
+    <string name="balancer_node_order_add">Search &amp; add nodes</string>
     <string name="balancer_node_order_sort_latency">Sort by current latency</string>
     <string name="balancer_node_order_sorted_by_latency">Sorted by current latency</string>
     <string name="balancer_selected_nodes_title">Selected Profiles</string>
@@ -1552,8 +1562,6 @@
     <string name="balancer_cat_load_balance">Load Balancing</string>
     <string name="balancer_cat_endpoints">Test Endpoints</string>
     <string name="balancer_cat_chain">Chaining &amp; Relay</string>
-    <string name="balancer_country_filter">Countries Only</string>
-    <string name="balancer_country_filter_any">Any country (e.g. DE, NL, FR)</string>
     <string name="balancer_run_top_n">Max Profiles Included</string>
     <string name="balancer_result_trust_minutes">Result Trust Duration</string>
     <string name="balancer_skip_failed_within_trust">Skip Failed Profiles</string>
@@ -1795,4 +1803,21 @@
     <string name="traffic_stats_action_connections">View Connections</string>
     <string name="traffic_stats_action_per_app">Per-App Proxy</string>
     <string name="traffic_stats_action_clear_node">Clear Node Stats</string>
+    <string name="select_search_nodes_hint">Search node name (e.g. GP, Japan, JP 01)</string>
+    <string name="select_hide_unavailable">Hide unavailable</string>
+    <string name="select_matched_count">%d nodes</string>
+    <string name="select_all_current">Select all (%d)</string>
+    <string name="deselect_all_current">Deselect (%d)</string>
+    <string name="select_confirm_count">Confirm (%d)</string>
+    <string name="select_empty_search_title">No nodes matching “%s”</string>
+    <string name="select_empty_available_title">No available nodes in this view</string>
+    <string name="select_clear_search">Clear search</string>
+    <string name="group_search_hint">Search group or node name…</string>
+    <string name="group_search_empty">No groups matching “%s”</string>
+    <string name="balancer_select_group_search_hint">Search subscription or group name…</string>
+    <string name="balancer_select_group_selected_count">Selected %1$d / %2$d</string>
+    <string name="balancer_select_group_empty">No matching groups</string>
+    <string name="strategy_sort_latency_asc">Sort: Latency ↑</string>
+    <string name="strategy_sort_default">Sort: Default</string>
+    <string name="strategy_check_done">Check finished: %2$d of %1$d available</string>
 </resources>
