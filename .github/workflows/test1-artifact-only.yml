@@ -120,7 +120,18 @@ jobs:
         run: |
           if ! ./gradlew app:testPreviewDebugUnitTest > /tmp/unittest.log 2>&1; then
             tail -n 120 /tmp/unittest.log
-            python3 -c "data=open('/tmp/unittest.log').read()[-3500:]; print('::error::' + data.replace('%','%25').replace(chr(13),'%0D').replace(chr(10),'%0A'))"
+            python3 - <<'PYEOF'
+          import glob, xml.etree.ElementTree as ET
+          out = []
+          for f in sorted(glob.glob('app/build/test-results/testPreviewDebugUnitTest/TEST-*.xml')):
+              root = ET.parse(f).getroot()
+              for tc in root.iter('testcase'):
+                  for fail in list(tc.iter('failure')) + list(tc.iter('error')):
+                      out.append(tc.get('classname') + ' > ' + tc.get('name'))
+                      out.append((fail.text or fail.get('message') or '')[:1500])
+          data = ('\n'.join(out) or open('/tmp/unittest.log').read()[-3500:])[-3500:]
+          print('::error::' + data.replace('%','%25').replace(chr(13),'%0D').replace(chr(10),'%0A'))
+          PYEOF
             exit 1
           fi
           tail -n 20 /tmp/unittest.log

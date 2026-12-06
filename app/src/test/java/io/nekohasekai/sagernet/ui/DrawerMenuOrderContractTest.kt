@@ -14,14 +14,15 @@ class DrawerMenuOrderContractTest {
     @Test
     fun drawerMenu_ordersMiscAndAboutItemsAsExpected() {
         val xml = sourceFile("src/main/res/menu/main_drawer_menu.xml").readText()
+        // MyBox .85 drawer order: diagnostics lives in the about group
+        // (patch 02), nav_faq was removed upstream, Telegram entry removed.
         val expectedOrder = listOf(
             "@+id/nav_dashboard",
-            "@+id/nav_diagnostics",
             "@+id/nav_connections",
             "@+id/nav_live_graphs",
             "@+id/nav_tools",
             "@+id/nav_logcat",
-            "@+id/nav_faq",
+            "@+id/nav_diagnostics",
             "@+id/nav_docs",
         )
 

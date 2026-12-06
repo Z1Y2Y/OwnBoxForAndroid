@@ -117,7 +117,9 @@ class DocsCatalogTest {
         assertTrue("Expected compact vs detailed card speed rule", joined.contains("互斥替换") && joined.contains("双行"))
         assertTrue("Expected live update island coverage", joined.contains("实况通知") && joined.contains("灵动胶囊"))
         assertTrue("Expected smart auto-stop coverage", joined.contains("智能启停"))
-        assertTrue("Expected QUIC blocking coverage", joined.contains("阻断 QUIC"))
+        // MyBox patch 16 removed built-in QUIC blocking (.85 behaviour);
+        // docs must not claim it. Manual UDP 443 block rule is the way.
+        assertFalse("QUIC blocking must not be documented as built-in", joined.contains("阻断 QUIC"))
         assertTrue("Expected Wi-Fi vs cellular FAQ coverage", joined.contains("连 Wi-Fi 时部分机场更新订阅"))
     }
 

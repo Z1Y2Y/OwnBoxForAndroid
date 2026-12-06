@@ -31,23 +31,19 @@ class GoogleRouteRuleTest {
     }
 
     @Test
-    fun testProfileManagerGooglePlayRuleEnrichment() {
+    fun testProfileManagerNoGooglePlayRuleEnrichment() {
         val profileManagerSource = sourceFile("src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt").readText()
 
-        // Verify Play Store rule keeps Play/GMS/GSF packages without hijacking system DownloadManager
-        assertFalse(
-            "Default Play Store routing rule must not force-add com.android.providers.downloads",
-            profileManagerSource.contains("rule.packages = rule.packages + setOf(\n                            \"com.android.vending\",\n                            \"com.google.android.gms\",\n                            \"com.google.android.gsf\",\n                            \"com.android.providers.downloads\"")
-        )
-        assertTrue(profileManagerSource.contains("\"com.google.android.gsf\""))
-        assertTrue(profileManagerSource.contains("\"com.android.vending\""))
-        assertTrue(profileManagerSource.contains("\"com.google.android.gms\""))
-
-        // Verify Play Store CDN and gateway domains are present
-        assertTrue(profileManagerSource.contains("playstoregatewayadapter-pa.googleapis.com"))
-        assertTrue(profileManagerSource.contains("firebaselogging-pa.googleapis.com"))
-        assertTrue(profileManagerSource.contains("ggpht.com"))
-        assertTrue(profileManagerSource.contains("gvt1.com"))
+        // .85 behaviour (patch 15): no built-in Play Store rule enrichment.
+        // ProfileManager must not force-add Play/GMS/GSF packages or Play CDN
+        // domains; users write their own rules.
+        assertFalse(profileManagerSource.contains("\"com.google.android.gsf\""))
+        assertFalse(profileManagerSource.contains("\"com.android.vending\""))
+        assertFalse(profileManagerSource.contains("\"com.google.android.gms\""))
+        assertFalse(profileManagerSource.contains("playstoregatewayadapter-pa.googleapis.com"))
+        assertFalse(profileManagerSource.contains("firebaselogging-pa.googleapis.com"))
+        assertFalse(profileManagerSource.contains("ggpht.com"))
+        assertFalse(profileManagerSource.contains("gvt1.com"))
     }
 
     @Test

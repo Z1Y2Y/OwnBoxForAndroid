@@ -71,9 +71,15 @@ class BalancerSettingsSafetyContractTest {
         val arraysXml = sourceFile("src/main/res/values/arrays.xml").readText()
         val activityText = sourceFile("src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt").readText()
 
+        // MyBox .85 strategy dropdown uses its own key balancerLegacyStrategy;
+        // the upstream unified key balancerStrategy must not remain.
         assertFalse(
             "legacy balancerStrategy preference key must not remain in balancer_preferences.xml",
-            prefXml.contains("balancerStrategy"),
+            prefXml.contains("app:key=\"balancerStrategy\""),
+        )
+        assertTrue(
+            "MyBox .85 strategy dropdown key balancerLegacyStrategy must be declared",
+            prefXml.contains("app:key=\"balancerLegacyStrategy\""),
         )
         listOf(
             "balancerRankTopN",
@@ -94,8 +100,8 @@ class BalancerSettingsSafetyContractTest {
             "balancerInterruptOnFailback",
             "balancerSiteStickyMinutes",
             "balancerConnectivityUrl",
-            "balancerUseFrontProxy",
-            "balancerUseLandingProxy",
+            // MyBox .85 keeps front/landing proxy switches
+            // (balancerUseFrontProxy/balancerUseLandingProxy); upstream removed them.
             "balancerCountryFilter",
             "balancerCountryMatchMode",
         ).forEach { removed ->
@@ -118,6 +124,8 @@ class BalancerSettingsSafetyContractTest {
             "balancerTestUrl",
             "balancerFrontProxy",
             "balancerLandingProxy",
+            "balancerUseFrontProxy",
+            "balancerUseLandingProxy",
         ).forEach { key ->
             assertTrue("balancer_preferences.xml must declare key=$key", prefXml.contains("app:key=\"$key\""))
         }
@@ -133,8 +141,9 @@ class BalancerSettingsSafetyContractTest {
         assertTrue(arraysXml.contains("name=\"balancer_selection_mode_values\""))
         assertTrue(arraysXml.contains("name=\"balancer_balance_mode_values\""))
         assertFalse(arraysXml.contains("name=\"balancer_country_match_mode_values\""))
-        assertFalse(arraysXml.contains("name=\"balancer_strategy_entries\""))
-        assertFalse(arraysXml.contains("name=\"balancer_strategy_values\""))
+        // MyBox .85 5-item strategy dropdown arrays.
+        assertTrue(arraysXml.contains("name=\"balancer_strategy_entries\""))
+        assertTrue(arraysXml.contains("name=\"balancer_strategy_values\""))
 
         // Defaults and dependency toggles in activity
         assertTrue(activityText.contains("balancerSelectionMode"))
