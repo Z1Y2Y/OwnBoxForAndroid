@@ -3565,26 +3565,32 @@ class ConfigurationFragment @JvmOverloads constructor(
                     }
                     if (toClear.isNotEmpty()) {
                         onMainDispatcher {
-                            MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.confirm)
+                            val ctx = context ?: return@onMainDispatcher
+                            MaterialAlertDialogBuilder(ctx).setTitle(R.string.confirm)
                                 .setMessage(R.string.delete_confirm_prompt)
                                 .setPositiveButton(R.string.yes) { _, _ ->
-                                    for (profile in toClear) {
-                                        adapter.groupFragments.values.forEach { groupFragment ->
-                                            groupFragment.adapter?.apply {
-                                                val index = configurationIdList.indexOf(profile.id)
-                                                if (index >= 0) {
-                                                    configurationIdList.removeAt(index)
-                                                    configurationList.remove(profile.id)
-                                                    notifyItemRemoved(index)
+                                    val removedIds = HashSet<Long>(toClear.size)
+                                    for (profile in toClear) removedIds.add(profile.id)
+                                    runOnDefaultDispatcher {
+                                        SagerDatabase.proxyDao.deleteProxy(toClear)
+                                        if (removedIds.contains(DataStore.selectedProxy)) {
+                                            DataStore.selectedProxy = 0L
+                                        }
+                                        onMainDispatcher {
+                                            if (!isAdded) return@onMainDispatcher
+                                            adapter.groupFragments.values.forEach { groupFragment ->
+                                                val groupAdapter = groupFragment.adapter ?: return@forEach
+                                                val visibleRemoved = groupAdapter.configurationIdList.removeAll(removedIds)
+                                                val allRemoved = groupAdapter.allConfigurationIdList.removeAll(removedIds)
+                                                groupAdapter.configurationList.keys.removeAll(removedIds)
+                                                if (visibleRemoved) {
+                                                    groupAdapter.notifyDataSetChanged()
+                                                    groupFragment.updateEmptySearchState()
+                                                    groupFragment.updateSubscriptionInfoCard()
+                                                } else if (allRemoved) {
+                                                    groupFragment.updateSubscriptionInfoCard()
                                                 }
                                             }
-                                        }
-                                    }
-                                    runOnDefaultDispatcher {
-                                        for (profile in toClear) {
-                                            ProfileManager.deleteProfile2(
-                                                profile.groupId, profile.id
-                                            )
                                         }
                                     }
                                 }
