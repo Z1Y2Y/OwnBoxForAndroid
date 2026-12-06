@@ -117,7 +117,13 @@ jobs:
           path: ~/.gradle
           key: gradle-test1-${{ hashFiles('**/*.gradle.kts') }}
       - name: Run unit tests
-        run: ./gradlew app:testPreviewDebugUnitTest
+        run: |
+          if ! ./gradlew app:testPreviewDebugUnitTest > /tmp/unittest.log 2>&1; then
+            tail -n 120 /tmp/unittest.log
+            python3 -c "data=open('/tmp/unittest.log').read()[-3500:]; print('::error::' + data.replace('%','%25').replace(chr(13),'%0D').replace(chr(10),'%0A'))"
+            exit 1
+          fi
+          tail -n 20 /tmp/unittest.log
 
       - name: Build and verify signed MyBox arm64 APK
         env:
