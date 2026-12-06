@@ -563,7 +563,7 @@ class BalancerBeanMigrationTest {
     }
 
     @Test
-    fun `v6 mybox-85-format TYPE_GROUP blob keeps group and proxies`() {
+    fun `v6 upstream-format TYPE_GROUP blob keeps group and proxies`() {
         val bean = KryoConverters.deserialize(
             BalancerBean(),
             buildLegacyBlob(
@@ -578,6 +578,57 @@ class BalancerBeanMigrationTest {
         assertEquals(BalancerBean.TYPE_GROUP, bean.balancerType)
         assertEquals(listOf(99L), bean.targetGroupIds)
         assertEquals(listOf(11L, 22L), bean.proxies)
+    }
+
+    @Test
+    fun `v6 mybox-85-format blob with trailing sticky boolean migrates legacy strategy`() {
+        // Genuine .85 layout: v1 fields + v2 groups + v3 tolerance + v4 front/landing
+        // switches and name filters + v5 front/landing ids + v6 stickyByApp boolean,
+        // then AbstractBean extras. The v6 sniff must tell the trailing boolean (0/1)
+        // apart from upstream v6's selection-mode string.
+        val baos = ByteArrayOutputStream()
+        val out = baos.byteBuffer()
+        out.writeInt(6)
+        out.writeInt(BalancerBean.TYPE_GROUP)
+        out.writeLong(99L)
+        out.writeString(BalancerBean.STRATEGY_ROUND_ROBIN)
+        out.writeString("https://example.com/204")
+        out.writeInt(180)
+        out.writeInt(2)
+        out.writeLong(11L)
+        out.writeLong(22L)
+        out.writeInt(1)
+        out.writeLong(99L)
+        out.writeInt(50)
+        out.writeString("ms")
+        out.writeBoolean(true) // useFrontProxy (v4, discarded on read)
+        out.writeBoolean(false) // useLandingProxy (v4, discarded on read)
+        out.writeString("Traffic|Expire")
+        out.writeString("SG|JP")
+        out.writeLong(77L) // frontProxy
+        out.writeLong(88L) // landingProxy
+        out.writeBoolean(true) // stickyByApp (MyBox v6 tail)
+        out.writeInt(1)
+        out.writeString("85 Balancer")
+        out.writeString("")
+        out.writeString("")
+        out.flush()
+        out.close()
+
+        val bean = KryoConverters.deserialize(BalancerBean(), baos.toByteArray())
+        assertEquals(BalancerBean.TYPE_GROUP, bean.balancerType)
+        assertEquals(listOf(99L), bean.targetGroupIds)
+        assertEquals(listOf(11L, 22L), bean.proxies)
+        assertEquals("Traffic|Expire", bean.nameExclude)
+        assertEquals("SG|JP", bean.nameInclude)
+        assertEquals(77L, bean.frontProxy)
+        assertEquals(88L, bean.landingProxy)
+        // roundRobin migrates onto the .24 model: latency + per-connection balance.
+        assertEquals(BalancerBean.SELECTION_LATENCY, bean.selectionMode)
+        assertTrue(bean.balanceEnabled)
+        assertEquals(BalancerBean.BALANCE_PER_CONNECTION, bean.balanceMode)
+        assertTrue(bean.tiers.isEmpty())
+        assertEquals("85 Balancer", bean.name)
     }
 
     @Test

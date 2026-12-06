@@ -656,9 +656,13 @@ public class BalancerBean extends InternalBean {
 
             if (version == 6 && input.position() < input.limit()) {
                 // MyBox v6 beans (e.g. imported .85 database) end after the front/landing
-                // IDs with a stickyByApp boolean; upstream v6 continues with a selection-mode
-                // string whose Kryo-encoded first byte is its length (>1 for "latency" etc.).
-                int nextByte = input.getBuffer()[input.position()] & 0xff;
+                // IDs with a stickyByApp boolean (encoded 0/1); upstream v6 continues with a
+                // selection-mode string whose Kryo-encoded first byte is its first ASCII
+                // character (or 0x80/0x81 for null/empty) — always > 1.
+                // Peek via the ByteBuffer: ByteBufferInput.getBuffer() throws
+                // UnsupportedOperationException in Kryo 5.2.1, which made every v6
+                // blob fail to deserialize (caught and masked in KryoConverters).
+                int nextByte = input.getByteBuffer().get(input.position()) & 0xff;
                 if (nextByte <= 1) {
                     input.readBoolean(); // legacy MyBox stickyByApp (v6 layout)
                     migrateLegacyStrategy(strategy);
