@@ -220,10 +220,14 @@ git status --short | head -30
    可用 `git diff --stat <新底包> HEAD` 看改动规模是否与旧的底包→test6 规模
    （102 文件、+9089 / -3883）大致相当；明显偏小说明有块没贴上，明显偏大说明
    混入了无关改动。贴了 15、16、17、18、19、20、21、22、23、24、25、26、27、28、29 十五块后，规模应与底包→正式版 26.12.1.9
-   （131 文件、+10815 / -5386，含 9 个身份文件）大致相当；与正式版树对比时，仅 9 个正式版身份文件
+   （133 文件、+10821 / -5392，含 9 个身份文件与 preview/release 两 workflow 的
+   action 版本回退；补丁集部分 125 文件、+10522 / -5373）大致相当；与正式版树
+   对比时，9 个正式版身份文件 + preview.yml / release.yml（上游 action 版本上抬
+   因 workflows 权限未进 formal）
    可以不同（见 README“校验结果”），其余文件必须一致。
    **最严的校验**：把 31 块补丁按顺序贴到全新底包副本上，再与 rebase 工作树
-   `diff -r`——应当仅差 9 个正式版身份文件；多出任何差异都说明某块补丁文件
+   `diff -r`——应当仅差 9 个正式版身份文件（.27-preview 底包另差 preview.yml /
+   release.yml 两个 workflow，见上）；多出任何差异都说明某块补丁文件
    与实际改动不一致（v26.12.1 这次就是这么验出来的）。
 2. **DEX 检查**：构建出 APK 后跑 `~/workspace/adfinger/verify_dex.py`
   （用法见 `~/workspace/custom-skills/apk_build_verification/SKILL.md`），

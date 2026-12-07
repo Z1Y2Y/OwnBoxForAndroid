@@ -125,9 +125,11 @@ sing-box alpha.16、VLESS Reality 握手 EOF 兼容、Hysteria2 证书 pinning �
 ## v26.12.1.27-preview 换底包（2026-12-07）
 
 底包换成上游 **v26.12.1.27-preview**，commit `3eebbc85`（用户 2026-12-07 要求跟进
-上游最新 release；相对 v26.12.1.25-preview 领先 11 个提交、10 个文件；
+上游最新 release；相对 v26.12.1.25-preview 领先 14 个提交（compare 口径，含 3 个 dependabot
+侧支提交；first-parent 10 个）、10 个文件；
 SINGBOX_VERSION 升 **v1.15.0-alpha.17**）。正式版状态：**26.12.1.9 / 2687**，formal
-分支 `f37004c1`（父 `2b94ef63`；包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f）。
+分支 `4e9e342b`（链 `2b94ef63` → `f37004c1` rebase → `3b096681` 工作流期望 →
+`4e9e342b` nb4a 身份修正；包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f）。
 
 应用顺序（v26.12.1.27-preview 底包）：与 .25-preview 完全相同，
 `00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29`。
@@ -1144,11 +1146,18 @@ FastOutSlowIn；补丁 28 全部保留（滚动迟滞、切换锁定、内容冻
   按顺序对全新 v26.12.1.27-preview 底包（`3eebbc85`）逐块 `git apply --check` → `git apply`，
   **全部成功，零冲突、零 .rej**；本轮补丁内容唯一的改动是 09 的版本化目录名
   alpha.16 → alpha.17（8 处路径行），没有任何 hunk 需要改编。
-- 全贴后与正式版 26.12.1.9 树（formal `4e9e342b`）对比：仅差 9 个正式版身份文件
-  （`.github/workflows/test1-artifact-only.yml`、`Constants.kt`、`OwnBoxWidgetProvider.kt`、
-  `OwnBoxWidgets.kt`、`values/strings.xml`、`values-zh-rCN/strings.xml`、`shortcuts.xml`、
-  `DashboardManagerTest.kt`、`nb4a.properties`），与 .25-preview 那轮集合完全一致。
-- 底包→正式版树规模：131 文件、+10815 / -5386（补丁集 + 9 个身份文件）。
+- 全贴后与正式版 26.12.1.9 树（formal `4e9e342b`）对比（2026-12-07 Muse 独立
+  重放复验）：差 9 个正式版身份文件（`.github/workflows/test1-artifact-only.yml`、
+  `Constants.kt`、`OwnBoxWidgetProvider.kt`、`OwnBoxWidgets.kt`、`values/strings.xml`、
+  `values-zh-rCN/strings.xml`、`shortcuts.xml`、`DashboardManagerTest.kt`、
+  `nb4a.properties`，逐文件核对均为包名/应用名/版本身份改动）**外加**
+  `.github/workflows/preview.yml`、`release.yml` 两个文件——上游 .27 的 action
+  版本上抬（setup-go v7、setup-gradle v6、action-gh-release v3）因 GitHub App 无
+  workflows 权限未进 formal，formal 里仍是 .25 的旧版本号（各 3 行），与出包无关。
+  身份文件集合与 .25-preview 那轮一致，差异集合多这 2 个 workflow。
+- 底包→补丁集规模：125 文件、+10522 / -5373（与 .25 那轮相同）；
+  底包→正式版树规模：133 文件、+10821 / -5392（补丁集 + 9 个身份文件 +
+  preview/release 两 workflow 的版本回退）。
 - **libcore 对 alpha.17 的验证（本地，2026-12-07）**：两个版本化补丁对
   SagerNet/sing-box `v1.15.0-alpha.17`（`fcb5e9c`）`git apply --check` 均通过；
   贴补丁 + 装入 2 个回归测试后，`go test ./adapter ./experimental/clashapi ./route`
