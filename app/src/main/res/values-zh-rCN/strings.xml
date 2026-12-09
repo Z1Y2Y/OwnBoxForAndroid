@@ -1740,4 +1740,16 @@
     <string name="strategy_sort_latency_asc">排序：延迟升序</string>
     <string name="strategy_sort_default">排序：策略顺位</string>
     <string name="strategy_check_done">检查完成：%1$d 个中 %2$d 个可用</string>
+    <string name="route_node_check_menu">检测路由节点</string>
+    <string name="route_node_checking">正在检测路由节点连通性…</string>
+    <string name="route_node_details">详情</string>
+    <string name="route_node_failed_banner">路由节点连接失败：\n%1$s</string>
+    <string name="route_node_failed_suffix">%1$s（连接失败）</string>
+    <string name="route_node_failed_dialog_title">路由节点连接失败</string>
+    <string name="route_node_failed_dialog_message">下列路由规则指向的节点没有通过连通性检测，走这些规则的应用和网站可能无法上网，请更换节点或关闭对应规则：\n\n%1$s</string>
+    <string name="route_node_check_again">重新检测</string>
+    <string name="route_node_notification_channel">路由节点提醒</string>
+    <string name="route_node_failed_notification_title">路由节点连接失败</string>
+    <string name="route_node_failed_notification_text">%1$d 条路由规则的节点无法连接，点击查看</string>
+    <string name="route_node_error_timeout">连接超时</string>
 </resources>

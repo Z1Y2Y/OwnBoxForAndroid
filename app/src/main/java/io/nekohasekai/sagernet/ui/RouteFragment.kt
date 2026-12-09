@@ -22,6 +22,8 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.databinding.LayoutEmptyRouteBinding
 import io.nekohasekai.sagernet.databinding.LayoutRouteItemBinding
 import io.nekohasekai.sagernet.ktx.*
+import io.nekohasekai.sagernet.route.RouteNodeHealth
+import io.nekohasekai.sagernet.route.routeNodeAlertSignature
 import io.nekohasekai.sagernet.widget.ListListener
 import io.nekohasekai.sagernet.widget.UndoSnackbarManager
 
@@ -95,6 +97,24 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
     private var modeBanner: View? = null
     private var modeBannerText: android.widget.TextView? = null
     private var modeBannerAction: View? = null
+    private var healthBanner: View? = null
+    private var healthBannerText: android.widget.TextView? = null
+    private var healthBannerAction: View? = null
+    private var lastAlertSignature: String? = null
+
+    private val healthListener = object : RouteNodeHealth.Listener {
+        override fun onRouteNodeHealthChanged() {
+            val root = view ?: return
+            root.post {
+                if (!isAdded) return@post
+                updateHealthBanner()
+                if (::ruleAdapter.isInitialized) {
+                    ruleAdapter.notifyItemRangeChanged(1, ruleAdapter.ruleList.size)
+                }
+                maybeShowHealthDialog()
+            }
+        }
+    }
 
     fun autoReloadServiceIfStarted() {
         if (DataStore.serviceState.started) {
@@ -129,6 +149,9 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
     override fun onResume() {
         super.onResume()
         updateModeBanner()
+        updateHealthBanner()
+        // 打开/回到路由页时顺带探测一次被路由规则引用的单节点（60 秒内不重复探测）
+        RouteNodeHealth.check()
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -152,6 +175,18 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             autoReloadServiceIfStarted()
         }
         updateModeBanner()
+
+        healthBanner = view.findViewById(R.id.route_health_banner)
+        healthBannerText = view.findViewById(R.id.route_health_banner_text)
+        healthBannerAction = view.findViewById(R.id.route_health_banner_action)
+        healthBanner?.setOnClickListener {
+            if (!RouteNodeHealth.checking) showHealthDialog()
+        }
+        healthBannerAction?.setOnClickListener {
+            if (!RouteNodeHealth.checking) showHealthDialog()
+        }
+        RouteNodeHealth.addListener(healthListener)
+        updateHealthBanner()
 
         ruleListView = view.findViewById(R.id.route_list)
         updateBottomPadding()
@@ -219,16 +254,79 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
     }
 
     override fun onDestroy() {
+        RouteNodeHealth.removeListener(healthListener)
         if (::ruleAdapter.isInitialized) {
             ProfileManager.removeListener(ruleAdapter)
         }
         super.onDestroy()
     }
 
+    private fun currentFailingRules(): List<RuleEntity> {
+        if (!::ruleAdapter.isInitialized) return emptyList()
+        return RouteNodeHealth.currentFailures(ruleAdapter.ruleList)
+    }
+
+    private fun failingLines(failing: List<RuleEntity>): String =
+        failing.joinToString("\n") { "• " + it.displayName() + " → " + it.displayOutbound() }
+
+    /** 顶部告警条：探测中显示进度，有失败节点时标红列出受影响的路由规则。 */
+    private fun updateHealthBanner() {
+        val banner = healthBanner ?: return
+        val text = healthBannerText ?: return
+        val action = healthBannerAction
+        if (RouteNodeHealth.checking) {
+            banner.visibility = View.VISIBLE
+            text.setTextColor(ContextCompat.getColor(requireContext(), R.color.color_route_config))
+            text.setText(R.string.route_node_checking)
+            action?.visibility = View.GONE
+            return
+        }
+        val failing = currentFailingRules()
+        if (failing.isEmpty()) {
+            banner.visibility = View.GONE
+            action?.visibility = View.VISIBLE
+            return
+        }
+        banner.visibility = View.VISIBLE
+        text.setTextColor(ContextCompat.getColor(requireContext(), R.color.color_route_block))
+        text.text = getString(R.string.route_node_failed_banner, failingLines(failing))
+        action?.visibility = View.VISIBLE
+    }
+
+    /** 同一批失败在一个会话里只弹一次详情对话框，避免反复打扰。 */
+    private fun maybeShowHealthDialog() {
+        val failing = currentFailingRules()
+        if (failing.isEmpty()) {
+            lastAlertSignature = null
+            return
+        }
+        val signature = routeNodeAlertSignature(failing)
+        if (signature == lastAlertSignature) return
+        lastAlertSignature = signature
+        showHealthDialog(failing)
+    }
+
+    private fun showHealthDialog(failing: List<RuleEntity> = currentFailingRules()) {
+        if (failing.isEmpty() || !isAdded) return
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.route_node_failed_dialog_title)
+            .setMessage(
+                getString(R.string.route_node_failed_dialog_message, failingLines(failing))
+            )
+            .setPositiveButton(R.string.route_node_check_again) { _, _ ->
+                RouteNodeHealth.check(force = true)
+            }
+            .setNegativeButton(android.R.string.ok, null)
+            .show()
+    }
+
     override fun onMenuItemClick(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.action_new_route -> {
                 startActivity(Intent(context, RouteSettingsActivity::class.java))
+            }
+            R.id.action_check_route_nodes -> {
+                RouteNodeHealth.check(force = true)
             }
             R.id.action_update_rule_sets -> {
                 android.widget.Toast.makeText(
@@ -479,10 +577,19 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 rule = ruleEntity
                 profileName.text = rule.displayName()
                 profileType.text = rule.mkSummary()
-                routeOutbound.text = rule.displayOutbound()
+                // 规则指向的单节点探测失败时，出站名直接标红并注明“连接失败”
+                val nodeFailed = rule.outbound > 0L && RouteNodeHealth.isFailed(rule.outbound)
+                routeOutbound.text = if (nodeFailed) {
+                    itemView.context.getString(
+                        R.string.route_node_failed_suffix, rule.displayOutbound()
+                    )
+                } else {
+                    rule.displayOutbound()
+                }
 
                 // 根据路由类型设置文字颜色
                 val colorRes = when {
+                    nodeFailed -> R.color.color_route_block              // 节点不可用：红色
                     rule.hasMissingOutbound() -> R.color.color_route_block
                     rule.outbound == -2L -> R.color.color_route_block   // 屏蔽：红色
                     rule.outbound == -1L -> R.color.color_route_direct  // 直连：绿色

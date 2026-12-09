@@ -1820,4 +1820,16 @@
     <string name="strategy_sort_latency_asc">Sort: Latency ↑</string>
     <string name="strategy_sort_default">Sort: Default</string>
     <string name="strategy_check_done">Check finished: %2$d of %1$d available</string>
+    <string name="route_node_check_menu">Check route nodes</string>
+    <string name="route_node_checking">Checking route node connectivity…</string>
+    <string name="route_node_details">Details</string>
+    <string name="route_node_failed_banner">Route node connection failed:\n%1$s</string>
+    <string name="route_node_failed_suffix">%1$s (connection failed)</string>
+    <string name="route_node_failed_dialog_title">Route node connection failed</string>
+    <string name="route_node_failed_dialog_message">These route rules point at a node that just failed the connectivity test. Apps and sites covered by them may not be able to reach the internet until you switch the node or disable the rule:\n\n%1$s</string>
+    <string name="route_node_check_again">Check again</string>
+    <string name="route_node_notification_channel">Route node alerts</string>
+    <string name="route_node_failed_notification_title">Route node connection failed</string>
+    <string name="route_node_failed_notification_text">%1$d route rule(s) point at an unreachable node. Tap to review.</string>
+    <string name="route_node_error_timeout">Connection timed out</string>
 </resources>

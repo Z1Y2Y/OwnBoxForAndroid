@@ -7,6 +7,10 @@
         android:title="@string/route_add"
         app:showAsAction="ifRoom" />
     <item
+        android:id="@+id/action_check_route_nodes"
+        android:title="@string/route_node_check_menu"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/action_update_rule_sets"
         android:title="@string/route_update_rule_sets"
         app:showAsAction="never" />

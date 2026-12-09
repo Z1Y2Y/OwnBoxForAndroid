@@ -81,6 +81,7 @@ import io.nekohasekai.sagernet.utils.UiScaleManager
 import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.KryoConverters
 import io.nekohasekai.sagernet.fmt.PluginEntry
+import io.nekohasekai.sagernet.route.RouteNodeHealth
 import io.nekohasekai.sagernet.group.GroupInterfaceAdapter
 import io.nekohasekai.sagernet.group.GroupUpdater
 import io.nekohasekai.sagernet.ktx.deduplicateProxies
@@ -416,6 +417,7 @@ class MainActivity : ThemedActivity(),
 
     override fun onResume() {
         super.onResume()
+        activityForeground = true
         MessageStore.setCurrentActivity(this)
 
         if (DataStore.hideFromRecentApps) {
@@ -1391,6 +1393,9 @@ class MainActivity : ThemedActivity(),
         val previousState = DataStore.serviceState
         DataStore.serviceState = state
         refreshConfigurationProfileState()
+        if (state == BaseService.State.Connected && previousState != BaseService.State.Connected) {
+            scheduleRouteNodeCheckAfterConnect()
+        }
         val appContext = applicationContext
         runOnDefaultDispatcher {
             runCatching { io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(appContext) }
@@ -1416,6 +1421,29 @@ class MainActivity : ThemedActivity(),
 
     override fun stateChanged(state: BaseService.State, profileName: String?, msg: String?) {
         changeState(state, msg, true)
+    }
+
+    private var routeNodeCheckJob: Job? = null
+
+    @Volatile
+    private var activityForeground = false
+
+    /**
+     * VPN 刚连上时探测一次被路由规则引用的单节点。
+     * 探测失败时：应用在前台交给路由页的告警条/对话框，在后台则发一条通知，
+     * 避免“节点挂了只能静默超时”的情况。
+     */
+    private fun scheduleRouteNodeCheckAfterConnect() {
+        routeNodeCheckJob?.cancel()
+        routeNodeCheckJob = lifecycleScope.launch {
+            delay(4000)
+            if (DataStore.serviceState != BaseService.State.Connected) return@launch
+            RouteNodeHealth.check(
+                context = applicationContext,
+                force = true,
+                notifyWhenFailing = !activityForeground,
+            )
+        }
     }
 
     val connection = SagerConnection(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND, true)
@@ -1562,6 +1590,7 @@ class MainActivity : ThemedActivity(),
     }
 
     override fun onStop() {
+        activityForeground = false
         connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_BACKGROUND)
         super.onStop()
     }

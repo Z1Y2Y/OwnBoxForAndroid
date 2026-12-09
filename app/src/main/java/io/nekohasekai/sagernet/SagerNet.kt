@@ -25,6 +25,7 @@ import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.isOss
 import io.nekohasekai.sagernet.ktx.isPreview
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
+import io.nekohasekai.sagernet.route.RouteNodeHealth
 import io.nekohasekai.sagernet.ui.MainActivity
 import io.nekohasekai.sagernet.utils.*
 import kotlinx.coroutines.DEBUG_PROPERTY_NAME
@@ -270,6 +271,10 @@ class SagerNet : Application(),
                         ), NotificationChannel(
                             "connection-test",
                             application.getText(R.string.connection_test),
+                            NotificationManager.IMPORTANCE_DEFAULT
+                        ), NotificationChannel(
+                            RouteNodeHealth.CHANNEL_ID,
+                            application.getText(R.string.route_node_notification_channel),
                             NotificationManager.IMPORTANCE_DEFAULT
                         )
                     )
