@@ -2,7 +2,6 @@ package io.nekohasekai.sagernet.utils
 
 import android.net.LinkProperties
 import android.net.NetworkCapabilities
-import android.os.Build
 import io.nekohasekai.sagernet.SagerNet
 import libcore.Libcore
 import java.net.Inet4Address
@@ -98,19 +97,62 @@ object NetworkIPv6Detector {
         )
     }
 
+    /**
+     * Whether [caps] describes a usable physical (non-VPN) data network. Mirrors the request
+     * used by [DefaultNetworkListener] so both paths agree on what "the underlying network" is.
+     */
+    internal fun isPhysicalNetworkCapabilities(caps: NetworkCapabilities?): Boolean {
+        if (caps == null) return false
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return false
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false
+        return true
+    }
+
+    /**
+     * Picks the capabilities that describe the device's physical IPv6 connectivity from a list of
+     * candidate networks ordered preferred-first (validated networks before unvalidated ones).
+     *
+     * A candidate that actually carries global IPv6 wins, because wrongly reporting "no public
+     * IPv6" makes the Go guard drop every AAAA answer on dns-direct and breaks IPv6-only nodes,
+     * while wrongly reporting IPv6 only costs a failed dial that falls back to IPv4.
+     */
+    internal fun choosePhysicalCapabilities(
+        candidates: List<NetworkIpCapabilities>,
+    ): NetworkIpCapabilities? = candidates.firstOrNull { it.hasPublicIPv6 } ?: candidates.firstOrNull()
+
     fun inspectDefaultPhysicalNetwork(): NetworkIpCapabilities {
         val cm = SagerNet.connectivity
+        // 1) The listener-provided underlying network is authoritative when it really is physical.
+        //    While the VPN is up in the :main process it can be missing (or be the VPN itself),
+        //    and blindly trusting it made every IPv6-only node's URL test fail permanently.
         val underlying = SagerNet.underlyingNetwork
-        val targetNetwork = if (underlying != null) {
-            underlying
-        } else {
-            val active = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) cm.activeNetwork else null
-            val isVpn = active != null && cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-            if (isVpn) null else active
-        } ?: return NetworkIpCapabilities(hasIPv4 = true, hasPublicIPv6 = false)
+        if (underlying != null) {
+            val caps = runCatching { cm.getNetworkCapabilities(underlying) }.getOrNull()
+            if (isPhysicalNetworkCapabilities(caps)) {
+                val lp = runCatching { cm.getLinkProperties(underlying) }.getOrNull()
+                return inspectLinkProperties(lp)
+            }
+        }
 
-        val lp = runCatching { cm.getLinkProperties(targetNetwork) }.getOrNull()
-        return inspectLinkProperties(lp)
+        // 2) Fall back to scanning every connected physical network, preferring validated ones
+        //    (same approach as LocalResolverImpl.resolveUnderlyingNetwork()).
+        val validated = ArrayList<NetworkIpCapabilities>()
+        val unvalidated = ArrayList<NetworkIpCapabilities>()
+        val networks = runCatching { cm.allNetworks }.getOrNull().orEmpty()
+        for (network in networks) {
+            val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: continue
+            if (!isPhysicalNetworkCapabilities(caps)) continue
+            val lp = runCatching { cm.getLinkProperties(network) }.getOrNull() ?: continue
+            val inspected = inspectLinkProperties(lp)
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                validated.add(inspected)
+            } else {
+                unvalidated.add(inspected)
+            }
+        }
+        return choosePhysicalCapabilities(validated + unvalidated)
+            ?: NetworkIpCapabilities(hasIPv4 = true, hasPublicIPv6 = false)
     }
 
     fun syncToCore(lp: LinkProperties? = null): NetworkIpCapabilities {

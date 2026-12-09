@@ -2,6 +2,7 @@ package io.nekohasekai.sagernet.utils
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
@@ -79,5 +80,30 @@ class NetworkIPv6DetectorTest {
             hasDefaultIPv6Route = true,
         )
         assertEquals(NetworkIPv6Detector.NetworkIpCapabilities(hasIPv4 = false, hasPublicIPv6 = true), pureIpv6)
+    }
+
+    @Test
+    fun choosePhysicalCapabilitiesPrefersTheNetworkThatReallyCarriesIpv6() {
+        val ipv4OnlyWifi = NetworkIPv6Detector.NetworkIpCapabilities(hasIPv4 = true, hasPublicIPv6 = false)
+        val dualStackCell = NetworkIPv6Detector.NetworkIpCapabilities(hasIPv4 = true, hasPublicIPv6 = true)
+
+        // Validated IPv4-only Wi-Fi listed before a dual-stack cellular network: the IPv6-capable
+        // candidate wins, so the Go guard keeps AAAA answers for IPv6-only nodes.
+        assertEquals(
+            dualStackCell,
+            NetworkIPv6Detector.choosePhysicalCapabilities(listOf(ipv4OnlyWifi, dualStackCell)),
+        )
+        // Same when the IPv6-capable network is the only candidate.
+        assertEquals(
+            dualStackCell,
+            NetworkIPv6Detector.choosePhysicalCapabilities(listOf(dualStackCell)),
+        )
+        // Nothing carries IPv6: report the preferred (first) candidate unchanged.
+        assertEquals(
+            ipv4OnlyWifi,
+            NetworkIPv6Detector.choosePhysicalCapabilities(listOf(ipv4OnlyWifi, ipv4OnlyWifi)),
+        )
+        // No physical network at all: caller falls back to "no public IPv6".
+        assertNull(NetworkIPv6Detector.choosePhysicalCapabilities(emptyList()))
     }
 }

@@ -1456,7 +1456,14 @@ fun buildConfig(
         hasUnderlyingIpv6DefaultRoute = hasUnderlyingIpv6DefaultRoute,
     )
     val rawDirectDomainStrategy = SingBoxOptionsUtil.domainStrategy("dns-direct")
-    if (!forTest && !forExport) {
+    // 测速/探测实例（forTest = true）与正式实例必须使用同一套 IPv6 策略。
+    // 这些实例运行在 :main 进程（ConfigurationFragment 顶部闪电测速、RouteNodeHealth），
+    // 而 Go 侧的 policyIPv6Mode / directNetworkHasPublicIPv6 是进程级全局量：
+    // 过去只在 !forTest 时同步，导致 :main 进程里 policyIPv6Mode 永远是零值 0
+    // （IPv6ModeDisable），direct_ipv6_guard 在 dns-direct 上压制全部 AAAA 应答；
+    // 节点服务器域名只有 AAAA 时（IPv6 节点）测速必然解析失败 → 顶部闪电测速恒「不可用」，
+    // 而 :bg 里走正式配置的底部握手/上网正常。forExport 只导出配置、不建实例，仍然跳过。
+    if (!forExport) {
         runCatching { Libcore.setDirectIPv6Policy(ipv6Mode, rawDirectDomainStrategy) }
         runCatching { NetworkIPv6Detector.syncToCore() }
     }
