@@ -11,6 +11,11 @@
         android:title="@string/route_node_check_menu"
         app:showAsAction="never" />
     <item
+        android:id="@+id/action_route_node_health"
+        android:title="@string/route_node_health_toggle"
+        app:actionLayout="@layout/route_health_switch"
+        app:showAsAction="always" />
+    <item
         android:id="@+id/action_update_rule_sets"
         android:title="@string/route_update_rule_sets"
         app:showAsAction="never" />

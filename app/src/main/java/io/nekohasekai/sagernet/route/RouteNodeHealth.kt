@@ -3,7 +3,9 @@ package io.nekohasekai.sagernet.route
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -11,6 +13,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
+import io.nekohasekai.sagernet.bg.BaseService
+import io.nekohasekai.sagernet.bg.SagerConnection
 import io.nekohasekai.sagernet.bg.proto.UrlTest
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProfileManager
@@ -19,10 +23,12 @@ import io.nekohasekai.sagernet.database.RuleEntity
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
+import io.nekohasekai.sagernet.ui.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
@@ -34,15 +40,30 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 路由单节点失效探测。
  *
  * 背景：路由规则把某些流量固定指到某个节点（rule.outbound > 0L）。该节点掉线/被墙时，
- * sing-box 只会静默超时，用户看不到任何提示，只觉得"网突然没了"。
+ * sing-box 只会静默超时，用户看不到任何提示，只觉得“网突然没了”。
  *
- * 这里对"被启用路由规则引用的单节点"做一次连通性探测（与节点列表里的单节点测速同一套
- * UrlTest 机制：为该节点起一个独立测试实例，经它访问 connectionTestURL），把结果留在内存里
- * 供 UI 渲染：
- *  - RouteFragment：节点名标红 + 顶部告警条 + 失败详情对话框；
- *  - VPN 连上时（MainActivity 收到 Connected）：应用在后台就发一条通知。
+ * 这里对“被启用路由规则引用的单节点”做连通性探测（与节点列表里的单节点测速同一套
+ * UrlTest 机制：为该节点起一个独立测试实例，经它访问 connectionTestURL），结果：
+ *  - 保存在本进程内存里，同时按节点写进 DataStore（Room KV），两个进程（UI / :bg 后台服务）
+ *    互相可见，后台服务探测到的结果打开路由页时能直接显示，反之亦然；
+ *  - 供 RouteFragment 标红节点 / 顶部告警条 / 失败详情（可点规则直接改）；
+ *  - 供 MainActivity 在 App 内重连后顶部闪现提示；
+ *  - 供 :bg 进程在后台按事件触发检查并发系统通知。
  *
- * 探测结果只存在当前进程内存里（不做持久化），进程重启后重新探测即可，避免显示过期结论。
+ * 省电（不额外唤醒）：
+ *  - 没有任何常驻定时器。后台检查只在已有事件的落点上触发：VPN 连上、切换网络、亮屏
+ *    （[BaseService] 的广播接收器本来就会收到）以及服务进程里已有的流量循环
+ *    （[io.nekohasekai.sagernet.bg.proto.TrafficLooper] 的每次 tick）；
+ *  - 流量循环里只在“这条路由出站真的在跑流量、且结果已过期”时才补测（亮屏 5 分钟、
+ *    熄屏 10 分钟一次），纯内存判断，最多每分钟才读一次配置；
+ *  - 没流量时由低频心跳兜底（10 分钟一次），靠已有的流量循环节奏跑，不新增唤醒。
+ *
+ * 时效：
+ *  - 自己探测通过的节点 5 分钟、失败 3 分钟内复用；配置页（节点列表）的结果只信 2 分钟；
+ *  - 换了网络或重新连上 VPN 时 [DataStore.routeNodeEpochStartMs] 前进，之前的任何结果
+ *    一律作废，重新测（避免拿旧连接/旧网络的结论冒充实时状态）；
+ *  - 同一批失败 20 分钟内不重复发通知，失败消失后自动撤掉通知。
+ *
  * 策略组（TYPE_BALANCER）不在此探测：组内成员健康由组的自动测速/切换负责。
  */
 enum class RouteNodeState { UNKNOWN, CHECKING, AVAILABLE, FAILED }
@@ -53,10 +74,20 @@ data class RouteNodeResult(
     val latencyMs: Int = 0,
     val error: String? = null,
     val checkedAt: Long = 0L,
+    val fromConfigTest: Boolean = false,
 )
 
+/** 自己探测通过的节点：5 分钟内复用，不重复测。 */
+internal const val ROUTE_NODE_AVAILABLE_FRESH_MS = 5 * 60_000L
+
+/** 自己探测失败的节点：3 分钟内复用（失败要更快重测，好及时看到恢复）。 */
+internal const val ROUTE_NODE_FAILED_FRESH_MS = 3 * 60_000L
+
+/** 配置页测速结果最多只能信 2 分钟：再久就不算实时了。 */
+internal const val ROUTE_NODE_CONFIG_FRESH_MS = 2 * 60_000L
+
 /**
- * 只取"启用的、指向具体节点"的路由目标节点，按节点去重。
+ * 只取“启用的、指向具体节点”的路由目标节点，按节点去重。
  * 纯函数，便于单元测试。
  */
 internal fun routeNodeTargets(rules: List<RuleEntity>, lookup: (Long) -> ProxyEntity?): List<ProxyEntity> =
@@ -72,18 +103,103 @@ internal fun failingRules(rules: List<RuleEntity>, failedProfileIds: Set<Long>):
     if (failedProfileIds.isEmpty()) emptyList()
     else rules.filter { it.enabled && it.outbound > 0L && it.outbound in failedProfileIds }
 
-/** 失败集合的稳定签名，用于"同一批失败不要反复弹窗/发通知"。纯函数，便于单元测试。 */
+/** 失败集合的稳定签名，用于“同一批失败不要反复弹窗/发通知”。纯函数，便于单元测试。 */
 internal fun routeNodeAlertSignature(rules: List<RuleEntity>): String =
     rules.map { it.id }.distinct().sorted().joinToString(",")
+
+/**
+ * 结果是否还有效：
+ *  - 早于本次连接/网络起点的结果一律作废（换了网络/重连后必须重测）；
+ *  - 配置页来源 2 分钟、自己探测通过 5 分钟、失败 3 分钟。
+ */
+internal fun isRouteNodeResultFresh(
+    result: RouteNodeResult?,
+    now: Long,
+    epochStartMs: Long = 0L,
+): Boolean {
+    if (result == null) return false
+    if (result.state != RouteNodeState.AVAILABLE && result.state != RouteNodeState.FAILED) return false
+    if (result.checkedAt < epochStartMs) return false
+    val window = when {
+        result.fromConfigTest -> ROUTE_NODE_CONFIG_FRESH_MS
+        result.state == RouteNodeState.AVAILABLE -> ROUTE_NODE_AVAILABLE_FRESH_MS
+        else -> ROUTE_NODE_FAILED_FRESH_MS
+    }
+    val age = now - result.checkedAt
+    return age in 0 until window
+}
+
+/**
+ * 把配置页（节点列表）的一次测速结果转成路由节点结果。
+ *
+ * 只有同时满足“比现有结果新”“2 分钟内”“不早于本次连接/网络起点”才采用，
+ * 否则返回 null，交给实时探测。纯函数，便于单元测试。
+ *
+ * @param profile 该节点的当前数据库状态（status：1 可用 / 2 插件缺失 / 3 不可用）
+ * @param testTimestamp 配置页记录下来的测试时间
+ * @param epochStartMs 本次连接/网络的起点（[DataStore.routeNodeEpochStartMs]）
+ */
+internal fun routeNodeResultFromConfigTest(
+    profile: ProxyEntity,
+    testTimestamp: Long,
+    previous: RouteNodeResult?,
+    timeoutText: String,
+    now: Long,
+    epochStartMs: Long,
+): RouteNodeResult? {
+    if (testTimestamp <= 0L) return null
+    if (previous != null && previous.checkedAt >= testTimestamp) return null
+    val age = now - testTimestamp
+    if (age < 0L || age > ROUTE_NODE_CONFIG_FRESH_MS) return null
+    if (testTimestamp < epochStartMs) return null
+    return when {
+        profile.status == 1 && profile.ping > 0 -> RouteNodeResult(
+            profileId = profile.id,
+            state = RouteNodeState.AVAILABLE,
+            latencyMs = profile.ping,
+            error = null,
+            checkedAt = testTimestamp,
+            fromConfigTest = true,
+        )
+        profile.status == 2 || profile.status == 3 -> RouteNodeResult(
+            profileId = profile.id,
+            state = RouteNodeState.FAILED,
+            latencyMs = 0,
+            error = profile.error?.takeIf { it.isNotBlank() } ?: timeoutText,
+            checkedAt = testTimestamp,
+            fromConfigTest = true,
+        )
+        else -> null
+    }
+}
+
+/** 编辑规则后需要重测的出站集合（改前、改后都算，只留具体节点）。纯函数，便于单元测试。 */
+internal fun routeNodeOutboundIds(vararg outbounds: Long): Set<Long> =
+    outbounds.filter { it > 0L }.toSet()
 
 object RouteNodeHealth {
 
     const val CHANNEL_ID = "route-warning"
+
+    /** 通知点进去直接打开路由页。 */
+    const val EXTRA_OPEN_ROUTE = "io.nekohasekai.sagernet.extra.OPEN_ROUTE"
+
+    /** 亮屏触发的检查最多 10 分钟一次（亮屏本来就会唤醒进程，不额外耗电）。 */
+    const val SCREEN_ON_MIN_INTERVAL_MS = 10 * 60_000L
+
     private const val NOTIFICATION_ID = 0x524F5554 // "ROUT"
-    private const val DEFAULT_MIN_INTERVAL_MS = 60_000L
-    private const val NOTIFY_REPEAT_INTERVAL_MS = 20 * 60_000L
     private const val PROBE_CONCURRENCY = 2
     private const val MAX_PROBE_TARGETS = 10
+    private const val NOTIFY_REPEAT_INTERVAL_MS = 20 * 60_000L
+    private const val RESULT_KEY_PREFIX = "route_node_health_"
+    private const val LAST_CHECK_KEY = "route_node_health_last_check"
+    private const val LAST_NOTIFY_KEY = "route_node_health_last_notify"
+
+    // 后台（流量循环）判断节流：纯内存，避免每次 tick 都读配置
+    private const val LOOP_DECISION_MIN_MS = 60_000L
+    private const val HEARTBEAT_MS = 10 * 60_000L
+    private const val TRAFFIC_PROBE_SCREEN_ON_MS = 5 * 60_000L
+    private const val TRAFFIC_PROBE_SCREEN_OFF_MS = 10 * 60_000L
 
     interface Listener {
         /** 任意线程回调；监听方自行切到主线程。 */
@@ -94,16 +210,15 @@ object RouteNodeHealth {
     private val listeners = CopyOnWriteArrayList<Listener>()
     private val running = AtomicBoolean(false)
 
+    /** 当前被启用路由规则引用的单节点 id，供后台流量循环做纯内存判断。 */
+    private val targetIds = ConcurrentHashMap.newKeySet<Long>()
+
+    @Volatile
+    private var lastLoopDecisionAt = 0L
+
     @Volatile
     var checking: Boolean = false
         private set
-
-    @Volatile
-    var lastCheckAt: Long = 0L
-        private set
-
-    private var lastNotifiedSignature = ""
-    private var lastNotifiedAt = 0L
 
     fun addListener(listener: Listener) {
         listeners.addIfAbsent(listener)
@@ -122,87 +237,293 @@ object RouteNodeHealth {
 
     fun currentFailures(rules: List<RuleEntity>): List<RuleEntity> = failingRules(rules, failedProfileIds())
 
+    /** 总开关（存在 DataStore，跨进程可读）。 */
+    fun isEnabled(): Boolean = runCatching { DataStore.routeNodeHealthEnabled }.getOrDefault(true)
+
+    /** 上一次真正跑完探测的时间（跨进程共享）。 */
+    fun lastCheckAtMs(): Long =
+        runCatching { DataStore.configurationStore.getLong(LAST_CHECK_KEY) }.getOrNull() ?: 0L
+
     /**
      * 探测所有被启用路由规则引用的单节点。
      *
-     * @param context 传入时才有能力在失败时发通知（应用在后台的场景）。
-     * @param force   忽略 [minIntervalMs] 的节流（用户手动点"检测"、VPN 刚连上时用）。
-     * @param notifyWhenFailing 失败时是否发系统通知（前台有 UI 提示时传 false）。
+     * @param context 传入时才有能力发/撤系统通知（应用在后台的场景）。
+     * @param force true = 忽略所有缓存，把选中的目标全部重测（手点“检测路由节点”）。
+     * @param notifyWhenFailing 失败时是否发系统通知（App 在前台用顶部提示代替）。
+     * @param minIntervalMs > 0 时，距上次探测不足这个间隔就只同步已有结果、不重测。
+     * @param onlyProfileIds 只关心这些节点（改完某条规则回来只重测它涉及的那一个）。
      */
     fun check(
         context: Context? = null,
         force: Boolean = false,
         notifyWhenFailing: Boolean = false,
-        minIntervalMs: Long = DEFAULT_MIN_INTERVAL_MS,
+        minIntervalMs: Long = 0L,
+        onlyProfileIds: Set<Long>? = null,
     ) {
         if (!running.compareAndSet(false, true)) return
-        val now = System.currentTimeMillis()
-        if (!force && lastCheckAt > 0L && now - lastCheckAt < minIntervalMs) {
-            running.set(false)
-            notifyListeners()
-            return
-        }
-        if (isOffline()) {
-            Logs.d("RouteNodeHealth: device has no active network, skip probe")
-            running.set(false)
-            return
-        }
-
+        val appContext = context?.applicationContext
         checking = true
         notifyListeners()
         runOnDefaultDispatcher {
             try {
-                val rules = ProfileManager.getRules()
-                val targets = routeNodeTargets(rules) { ProfileManager.getProfile(it) }
-                    .take(MAX_PROBE_TARGETS)
-                if (targets.isEmpty()) {
+                if (!isEnabled()) {
                     results.clear()
+                    targetIds.clear()
+                    notifyListeners()
                     return@runOnDefaultDispatcher
                 }
-                val startedAt = System.currentTimeMillis()
-                val targetIds = targets.map { it.id }.toSet()
-                results.keys.retainAll(targetIds)
-                for (target in targets) {
+                val now = System.currentTimeMillis()
+                val lastCheck = lastCheckAtMs()
+                val throttled = !force && minIntervalMs > 0L &&
+                        lastCheck > 0L && now - lastCheck < minIntervalMs
+
+                val rules = ProfileManager.getRules()
+                var targets = routeNodeTargets(rules) { ProfileManager.getProfile(it) }
+                if (onlyProfileIds != null) {
+                    targets = targets.filter { it.id in onlyProfileIds }
+                }
+                targets = targets.take(MAX_PROBE_TARGETS)
+                if (targets.isEmpty()) {
+                    // 只测一部分时（改完规则回来）不要清掉其它节点的结果
+                    if (onlyProfileIds == null) {
+                        results.clear()
+                        targetIds.clear()
+                    }
+                    notifyListeners()
+                    return@runOnDefaultDispatcher
+                }
+
+                // 1) 先并进后台服务进程写入的结果
+                syncStored(targets)
+                // 2) 再吸收配置页刚测过（本轮连接/网络内、2 分钟内）的结果
+                val epochStart = runCatching { DataStore.routeNodeEpochStartMs }.getOrDefault(0L)
+                adoptConfigTests(targets, now, epochStart)
+
+                val currentIds = targets.map { it.id }.toSet()
+                if (onlyProfileIds == null) {
+                    results.keys.retainAll(currentIds)
+                    targetIds.clear()
+                    targetIds.addAll(currentIds)
+                } else {
+                    targetIds.addAll(currentIds)
+                }
+
+                if (throttled) {
+                    notifyListeners()
+                    return@runOnDefaultDispatcher
+                }
+                if (isOffline()) {
+                    // 没有可用网络时不做探测：否则会把所有节点都误判成失败
+                    Logs.d("RouteNodeHealth: device has no active network, skip probe")
+                    notifyListeners()
+                    return@runOnDefaultDispatcher
+                }
+
+                val pending = targets.filter {
+                    force || !isRouteNodeResultFresh(results[it.id], now, epochStart)
+                }
+                for (target in pending) {
                     results[target.id] = RouteNodeResult(
                         profileId = target.id,
                         state = RouteNodeState.CHECKING,
-                        checkedAt = startedAt,
+                        checkedAt = now,
                     )
                 }
                 notifyListeners()
 
-                val timeout = DataStore.connectionTestTimeout.coerceIn(1000, 15000)
-                val semaphore = Semaphore(PROBE_CONCURRENCY)
-                coroutineScope {
-                    targets.map { target ->
-                        async {
-                            semaphore.withPermit {
-                                val outcome = probeOne(target, timeout)
-                                results[target.id] = outcome
-                                Logs.d(
-                                    "RouteNodeHealth: profileId=${target.id} profile=${target.displayName()} " +
-                                            "state=${outcome.state} latency=${outcome.latencyMs} error=${outcome.error}"
-                                )
-                                notifyListeners()
+                if (pending.isNotEmpty()) {
+                    val timeout = DataStore.connectionTestTimeout.coerceIn(1000, 15000)
+                    val semaphore = Semaphore(PROBE_CONCURRENCY)
+                    coroutineScope {
+                        pending.map { target ->
+                            async {
+                                semaphore.withPermit {
+                                    val outcome = probeOne(target, timeout)
+                                    results[target.id] = outcome
+                                    persist(outcome)
+                                    Logs.d(
+                                        "RouteNodeHealth: profileId=${target.id} " +
+                                                "profile=${target.displayName()} state=${outcome.state} " +
+                                                "latency=${outcome.latencyMs} " +
+                                                "fromConfig=${outcome.fromConfigTest} error=${outcome.error}"
+                                    )
+                                    notifyListeners()
+                                }
                             }
-                        }
-                    }.awaitAll()
+                        }.awaitAll()
+                    }
                 }
+                recordLastCheck()
 
                 val failures = currentFailures(rules)
-                if (failures.isNotEmpty() && notifyWhenFailing && context != null) {
-                    maybeNotify(context.applicationContext, failures)
+                if (failures.isEmpty()) {
+                    cancelNotification(appContext)
+                } else if (notifyWhenFailing && appContext != null) {
+                    maybeNotify(appContext, failures)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Logs.w("RouteNodeHealth: probe failed", e)
             } finally {
-                lastCheckAt = System.currentTimeMillis()
                 checking = false
                 running.set(false)
                 notifyListeners()
             }
+        }
+    }
+
+    /**
+     * 后台事件触发一次检查：一次性协程（不常驻），延迟后如果 VPN 仍连着才跑。
+     * 用于 VPN 连上、切换网络、亮屏这些“本来就会发生”的时机。
+     */
+    fun scheduleCheck(
+        delayMs: Long,
+        minIntervalMs: Long = 0L,
+        onlyProfileIds: Set<Long>? = null,
+    ) {
+        if (!isEnabled()) return
+        runOnDefaultDispatcher {
+            if (delayMs > 0L) delay(delayMs)
+            if (DataStore.serviceState != BaseService.State.Connected) return@runOnDefaultDispatcher
+            check(
+                context = runCatching { SagerNet.application }.getOrNull(),
+                force = false,
+                notifyWhenFailing = !isUiForeground(),
+                minIntervalMs = minIntervalMs,
+                onlyProfileIds = onlyProfileIds,
+            )
+        }
+    }
+
+    /**
+     * 后台服务进程里已有的流量循环每次 tick 调一次（不额外唤醒）。
+     *
+     * 只做纯内存判断：这条路由出站是不是真的在跑流量、结果是不是过期了。真正需要补测时
+     * 才起一次性协程。App 在前台时完全跳过（页面自己按需检查）。
+     *
+     * @param transmittingProfileIds 当前有流量增量的节点 id（来自 TrafficLooper）
+     */
+    fun onServiceLoopTick(
+        interactive: Boolean,
+        foreground: Boolean,
+        transmittingProfileIds: Collection<Long>,
+    ) {
+        if (foreground) return
+        val now = System.currentTimeMillis()
+        if (now - lastLoopDecisionAt < LOOP_DECISION_MIN_MS) return
+        lastLoopDecisionAt = now
+        if (DataStore.serviceState != BaseService.State.Connected) return
+        if (!isEnabled()) return
+        val monitored = targetIds
+        if (monitored.isEmpty()) return
+
+        val lastCheck = lastCheckAtMs()
+        val age = if (lastCheck <= 0L) Long.MAX_VALUE else now - lastCheck
+        val inUse = transmittingProfileIds.filter { it in monitored }
+
+        // 正在用这条路：结果过期就只补测它在用的那个节点
+        val trafficInterval =
+            if (interactive) TRAFFIC_PROBE_SCREEN_ON_MS else TRAFFIC_PROBE_SCREEN_OFF_MS
+        if (inUse.isNotEmpty() && age >= trafficInterval) {
+            scheduleCheck(delayMs = 0L, minIntervalMs = trafficInterval, onlyProfileIds = inUse.toSet())
+            return
+        }
+
+        // 兜底心跳：没流量也要能发现节点已经挂了（亮屏/熄屏都是 10 分钟一次）
+        if (age >= HEARTBEAT_MS) {
+            scheduleCheck(delayMs = 0L, minIntervalMs = HEARTBEAT_MS)
+        }
+    }
+
+    /**
+     * 已经知道有失败时，把通知补发出去（App 切到后台、回答“后台运行时提醒”这个需求）。
+     *
+     * @param delayMs 稍等一下再判断：刚跳到另一个界面（比如路由编辑页）时 App 仍在前台，不该弹通知。
+     */
+    fun notifyCurrentFailures(context: Context, delayMs: Long = 0L, force: Boolean = false) {
+        if (!isEnabled()) return
+        val appContext = context.applicationContext
+        runOnDefaultDispatcher {
+            if (delayMs > 0L) delay(delayMs)
+            if (!force && isAppVisible(appContext)) return@runOnDefaultDispatcher
+            runCatching {
+                val rules = ProfileManager.getRules()
+                val failing = currentFailures(rules)
+                if (failing.isEmpty()) {
+                    cancelNotification(appContext)
+                } else {
+                    maybeNotify(appContext, failing, force)
+                }
+            }.onFailure { Logs.w("RouteNodeHealth: notify from background failed", it) }
+        }
+    }
+
+    /** App 自己是否还有可见界面（编辑页、设置页也算）：在 App 里就不弹通知。 */
+    private fun isAppVisible(context: Context): Boolean {
+        return runCatching {
+            val manager = ContextCompat.getSystemService(context, android.app.ActivityManager::class.java)
+            manager?.runningAppProcesses?.any {
+                it.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+            } == true
+        }.getOrDefault(false)
+    }
+
+    /** 关闭总开关时清空内存与持久化结果、撤掉通知。 */
+    fun reset() {
+        val ids = results.keys.toList()
+        results.clear()
+        targetIds.clear()
+        runCatching {
+            for (id in ids) {
+                DataStore.configurationStore.remove(RESULT_KEY_PREFIX + id)
+            }
+            DataStore.configurationStore.remove(LAST_CHECK_KEY)
+            DataStore.configurationStore.remove(LAST_NOTIFY_KEY)
+        }
+        notifyListeners()
+    }
+
+    /** 撤掉失败通知（问题解决/功能关闭时调用）。 */
+    fun cancelNotification(context: Context?) {
+        val ctx = context?.applicationContext
+            ?: runCatching { SagerNet.application }.getOrNull()
+            ?: return
+        runCatching { NotificationManagerCompat.from(ctx).cancel(NOTIFICATION_ID) }
+        runCatching { DataStore.configurationStore.remove(LAST_NOTIFY_KEY) }
+    }
+
+    private fun isUiForeground(): Boolean = runCatching {
+        DataStore.baseService?.data?.binder?.callbackIdMap?.containsValue(
+            SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
+        ) == true
+    }.getOrDefault(false)
+
+    private fun syncStored(targets: List<ProxyEntity>) {
+        for (target in targets) {
+            val stored = loadPersisted(target.id) ?: continue
+            val local = results[target.id]
+            if (local == null || stored.checkedAt > local.checkedAt) {
+                results[target.id] = stored
+            }
+        }
+    }
+
+    private fun adoptConfigTests(targets: List<ProxyEntity>, now: Long, epochStart: Long) {
+        val timeoutText = appErrorText(R.string.route_node_error_timeout)
+        for (target in targets) {
+            val testTimestamp = runCatching { DataStore.getProfileTestTimestampMs(target.id) }
+                .getOrDefault(0L)
+            val adopted = routeNodeResultFromConfigTest(
+                profile = target,
+                testTimestamp = testTimestamp,
+                previous = results[target.id],
+                timeoutText = timeoutText,
+                now = now,
+                epochStartMs = epochStart,
+            ) ?: continue
+            results[target.id] = adopted
+            persist(adopted)
         }
     }
 
@@ -213,20 +534,32 @@ object RouteNodeHealth {
                 UrlTest().doTest(profile)
             }
             if (latency != null && latency > 0) {
-                RouteNodeResult(profile.id, RouteNodeState.AVAILABLE, latency, null, checkedAt)
+                RouteNodeResult(
+                    profileId = profile.id,
+                    state = RouteNodeState.AVAILABLE,
+                    latencyMs = latency,
+                    error = null,
+                    checkedAt = checkedAt,
+                )
             } else {
                 RouteNodeResult(
-                    profile.id,
-                    RouteNodeState.FAILED,
-                    0,
-                    appErrorText(R.string.route_node_error_timeout),
-                    checkedAt,
+                    profileId = profile.id,
+                    state = RouteNodeState.FAILED,
+                    latencyMs = 0,
+                    error = appErrorText(R.string.route_node_error_timeout),
+                    checkedAt = checkedAt,
                 )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            RouteNodeResult(profile.id, RouteNodeState.FAILED, 0, e.readableMessage, checkedAt)
+            RouteNodeResult(
+                profileId = profile.id,
+                state = RouteNodeState.FAILED,
+                latencyMs = 0,
+                error = e.readableMessage,
+                checkedAt = checkedAt,
+            )
         }
     }
 
@@ -243,12 +576,78 @@ object RouteNodeHealth {
         }
     }
 
-    private fun maybeNotify(context: Context, failures: List<RuleEntity>) {
+    private fun encodeResult(result: RouteNodeResult): String = listOf(
+        result.state.name,
+        result.latencyMs.toString(),
+        result.checkedAt.toString(),
+        if (result.fromConfigTest) "1" else "0",
+        (result.error ?: "").replace('\n', ' '),
+    ).joinToString("|")
+
+    private fun decodeResult(profileId: Long, raw: String): RouteNodeResult? {
+        val parts = raw.split('|', limit = 5)
+        if (parts.size < 5) return null
+        val state = runCatching { RouteNodeState.valueOf(parts[0]) }.getOrNull() ?: return null
+        if (state != RouteNodeState.AVAILABLE && state != RouteNodeState.FAILED) return null
+        return RouteNodeResult(
+            profileId = profileId,
+            state = state,
+            latencyMs = parts[1].toIntOrNull() ?: 0,
+            error = parts[4].takeIf { it.isNotBlank() },
+            checkedAt = parts[2].toLongOrNull() ?: 0L,
+            fromConfigTest = parts[3] == "1",
+        )
+    }
+
+    private fun loadPersisted(profileId: Long): RouteNodeResult? {
+        val raw = runCatching {
+            DataStore.configurationStore.getString(RESULT_KEY_PREFIX + profileId)
+        }.getOrNull() ?: return null
+        return decodeResult(profileId, raw)
+    }
+
+    private fun persist(result: RouteNodeResult) {
+        if (result.state != RouteNodeState.AVAILABLE && result.state != RouteNodeState.FAILED) return
+        runCatching {
+            DataStore.configurationStore.putString(
+                RESULT_KEY_PREFIX + result.profileId, encodeResult(result)
+            )
+        }
+    }
+
+    private fun recordLastCheck(now: Long = System.currentTimeMillis()) {
+        runCatching { DataStore.configurationStore.putLong(LAST_CHECK_KEY, now) }
+    }
+
+    private fun loadLastNotify(): Pair<String, Long>? {
+        val raw = runCatching { DataStore.configurationStore.getString(LAST_NOTIFY_KEY) }
+            .getOrNull() ?: return null
+        val index = raw.lastIndexOf('|')
+        if (index <= 0) return null
+        val at = raw.substring(index + 1).toLongOrNull() ?: return null
+        return raw.substring(0, index) to at
+    }
+
+    private fun saveLastNotify(signature: String, at: Long) {
+        runCatching {
+            DataStore.configurationStore.putString(LAST_NOTIFY_KEY, "$signature|$at")
+        }
+    }
+
+    private fun maybeNotify(context: Context, failures: List<RuleEntity>, force: Boolean = false) {
+        // 路由规则只在 VPN 连上时才生效，没连上就不打扰
+        if (DataStore.serviceState != BaseService.State.Connected) return
         val signature = routeNodeAlertSignature(failures)
         val now = System.currentTimeMillis()
-        if (signature == lastNotifiedSignature && now - lastNotifiedAt < NOTIFY_REPEAT_INTERVAL_MS) return
-        lastNotifiedSignature = signature
-        lastNotifiedAt = now
+        if (!force) {
+            val last = loadLastNotify()
+            if (last != null && last.first == signature &&
+                now - last.second < NOTIFY_REPEAT_INTERVAL_MS
+            ) {
+                return
+            }
+        }
+        saveLastNotify(signature, now)
         runCatching { notifyFailure(context, failures) }
             .onFailure { Logs.w("RouteNodeHealth: notification failed", it) }
     }
@@ -268,9 +667,31 @@ object RouteNodeHealth {
             .setStyle(NotificationCompat.BigTextStyle().bigText(lines))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
-            .setContentIntent(SagerNet.configureIntent(context))
+            .setContentIntent(routePendingIntent(context))
             .build()
         NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+    }
+
+    private fun routePendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+            putExtra(EXTRA_OPEN_ROUTE, true)
+        }
+        val immutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_IMMUTABLE
+        } else {
+            0
+        }
+        return PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or immutable
+        )
     }
 
     private fun canPostNotifications(context: Context): Boolean {

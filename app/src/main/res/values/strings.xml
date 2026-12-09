@@ -1832,4 +1832,12 @@
     <string name="route_node_failed_notification_title">Route node connection failed</string>
     <string name="route_node_failed_notification_text">%1$d route rule(s) point at an unreachable node. Tap to review.</string>
     <string name="route_node_error_timeout">Connection timed out</string>
+    <string name="route_node_health_toggle">Route node alerts</string>
+    <string name="route_node_health_label">Alerts</string>
+    <string name="route_node_health_turned_on">Route node alerts turned on</string>
+    <string name="route_node_health_turned_off">Route node alerts turned off</string>
+    <string name="route_node_failed_item">%1$s → %2$s (tap to edit)</string>
+    <string name="route_node_failed_dialog_hint">These route rules point at a node that just failed the connectivity test. Tap a rule to edit it right away:</string>
+    <string name="route_node_flash_text">Route node unreachable: %1$d rule(s) (%2$s). Tap to review.</string>
+    <string name="route_node_flash_close">Close</string>
 </resources>

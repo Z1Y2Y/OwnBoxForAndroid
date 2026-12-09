@@ -5,6 +5,8 @@ import android.os.Bundle
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.widget.SwitchCompat
 import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -24,6 +26,7 @@ import io.nekohasekai.sagernet.databinding.LayoutRouteItemBinding
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.route.RouteNodeHealth
 import io.nekohasekai.sagernet.route.routeNodeAlertSignature
+import io.nekohasekai.sagernet.route.routeNodeOutboundIds
 import io.nekohasekai.sagernet.widget.ListListener
 import io.nekohasekai.sagernet.widget.UndoSnackbarManager
 
@@ -100,7 +103,35 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
     private var healthBanner: View? = null
     private var healthBannerText: android.widget.TextView? = null
     private var healthBannerAction: View? = null
+    private var healthSwitch: SwitchCompat? = null
     private var lastAlertSignature: String? = null
+
+    // 从失败详情里点规则去改：回来只重测这条规则涉及的节点
+    private var editingRuleId = 0L
+    private var editingOutboundBefore = 0L
+    private val ruleEditLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val ruleId = editingRuleId
+        val beforeOutbound = editingOutboundBefore
+        editingRuleId = 0L
+        editingOutboundBefore = 0L
+        if (ruleId <= 0L) return@registerForActivityResult
+        // 没保存就退出：不重测
+        if (result.resultCode != android.app.Activity.RESULT_OK) return@registerForActivityResult
+        val appContext = context?.applicationContext ?: return@registerForActivityResult
+        runOnDefaultDispatcher {
+            val rule = runCatching { SagerDatabase.rulesDao.getById(ruleId) }.getOrNull()
+            val affected = routeNodeOutboundIds(beforeOutbound, rule?.outbound ?: 0L)
+            if (affected.isEmpty()) return@runOnDefaultDispatcher
+            // 只重测这条规则改前/改后的节点；这次已经测通的其他节点不动
+            RouteNodeHealth.check(
+                context = appContext,
+                force = true,
+                onlyProfileIds = affected,
+            )
+        }
+    }
 
     private val healthListener = object : RouteNodeHealth.Listener {
         override fun onRouteNodeHealthChanged() {
@@ -150,8 +181,15 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         super.onResume()
         updateModeBanner()
         updateHealthBanner()
-        // 打开/回到路由页时顺带探测一次被路由规则引用的单节点（60 秒内不重复探测）
-        RouteNodeHealth.check()
+        if (healthSwitch == null) bindHealthSwitch()
+        healthSwitch?.isChecked = RouteNodeHealth.isEnabled()
+        // 打开/回到路由页：先吃掉配置页刚测过、后台服务已写入的结果，只补测过期节点。
+        // 20 秒内重复进出不再重复扫；通过 5 分钟 / 失败 3 分钟内的结果直接复用。
+        RouteNodeHealth.check(
+            context = context?.applicationContext,
+            force = false,
+            minIntervalMs = 20_000L,
+        )
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -194,6 +232,9 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         ruleAdapter = RuleAdapter()
         ProfileManager.addListener(ruleAdapter)
         ruleListView.adapter = ruleAdapter
+        // actionLayout 的开关在菜单布局完成后才挂上，先试一次、再等一帧补一次
+        bindHealthSwitch()
+        toolbar.post { if (healthSwitch == null) bindHealthSwitch() }
         io.nekohasekai.sagernet.ui.motion.SmoothMotion.run {
             ruleListView.attachSmoothOverscroll()
         }
@@ -274,6 +315,11 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         val banner = healthBanner ?: return
         val text = healthBannerText ?: return
         val action = healthBannerAction
+        if (!RouteNodeHealth.isEnabled()) {
+            banner.visibility = View.GONE
+            action?.visibility = View.VISIBLE
+            return
+        }
         if (RouteNodeHealth.checking) {
             banner.visibility = View.VISIBLE
             text.setTextColor(ContextCompat.getColor(requireContext(), R.color.color_route_config))
@@ -295,6 +341,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
 
     /** 同一批失败在一个会话里只弹一次详情对话框，避免反复打扰。 */
     private fun maybeShowHealthDialog() {
+        if (!RouteNodeHealth.isEnabled()) return
         val failing = currentFailingRules()
         if (failing.isEmpty()) {
             lastAlertSignature = null
@@ -306,18 +353,76 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         showHealthDialog(failing)
     }
 
+    /** 失败详情：每条规则可直接点进去修改，改完回来只重测它涉及的节点。 */
     private fun showHealthDialog(failing: List<RuleEntity> = currentFailingRules()) {
         if (failing.isEmpty() || !isAdded) return
+        val items = failing.map { rule ->
+            getString(
+                R.string.route_node_failed_item,
+                rule.displayName(),
+                rule.displayOutbound(),
+            )
+        }.toTypedArray()
         MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.route_node_failed_dialog_title)
-            .setMessage(
-                getString(R.string.route_node_failed_dialog_message, failingLines(failing))
-            )
-            .setPositiveButton(R.string.route_node_check_again) { _, _ ->
-                RouteNodeHealth.check(force = true)
+            .setMessage(R.string.route_node_failed_dialog_hint)
+            .setItems(items) { _, which ->
+                failing.getOrNull(which)?.let { openRuleEditor(it) }
             }
-            .setNegativeButton(android.R.string.ok, null)
+            .setPositiveButton(R.string.route_node_check_again) { _, _ ->
+                RouteNodeHealth.check(context = context?.applicationContext, force = true)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    /** 进编辑页并记住这条规则原来的出站，回来时只测改前/改后的节点。 */
+    private fun openRuleEditor(rule: RuleEntity) {
+        editingRuleId = rule.id
+        editingOutboundBefore = rule.outbound
+        ruleEditLauncher.launch(
+            Intent(requireContext(), RouteSettingsActivity::class.java).apply {
+                putExtra(RouteSettingsActivity.EXTRA_ROUTE_ID, rule.id)
+            }
+        )
+    }
+
+    /** 右上角总开关：关掉后不自动探测、不闪现、不发通知，并直接清掉告警。 */
+    private fun bindHealthSwitch() {
+        val item = toolbar.menu.findItem(R.id.action_route_node_health) ?: return
+        val actionView = item.actionView ?: return
+        val switch = actionView.findViewById<SwitchCompat>(R.id.route_health_switch) ?: return
+        healthSwitch = switch
+        switch.isChecked = RouteNodeHealth.isEnabled()
+        switch.setOnCheckedChangeListener { _, checked ->
+            // 仅仅是代码回写状态时不要触发开关逻辑
+            if (checked == RouteNodeHealth.isEnabled()) return@setOnCheckedChangeListener
+            applyHealthEnabled(checked)
+        }
+        actionView.setOnClickListener { switch.toggle() }
+    }
+
+    private fun applyHealthEnabled(enabled: Boolean) {
+        DataStore.routeNodeHealthEnabled = enabled
+        val appContext = context?.applicationContext
+        if (!enabled) {
+            RouteNodeHealth.reset()
+            RouteNodeHealth.cancelNotification(appContext)
+            hideHealthUi()
+            snackbar(R.string.route_node_health_turned_off).show()
+        } else {
+            snackbar(R.string.route_node_health_turned_on).show()
+            RouteNodeHealth.check(context = appContext)
+        }
+    }
+
+    private fun hideHealthUi() {
+        healthBanner?.visibility = View.GONE
+        healthBannerAction?.visibility = View.VISIBLE
+        lastAlertSignature = null
+        if (::ruleAdapter.isInitialized) {
+            ruleAdapter.notifyItemRangeChanged(1, ruleAdapter.ruleList.size)
+        }
     }
 
     override fun onMenuItemClick(item: MenuItem): Boolean {
@@ -326,7 +431,11 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 startActivity(Intent(context, RouteSettingsActivity::class.java))
             }
             R.id.action_check_route_nodes -> {
-                RouteNodeHealth.check(force = true)
+                if (!RouteNodeHealth.isEnabled()) {
+                    snackbar(R.string.route_node_health_turned_off).show()
+                } else {
+                    RouteNodeHealth.check(context = context?.applicationContext, force = true)
+                }
             }
             R.id.action_update_rule_sets -> {
                 android.widget.Toast.makeText(
@@ -578,6 +687,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 profileName.text = rule.displayName()
                 profileType.text = rule.mkSummary()
                 // 规则指向的单节点探测失败时，出站名直接标红并注明“连接失败”
+                // （关掉总开关时会清空结果，这里只看内存，不在列表滚动时查库）
                 val nodeFailed = rule.outbound > 0L && RouteNodeHealth.isFailed(rule.outbound)
                 routeOutbound.text = if (nodeFailed) {
                     itemView.context.getString(
@@ -611,9 +721,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                     }
                 }
                 editButton.setOnClickListener {
-                    startActivity(Intent(it.context, RouteSettingsActivity::class.java).apply {
-                        putExtra(RouteSettingsActivity.EXTRA_ROUTE_ID, rule.id)
-                    })
+                    openRuleEditor(rule)
                 }
             }
         }

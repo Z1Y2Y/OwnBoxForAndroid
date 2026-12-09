@@ -16,6 +16,7 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.fmt.TAG_BYPASS
 import io.nekohasekai.sagernet.fmt.TAG_PROXY
 import io.nekohasekai.sagernet.ktx.Logs
+import io.nekohasekai.sagernet.route.RouteNodeHealth
 import io.nekohasekai.sagernet.utils.LandingIpManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -52,6 +53,7 @@ class TrafficLooper
     private data class LoopSnapshot(
         val speed: SpeedDisplayData,
         val trafficUpdates: ArrayList<TrafficData>,
+        val transmittingIds: ArrayList<Long>,
     )
 
     private suspend fun <T> withStateLock(block: suspend () -> T): T {
@@ -524,6 +526,11 @@ class TrafficLooper
                         }
                     }
                 }
+                // 真正在跑流量的节点：给路由节点后台巡检做纯内存判断（不额外唤醒）
+                val transmittingIds = arrayListOf<Long>()
+                idMap.forEach { (id, item) ->
+                    if (id > 0L && item.hasTrafficDelta) transmittingIds.add(id)
+                }
                 val loopSnapshot = LoopSnapshot(
                     speed = SpeedDisplayData(
                         mainTxRate,
@@ -534,6 +541,7 @@ class TrafficLooper
                         mainRx
                     ),
                     trafficUpdates = trafficUpdates,
+                    transmittingIds = transmittingIds,
                 )
                 if (data.state == BaseService.State.Connected
                     && data.binder.callbackIdMap.containsValue(
@@ -580,6 +588,13 @@ class TrafficLooper
             currentCoroutineContext().ensureActive()
 
             lastSpeedSnapshot = snapshot.speed
+
+            // 路由节点后台巡检：复用这个既有循环的节奏，不额外唤醒
+            RouteNodeHealth.onServiceLoopTick(
+                interactive = isInteractive,
+                foreground = isForegroundUI,
+                transmittingProfileIds = snapshot.transmittingIds,
+            )
 
             // ServiceNotification: Only post if screen is interactive (saves CPU wakeups while screen is off)
             data.notification?.apply {

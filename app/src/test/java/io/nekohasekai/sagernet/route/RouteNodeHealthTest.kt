@@ -4,6 +4,8 @@ import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.RuleEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -78,5 +80,103 @@ class RouteNodeHealthTest {
         assertEquals(routeNodeAlertSignature(a), routeNodeAlertSignature(b))
         assertEquals("3,7", routeNodeAlertSignature(a))
         assertFalse(routeNodeAlertSignature(a) == routeNodeAlertSignature(listOf(RuleEntity(id = 1L))))
+    }
+
+    @Test
+    fun freshness_passedNodesLastFiveMinutesFailedNodesThree() {
+        val now = 1_000_000L
+        val passed = RouteNodeResult(1L, RouteNodeState.AVAILABLE, 120, null, now - 60_000L)
+        val failed = RouteNodeResult(2L, RouteNodeState.FAILED, 0, "timeout", now - 60_000L)
+
+        assertTrue(isRouteNodeResultFresh(passed, now))
+        assertTrue(isRouteNodeResultFresh(failed, now))
+        // 通过的在 5 分钟内仍算新鲜，超过就不算
+        assertTrue(isRouteNodeResultFresh(passed.copy(checkedAt = now - 4 * 60_000L), now))
+        assertFalse(isRouteNodeResultFresh(passed.copy(checkedAt = now - 6 * 60_000L), now))
+        // 失败的 3 分钟后就重测
+        assertTrue(isRouteNodeResultFresh(failed.copy(checkedAt = now - 2 * 60_000L), now))
+        assertFalse(isRouteNodeResultFresh(failed.copy(checkedAt = now - 4 * 60_000L), now))
+        // 还没测完 / 状态未知的不算
+        assertFalse(isRouteNodeResultFresh(RouteNodeResult(3L, RouteNodeState.CHECKING), now))
+        assertFalse(isRouteNodeResultFresh(null, now))
+    }
+
+    @Test
+    fun freshness_resultsBeforeCurrentConnectionEpochAreStale() {
+        val now = 1_000_000L
+        val result = RouteNodeResult(1L, RouteNodeState.AVAILABLE, 120, null, now - 30_000L)
+
+        assertTrue(isRouteNodeResultFresh(result, now, epochStartMs = now - 60_000L))
+        // 重新连上 VPN（epoch 前进）后，上一轮的结果必须作废
+        assertFalse(isRouteNodeResultFresh(result, now, epochStartMs = now - 10_000L))
+    }
+
+    @Test
+    fun configTestResult_onlyFreshEnoughAndInsideCurrentEpoch() {
+        val now = 1_000_000L
+        val profile = node(10L).apply {
+            status = 1
+            ping = 88
+        }
+        val epoch = now - 10 * 60_000L
+
+        // 2 分钟内、本轮连接内：可用
+        val fresh = routeNodeResultFromConfigTest(
+            profile, now - 60_000L, null, "timeout", now, epoch
+        )
+        assertNotNull(fresh)
+        assertEquals(RouteNodeState.AVAILABLE, fresh!!.state)
+        assertEquals(88, fresh.latencyMs)
+        assertTrue(fresh.fromConfigTest)
+
+        // 配置页的结果已经 3 分钟没更新：不采用，交给实时探测
+        assertNull(routeNodeResultFromConfigTest(profile, now - 3 * 60_000L, null, "timeout", now, epoch))
+
+        // 上一次连接/上个网络测的：不采用
+        assertNull(
+            routeNodeResultFromConfigTest(
+                profile, now - 30_000L, null, "timeout", now, now - 10_000L
+            )
+        )
+
+        // 本地已有更新的结果：不覆盖
+        val newer = RouteNodeResult(10L, RouteNodeState.FAILED, 0, "x", now - 5_000L)
+        assertNull(routeNodeResultFromConfigTest(profile, now - 60_000L, newer, "timeout", now, epoch))
+    }
+
+    @Test
+    fun configTestResult_mapsFailureAndIgnoresUnknownStatus() {
+        val now = 1_000_000L
+        val epoch = 0L
+        val unavailable = node(11L).apply {
+            status = 3
+            error = "handshake timeout"
+        }
+        val pluginMissing = node(12L).apply { status = 2 }
+        val unknown = node(13L).apply { status = 0 }
+
+        val failed = routeNodeResultFromConfigTest(
+            unavailable, now - 10_000L, null, "timeout", now, epoch
+        )
+        assertEquals(RouteNodeState.FAILED, failed!!.state)
+        assertEquals("handshake timeout", failed.error)
+
+        val missing = routeNodeResultFromConfigTest(
+            pluginMissing, now - 10_000L, null, "timeout", now, epoch
+        )
+        assertEquals(RouteNodeState.FAILED, missing!!.state)
+        assertEquals("timeout", missing.error)
+
+        assertNull(routeNodeResultFromConfigTest(unknown, now - 10_000L, null, "timeout", now, epoch))
+    }
+
+    @Test
+    fun editedRuleOutboundIds_onlyPositiveNodesBeforeAndAfter() {
+        assertEquals(setOf(10L, 12L), routeNodeOutboundIds(10L, 12L))
+        // 改成直连/默认/屏蔽：只重测改前的节点
+        assertEquals(setOf(10L), routeNodeOutboundIds(10L, 0L, -1L, -2L))
+        // 从直连改成节点：只重测改后的节点
+        assertEquals(setOf(12L), routeNodeOutboundIds(-1L, 12L))
+        assertTrue(routeNodeOutboundIds(0L, -1L).isEmpty())
     }
 }

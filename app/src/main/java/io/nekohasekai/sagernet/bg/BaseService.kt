@@ -21,6 +21,7 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.ktx.*
 import androidx.core.app.NotificationManagerCompat
 import io.nekohasekai.sagernet.plugin.PluginManager
+import io.nekohasekai.sagernet.route.RouteNodeHealth
 import io.nekohasekai.sagernet.utils.DefaultNetworkListener
 import io.nekohasekai.sagernet.utils.LandingIpManager
 import io.nekohasekai.sagernet.utils.NetworkIPv6Detector
@@ -166,6 +167,13 @@ class BaseService {
                     if (DataStore.wakeResetConnections) {
                         Libcore.resetAllConnections(true)
                     }
+                    // 亮屏本来就会唤醒进程：顺便按需补测一次路由节点（10 分钟内不重复）
+                    if (!isMainActivityForeground()) {
+                        RouteNodeHealth.scheduleCheck(
+                            delayMs = 3_000L,
+                            minIntervalMs = RouteNodeHealth.SCREEN_ON_MIN_INTERVAL_MS,
+                        )
+                    }
                 }
 
                 Action.CLOSE -> service.stopRunner()
@@ -173,6 +181,13 @@ class BaseService {
                 else -> service.stopRunner()
             }
         }
+
+        /** 界面在前台时，路由节点探测交给界面做（它有顶部闪现提示，不必发通知）。 */
+        fun isMainActivityForeground(): Boolean = runCatching {
+            binder.callbackIdMap.containsValue(
+                SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
+            )
+        }.getOrDefault(false)
         var closeReceiverRegistered = false
 
         val binder = Binder(this)
@@ -185,6 +200,14 @@ class BaseService {
             stoppingSinceElapsedMs = if (s == State.Stopping) SystemClock.elapsedRealtime() else 0L
             DataStore.serviceState = s
             runCatching { DataStore.serviceConnectedPersisted = (s == State.Connected) }
+            if (s == State.Connected) {
+                // 新的连接会话：旧的路由节点探测结果一律作废，连上后测一次。
+                // App 在前台时由界面自己测（顶部提示），后台才交给服务进程（发通知）。
+                runCatching { DataStore.beginRouteNodeEpoch() }
+                if (!isMainActivityForeground()) {
+                    RouteNodeHealth.scheduleCheck(delayMs = 8_000L)
+                }
+            }
             binder.stateChanged(s, msg)
             runOnDefaultDispatcher {
                 runCatching { io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application) }
@@ -944,6 +967,9 @@ class BaseService {
                             Logs.w(e)
                         }
                         NativeInterface.clearInterfaceCache()
+                        // 网络换了：之前测过的节点结论不再可信，稍后重测一次
+                        runCatching { DataStore.beginRouteNodeEpoch() }
+                        RouteNodeHealth.scheduleCheck(delayMs = 5_000L)
                         if (data.state == State.Connecting) {
                             if (data.manualStopRequested || data.isSmartStopped) {
                                 return@start

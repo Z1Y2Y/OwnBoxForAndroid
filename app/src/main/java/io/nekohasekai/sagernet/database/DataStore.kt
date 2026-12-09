@@ -112,6 +112,18 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var activeLeafProfileId by configurationStore.long("activeLeafProfileId") { 0L }
     var activeLeafProfileName by configurationStore.string("activeLeafProfileName") { "" }
     var activeBalancerId by configurationStore.long("activeBalancerId") { 0L }
+
+    // 路由单节点探测/提醒：总开关（主进程与 :bg 共用同一个 KV，后台服务每次检查前重新读取）
+    var routeNodeHealthEnabled by configurationStore.boolean("routeNodeHealthEnabled") { true }
+
+    // 当前连接会话/网络的起点。配置页的测速结果只有晚于这个时间、且在 2 分钟内，才算“够新”
+    // 可以给路由节点检查复用；换了网络或重新连上 VPN 后，旧结果一律不算。
+    var routeNodeEpochStartMs by configurationStore.long("routeNodeEpochStartMs") { 0L }
+
+    fun beginRouteNodeEpoch(nowMs: Long = System.currentTimeMillis()) {
+        runCatching { routeNodeEpochStartMs = nowMs }
+    }
+
     var showSubscriptionInfoCard by configurationStore.boolean(Key.SHOW_SUBSCRIPTION_INFO_CARD) { true }
     var customThemeColor by configurationStore.int("custom_theme_color") { 0x00E676 }
     var hapticFeedback by configurationStore.boolean(Key.HAPTIC_FEEDBACK) { true }

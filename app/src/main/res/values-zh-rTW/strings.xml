@@ -1085,4 +1085,12 @@
     <string name="route_node_failed_notification_title">路由節點連線失敗</string>
     <string name="route_node_failed_notification_text">%1$d 條路由規則的節點無法連線，點擊查看</string>
     <string name="route_node_error_timeout">連線逾時</string>
+    <string name="route_node_health_toggle">路由節點提醒</string>
+    <string name="route_node_health_label">提醒</string>
+    <string name="route_node_health_turned_on">已開啟路由節點提醒</string>
+    <string name="route_node_health_turned_off">已關閉路由節點提醒</string>
+    <string name="route_node_failed_item">%1$s → %2$s（點擊修改）</string>
+    <string name="route_node_failed_dialog_hint">下列路由規則指向的節點未通過連通性檢測，點擊規則可直接修改：</string>
+    <string name="route_node_flash_text">路由節點連線失敗：%1$d 條規則（%2$s），點擊查看</string>
+    <string name="route_node_flash_close">關閉</string>
 </resources>

@@ -71,6 +71,7 @@ import io.nekohasekai.sagernet.database.GroupManager
 import io.nekohasekai.sagernet.database.ProfileManager
 import libcore.Libcore
 import io.nekohasekai.sagernet.database.ProxyGroup
+import io.nekohasekai.sagernet.database.RuleEntity
 import io.nekohasekai.sagernet.database.SubscriptionBean
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
 import io.nekohasekai.sagernet.databinding.LayoutMainBinding
@@ -82,6 +83,7 @@ import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.KryoConverters
 import io.nekohasekai.sagernet.fmt.PluginEntry
 import io.nekohasekai.sagernet.route.RouteNodeHealth
+import io.nekohasekai.sagernet.route.routeNodeAlertSignature
 import io.nekohasekai.sagernet.group.GroupInterfaceAdapter
 import io.nekohasekai.sagernet.group.GroupUpdater
 import io.nekohasekai.sagernet.ktx.deduplicateProxies
@@ -281,7 +283,12 @@ class MainActivity : ThemedActivity(),
         )
 
         if (savedInstanceState == null) {
-            displayFragmentWithId(R.id.nav_configuration)
+            if (intent?.getBooleanExtra(RouteNodeHealth.EXTRA_OPEN_ROUTE, false) == true) {
+                // 从「路由节点连接失败」通知进来：直接落在路由页
+                displayFragmentWithId(R.id.nav_route)
+            } else {
+                displayFragmentWithId(R.id.nav_configuration)
+            }
         } else {
             currentMainFragment =
                 supportFragmentManager.findFragmentById(R.id.fragment_holder) as? ToolbarFragment
@@ -369,6 +376,7 @@ class MainActivity : ThemedActivity(),
 
         setContentView(binding.root)
         applyBottomBarLayoutStyle()
+        setupRouteFlash()
         currentMainFragment =
             supportFragmentManager.findFragmentById(R.id.fragment_holder) as? ToolbarFragment
                 ?: currentMainFragment
@@ -417,7 +425,6 @@ class MainActivity : ThemedActivity(),
 
     override fun onResume() {
         super.onResume()
-        activityForeground = true
         MessageStore.setCurrentActivity(this)
 
         if (DataStore.hideFromRecentApps) {
@@ -543,6 +550,10 @@ class MainActivity : ThemedActivity(),
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+
+        if (intent.getBooleanExtra(RouteNodeHealth.EXTRA_OPEN_ROUTE, false)) {
+            displayFragmentWithId(R.id.nav_route)
+        }
 
         val uri = intent.data ?: return
 
@@ -1425,25 +1436,99 @@ class MainActivity : ThemedActivity(),
 
     private var routeNodeCheckJob: Job? = null
 
-    @Volatile
-    private var activityForeground = false
+    // 路由节点出问题时的顶部闪现提示（同一条只闪一次，6 秒后自动收起）
+    private var routeFlashDismissJob: Job? = null
+    private var lastRouteFlashSignature: String? = null
+
+    private val routeNodeHealthListener = object : RouteNodeHealth.Listener {
+        override fun onRouteNodeHealthChanged() {
+            // 探测中的中间回调不处理，等最后定稿那一次
+            if (RouteNodeHealth.checking) return
+            runOnUiThread { refreshRouteWarningFlash() }
+        }
+    }
 
     /**
      * VPN 刚连上时探测一次被路由规则引用的单节点。
-     * 探测失败时：应用在前台交给路由页的告警条/对话框，在后台则发一条通知，
-     * 避免“节点挂了只能静默超时”的情况。
+     * App 在前台时用顶部闪现提示（路由页自己还有告警条），后台则交给通知。
      */
     private fun scheduleRouteNodeCheckAfterConnect() {
         routeNodeCheckJob?.cancel()
+        // 新一次连接：同一批失败也要重新闪一下
+        lastRouteFlashSignature = null
         routeNodeCheckJob = lifecycleScope.launch {
-            delay(4000)
+            delay(4_000)
             if (DataStore.serviceState != BaseService.State.Connected) return@launch
             RouteNodeHealth.check(
                 context = applicationContext,
-                force = true,
-                notifyWhenFailing = !activityForeground,
+                force = false,
+                notifyWhenFailing = false,
             )
         }
+    }
+
+    /** 有路由节点不通时，在页面顶部闪现一条提示；点它直接进路由页。 */
+    private fun refreshRouteWarningFlash() {
+        if (isFinishing || isDestroyed) return
+        if (!RouteNodeHealth.isEnabled() || DataStore.serviceState != BaseService.State.Connected) {
+            hideRouteFlash()
+            lastRouteFlashSignature = null
+            return
+        }
+        lifecycleScope.launch {
+            val rules = runCatching { ProfileManager.getRules() }.getOrDefault(emptyList())
+            val failing = RouteNodeHealth.currentFailures(rules)
+            if (failing.isEmpty()) {
+                hideRouteFlash()
+                lastRouteFlashSignature = null
+                return@launch
+            }
+            // 已经在路由页：页面自己有红色告警条，不用再叠一层
+            if (currentMainFragment is RouteFragment) return@launch
+            val signature = routeNodeAlertSignature(failing)
+            if (signature == lastRouteFlashSignature) return@launch
+            lastRouteFlashSignature = signature
+            showRouteFlash(failing)
+        }
+    }
+
+    private fun showRouteFlash(failing: List<RuleEntity>) {
+        val container = binding.routeFlashContainer
+        val names = failing.map { it.displayName() }.distinct().joinToString(", ")
+        binding.routeFlashText.text = getString(
+            R.string.route_node_flash_text, failing.size, names
+        )
+        container.visibility = View.VISIBLE
+        container.alpha = 0f
+        container.translationY = -dp(72).toFloat()
+        container.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(260L)
+            .setInterpolator(io.nekohasekai.sagernet.ui.motion.SmoothMotion.smoothOutInterpolator)
+            .start()
+        routeFlashDismissJob?.cancel()
+        routeFlashDismissJob = lifecycleScope.launch {
+            delay(6_000)
+            routeFlashDismissJob = null
+            hideRouteFlash()
+        }
+    }
+
+    private fun hideRouteFlash() {
+        val container = binding.routeFlashContainer
+        if (container.visibility != View.VISIBLE) return
+        routeFlashDismissJob?.cancel()
+        routeFlashDismissJob = null
+        container.animate()
+            .alpha(0f)
+            .translationY(-dp(72).toFloat())
+            .setDuration(200L)
+            .withEndAction {
+                container.visibility = View.GONE
+                container.alpha = 1f
+            }
+            .start()
     }
 
     val connection = SagerConnection(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND, true)
@@ -1586,13 +1671,36 @@ class MainActivity : ThemedActivity(),
 
     override fun onStart() {
         connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND)
+        RouteNodeHealth.addListener(routeNodeHealthListener)
         super.onStart()
     }
 
     override fun onStop() {
-        activityForeground = false
+        RouteNodeHealth.removeListener(routeNodeHealthListener)
+        hideRouteFlash()
+        // 切到后台（或被其它 App 盖住）：已知的路由节点失败补一条系统通知，
+        // 稍等一下再判断，避免只是跳到编辑页/设置页也被当成“去了后台”。
+        if (RouteNodeHealth.isEnabled()) {
+            RouteNodeHealth.notifyCurrentFailures(applicationContext, delayMs = 5_000L)
+        }
         connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_BACKGROUND)
         super.onStop()
+    }
+
+    /** 顶部闪现提示条：状态栏下面浮一层，可以点进路由页，也可以手动关掉。 */
+    private fun setupRouteFlash() {
+        val container = binding.routeFlashContainer
+        ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.updatePadding(top = systemBars.top)
+            insets
+        }
+        ViewCompat.requestApplyInsets(container)
+        binding.routeFlashCard.setOnClickListener {
+            hideRouteFlash()
+            displayFragmentWithId(R.id.nav_route)
+        }
+        binding.routeFlashClose.setOnClickListener { hideRouteFlash() }
     }
 
     override fun onDestroy() {

@@ -1752,4 +1752,12 @@
     <string name="route_node_failed_notification_title">路由节点连接失败</string>
     <string name="route_node_failed_notification_text">%1$d 条路由规则的节点无法连接，点击查看</string>
     <string name="route_node_error_timeout">连接超时</string>
+    <string name="route_node_health_toggle">路由节点提醒</string>
+    <string name="route_node_health_label">提醒</string>
+    <string name="route_node_health_turned_on">已开启路由节点提醒</string>
+    <string name="route_node_health_turned_off">已关闭路由节点提醒</string>
+    <string name="route_node_failed_item">%1$s → %2$s（点击修改）</string>
+    <string name="route_node_failed_dialog_hint">下列路由规则指向的节点没有通过连通性检测，点击规则可直接修改：</string>
+    <string name="route_node_flash_text">路由节点连接失败：%1$d 条规则（%2$s），点击查看</string>
+    <string name="route_node_flash_close">关闭</string>
 </resources>
