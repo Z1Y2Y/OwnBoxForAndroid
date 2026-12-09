@@ -1046,6 +1046,72 @@ FastOutSlowIn；补丁 28 全部保留（滚动迟滞、切换锁定、内容冻
 
 ---
 
+## 32-route-node-health-ux.patch（正式版优化 26.12.1.12：失败行直达编辑、闪电测速进工具栏、结果记忆、提醒真的会响）
+
+15 个文件，+358 / -177（另有 `nb4a.properties` 升 26.12.1.12 / 590、workflow 期望升
+26.12.1.12 / 2690 两个身份文件不进补丁）。来源：26.12.1.11 装机后用户提的三条 +
+追加的一条“通知开关是开的却收不到通知”。
+
+做法：
+
+- **失败规则逐行直达编辑**：顶部告警条从「一段文本 + 详情按钮」改成「一句提示 +
+  每条失败规则一行」（`route_health_banner_row.xml`：`• 规则名 → 节点名（连接失败）`，
+  红字 + `selectableItemBackground` 涟漪），点哪行直接用 `EXTRA_ROUTE_ID` 进那条规则的
+  `RouteSettingsActivity`，不再经中间对话框；「详情」按钮移除。同一批失败不重复重建行，
+  避免探测过程中告警条闪动；失败集合变化（规则名/指向节点变了）也会重画。
+- **开关进 ⋮、工具栏留给闪电**：`action_route_node_health` 改成 overflow 里的 `checkable`
+  项（`showAsAction="never"`），`route_health_switch.xml` 删除；`action_check_route_nodes`
+  从文字菜单项改挂配置页同款 `ic_electric_bolt_24`（`showAsAction="always"`），点它
+  `force = true` 全量重测，横幅先显示“正在检测”、结果回填列表与告警条。总开关关闭时点
+  闪电给一条“先去 ⋮ 打开”的提示（`route_node_health_off_hint`）。
+- **结果记忆（不重测、不重提醒）**：新增 `RouteNodeHealth.restore()`，回到路由页/App 重开
+  时按 `DataStore` 里持久化的结论回填内存 → 列表红字与告警条照旧显示；**不再因为回到
+  前台就重测**，只有换了网络/重连 VPN（`routeNodeEpochStartMs` 前进）或新增/改过规则导致
+  “完全没有结果”的节点才补测（`isRouteNodeResultCurrent` 纯函数 + 单测）。
+  弹窗/顶部闪现/系统通知共用一个持久化的“已提醒签名”`route_node_health_last_alerted`，
+  同一批失败只提醒一次；手动点闪电、改规则、换网络/重连才重新允许提醒；通知从
+  “20 分钟内不重复”改成“同签名永不重复”。
+- **“开着提醒却收不到通知”的四个根因一起修**：
+  1. `TrafficLooper` 的巡检原来在 `foreground` 时直接 return，App 在前台时根本不巡检；
+     现在前台也巡检，且本进程自带 5 分钟（亮屏）/10 分钟（熄屏）节奏，不再复用界面进程
+     写的 `last_check`（界面每刷新一次就会把 :bg 的巡检拖住）。
+  2. 死节点自己身上**没有流量增量**，原来“只看正在跑流量的节点”永远漏掉它；现在到点就
+     把所有被路由引用的单节点主动测一遍（有流量时只补测在用那个）。
+  3. VPN 在 App 前台连上时 `:bg` 不跑首次探测 → `targetIds` 为空 → 流量循环永远跳过。
+     现在连上就无条件让 `:bg` 测一次，把目标装进来。
+  4. 通知渠道 `route-warning` 建的是 `IMPORTANCE_DEFAULT`，且 App 可见时直接不发通知。
+     改用新渠道 `route-warning-v2`（`IMPORTANCE_HIGH`、震动、角标、渠道说明；
+     `SagerNet.updateNotificationChannels()` 启动时删掉旧渠道），通知改
+     `PRIORITY_HIGH` + `CATEGORY_STATUS` + `DEFAULT_ALL`；去掉“前台不发”的判断，
+     同签名去重仍在，所以不会重复响。顺带：没有 `POST_NOTIFICATIONS` 权限时不占用
+     “已提醒”状态（回到 App 里还能弹窗标红），以及某个进程还没拿到结果时不再
+     `cancelNotification`（避免把 :bg 刚发的通知掐掉）。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt | `restore()`、`isRouteNodeResultCurrent`、已提醒签名、前台巡检/死节点主动探测、通知渠道与优先级 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt | 逐行可点告警条、⋮ 开关、闪电手动测速、`onResume` 只恢复不重测 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | 顶部闪现前先看“已提醒签名”，不重复闪 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt | 连上/换网时清“已提醒”并触发 `:bg` 探测（不再区分前台） |
+| app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt | 巡检调用去掉 `foreground` 参数 |
+| app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt | `route-warning-v2` 高重要性渠道 + 删旧渠道 |
+| app/src/main/res/layout/layout_route.xml | 告警条改成「提示 + 行容器」 |
+| app/src/main/res/layout/route_health_banner_row.xml | 新增：失败规则行（红字 + `›` + 涟漪） |
+| app/src/main/res/layout/route_health_switch.xml | 删除（开关改到 ⋮ 菜单） |
+| app/src/main/res/menu/add_route_menu.xml | 闪电（always）+ 开关（checkable，never） |
+| app/src/main/res/values*/strings.xml | 2 条新增、1 条改写 × 4（英、zh-rCN、zh-rTW、zh-rHK） |
+| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt | 单测：久置结论仍可显示、换网络/重连后作废、无结论需补测 |
+
+边界（有意为之，便于以后改）：
+- 仍然只探测「单节点」目标；指向 balancer/策略组的规则不在此探测。
+- 巡检节奏靠 `TrafficLooper` 循环；把「速率更新间隔」设成 0 时循环不跑，只剩连上/换网/
+  亮屏三种事件触发（与补丁 31 的边界一致）。
+- 通知能不能响，最终还取决于系统通知权限与渠道设置（静音/免打扰/系统里把渠道调成静默
+  都改不了）；`route-warning-v2` 只保证建出来是高重要性。
+- 一次最多 10 个节点；超出的不探测（不标红也不误报）。
+
+---
+
 ## 拆分说明（成功拆分的 hunk）
 
 - **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
@@ -1364,3 +1430,23 @@ FastOutSlowIn；补丁 28 全部保留（滚动迟滞、切换锁定、内容冻
   v26.12.1.25-preview（b4a92bc1），纯注释、不影响构建。`preview.yml` / `release.yml`
   的上游 dependabot 版本上抬因 App 无 `workflows` 权限未推，与出包无关。
 - 未真机测试，待用户装机验收。
+
+## 校验结果（26.12.1.12，2026-12-09）
+
+- **全量重放**：在 v26.12.1.27-preview 底包（`3eebbc85`）的全新工作树上，按
+  `00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14
+  → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29
+  → 30 → 31 → 32` 顺序（正式版不贴 00）逐块 `git apply --check` + `git apply`，
+  **33 块全部干净贴上**（09 的 Go import 只报 space-before-tab / trailing whitespace 警告，
+  与内容无关）。
+- **树对比**：重放树 vs `formal` HEAD（`14790824`）`diff -rq` 仅差：
+  `.github/workflows/preview.yml`、`release.yml`（上游 action 版本上抬，App 无 workflows
+  权限未推）、`.github/workflows/test1-artifact-only.yml`（只在 formal 的正式版构建工作流）、
+  以及 8 个正式版身份文件（`Constants.kt`、`OwnBoxWidgetProvider.kt`、`OwnBoxWidgets.kt`、
+  `shortcuts.xml`、`values/strings.xml`、`values-zh-rCN/strings.xml`、
+  `DashboardManagerTest.kt` 里的 `com.ownbox.app`→`com.ownbox.fork`、`nb4a.properties`）。
+  逐条核过：字符串两处差异只有 OwnBox→MyBox 改名，补丁 32 新增的 `route_node_*` 键两边一致。
+- **本地编译不可用**：本轮环境没有 JDK / Android SDK，`assemblePreviewRelease` 与
+  `testPreviewDebugUnitTest` 都跑不了，编译与单测以 CI 为准（工作流的版本期望需用户先在
+  GitHub 改成 26.12.1.12 / 2690，App 无 `workflows` 权限）。
+- 正式版 APK 待构建后补记录（包名 com.ownbox.fork、证书 a9094d2f…、arm64-v8a）。
