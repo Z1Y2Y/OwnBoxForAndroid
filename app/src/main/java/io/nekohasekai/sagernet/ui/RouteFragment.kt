@@ -418,6 +418,8 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
     private fun applyHealthEnabled(enabled: Boolean) {
         DataStore.routeNodeHealthEnabled = enabled
         updateHealthMenu()
+        // 菜单项是 checkable 的：点完再校一次勾选，避免框架自己又翻回去
+        toolbar.post { updateHealthMenu() }
         val appContext = context?.applicationContext
         if (!enabled) {
             RouteNodeHealth.reset()
