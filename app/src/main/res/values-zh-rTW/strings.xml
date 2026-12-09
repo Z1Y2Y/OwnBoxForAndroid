@@ -1076,12 +1076,13 @@
     <string name="route_node_check_menu">檢測路由節點</string>
     <string name="route_node_checking">正在檢測路由節點連通性…</string>
     <string name="route_node_details">詳情</string>
-    <string name="route_node_failed_banner">路由節點連線失敗：\n%1$s</string>
+    <string name="route_node_failed_banner">路由節點連線失敗，點按規則即可修改：</string>
     <string name="route_node_failed_suffix">%1$s（連線失敗）</string>
     <string name="route_node_failed_dialog_title">路由節點連線失敗</string>
     <string name="route_node_failed_dialog_message">下列路由規則指向的節點未通過連通性檢測，走這些規則的應用與網站可能無法上網，請更換節點或關閉對應規則：\n\n%1$s</string>
     <string name="route_node_check_again">重新檢測</string>
     <string name="route_node_notification_channel">路由節點提醒</string>
+    <string name="route_node_notification_channel_desc">啟用中的路由規則所指向的節點連不上時提醒你</string>
     <string name="route_node_failed_notification_title">路由節點連線失敗</string>
     <string name="route_node_failed_notification_text">%1$d 條路由規則的節點無法連線，點擊查看</string>
     <string name="route_node_error_timeout">連線逾時</string>
@@ -1089,6 +1090,7 @@
     <string name="route_node_health_label">提醒</string>
     <string name="route_node_health_turned_on">已開啟路由節點提醒</string>
     <string name="route_node_health_turned_off">已關閉路由節點提醒</string>
+    <string name="route_node_health_off_hint">路由節點提醒已關閉，請先在上方 ⋮ 選單裡開啟</string>
     <string name="route_node_failed_item">%1$s → %2$s（點擊修改）</string>
     <string name="route_node_failed_dialog_hint">下列路由規則指向的節點未通過連通性檢測，點擊規則可直接修改：</string>
     <string name="route_node_flash_text">路由節點連線失敗：%1$d 條規則（%2$s），點擊查看</string>

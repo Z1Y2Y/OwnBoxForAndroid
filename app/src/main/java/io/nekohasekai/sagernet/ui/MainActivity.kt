@@ -1488,6 +1488,9 @@ class MainActivity : ThemedActivity(),
             val signature = routeNodeAlertSignature(failing)
             if (signature == lastRouteFlashSignature) return@launch
             lastRouteFlashSignature = signature
+            // 同一批失败已经提醒过（弹过窗、闪过、发过通知）：回到前台不再闪一次
+            if (signature == RouteNodeHealth.alertedSignature()) return@launch
+            RouteNodeHealth.markAlerted(signature)
             showRouteFlash(failing)
         }
     }

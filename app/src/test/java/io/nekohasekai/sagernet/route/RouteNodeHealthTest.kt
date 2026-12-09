@@ -112,6 +112,24 @@ class RouteNodeHealthTest {
     }
 
     @Test
+    fun rememberedResults_surviveLongIdleButDieWithTheConnection() {
+        val now = 40_000_000L
+        val epoch = 1_000_000L
+        // 一小时前测出来的失败：回到前台也照样显示（不因时效被丢掉）
+        val failed = RouteNodeResult(2L, RouteNodeState.FAILED, 0, "timeout", now - 60 * 60_000L)
+
+        assertFalse(isRouteNodeResultFresh(failed, now, epoch))
+        assertTrue(isRouteNodeResultCurrent(failed, epoch))
+
+        // 换了网络/重新连上 VPN：旧结论不能冒充当前状态
+        assertFalse(isRouteNodeResultCurrent(failed, now - 1000L))
+
+        // 没有结论、或者在探测中：不算“记住的结果”，需要补测
+        assertFalse(isRouteNodeResultCurrent(null, epoch))
+        assertFalse(isRouteNodeResultCurrent(RouteNodeResult(3L, RouteNodeState.CHECKING), epoch))
+    }
+
+    @Test
     fun configTestResult_onlyFreshEnoughAndInsideCurrentEpoch() {
         val now = 1_000_000L
         val profile = node(10L).apply {

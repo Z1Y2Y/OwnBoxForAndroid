@@ -14,7 +14,6 @@ import androidx.core.content.ContextCompat
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.bg.BaseService
-import io.nekohasekai.sagernet.bg.SagerConnection
 import io.nekohasekai.sagernet.bg.proto.UrlTest
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProfileManager
@@ -56,13 +55,16 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    （[io.nekohasekai.sagernet.bg.proto.TrafficLooper] 的每次 tick）；
  *  - 流量循环里只在“这条路由出站真的在跑流量、且结果已过期”时才补测（亮屏 5 分钟、
  *    熄屏 10 分钟一次），纯内存判断，最多每分钟才读一次配置；
- *  - 没流量时由低频心跳兜底（10 分钟一次），靠已有的流量循环节奏跑，不新增唤醒。
+ *  - 没流量时由低频心跳兜底（亮屏 5 分钟、熄屏 10 分钟一次），靠已有的流量循环节奏跑，
+ *    不新增唤醒。App 在前台时也照样巡检：用户正在用时节点刚挂，正是最该提醒的时候。
  *
  * 时效：
  *  - 自己探测通过的节点 5 分钟、失败 3 分钟内复用；配置页（节点列表）的结果只信 2 分钟；
  *  - 换了网络或重新连上 VPN 时 [DataStore.routeNodeEpochStartMs] 前进，之前的任何结果
  *    一律作废，重新测（避免拿旧连接/旧网络的结论冒充实时状态）；
- *  - 同一批失败 20 分钟内不重复发通知，失败消失后自动撤掉通知。
+ *  - 同一批失败只提醒一次（弹窗/顶部闪现/通知共用同一个已提醒签名），失败消失后自动撤掉通知；
+ *    手动测试、改过规则、换了网络或重连 VPN 后才会重新允许提醒；
+ *  - 回到前台/重新打开路由页时从 DataStore 把上次结论放回界面（[restore]），不重测、不重复提醒。
  *
  * 策略组（TYPE_BALANCER）不在此探测：组内成员健康由组的自动测速/切换负责。
  */
@@ -130,6 +132,18 @@ internal fun isRouteNodeResultFresh(
 }
 
 /**
+ * 上次记住的结果是否仍然适用于“本次连接/网络”：结论已定（可用/失败）且不早于本轮起点。
+ *
+ * 只用于“回到前台时把结果放回界面”，不判断时效，所以隔了很久的结论也会照样显示；
+ * 换了网络或重新连上 VPN（epoch 前进）后旧结论才作废。纯函数，便于单元测试。
+ */
+internal fun isRouteNodeResultCurrent(result: RouteNodeResult?, epochStartMs: Long): Boolean {
+    if (result == null) return false
+    if (result.state != RouteNodeState.AVAILABLE && result.state != RouteNodeState.FAILED) return false
+    return result.checkedAt >= epochStartMs
+}
+
+/**
  * 把配置页（节点列表）的一次测速结果转成路由节点结果。
  *
  * 只有同时满足“比现有结果新”“2 分钟内”“不早于本次连接/网络起点”才采用，
@@ -179,7 +193,16 @@ internal fun routeNodeOutboundIds(vararg outbounds: Long): Set<Long> =
 
 object RouteNodeHealth {
 
-    const val CHANNEL_ID = "route-warning"
+    /**
+     * 通知渠道：节点掉线是时效提醒，必须能响、能弹横幅。
+     *
+     * 旧渠道 `route-warning` 当初按 IMPORTANCE_DEFAULT 建，系统里的重要性建好就改不了，
+     * 已改用新 id 重建为高重要性（旧渠道在 [SagerNet.updateNotificationChannels] 里删掉）。
+     */
+    const val CHANNEL_ID = "route-warning-v2"
+
+    /** 旧渠道 id（已废弃，仅用于清理）。 */
+    const val LEGACY_CHANNEL_ID = "route-warning"
 
     /** 通知点进去直接打开路由页。 */
     const val EXTRA_OPEN_ROUTE = "io.nekohasekai.sagernet.extra.OPEN_ROUTE"
@@ -190,10 +213,12 @@ object RouteNodeHealth {
     private const val NOTIFICATION_ID = 0x524F5554 // "ROUT"
     private const val PROBE_CONCURRENCY = 2
     private const val MAX_PROBE_TARGETS = 10
-    private const val NOTIFY_REPEAT_INTERVAL_MS = 20 * 60_000L
     private const val RESULT_KEY_PREFIX = "route_node_health_"
     private const val LAST_CHECK_KEY = "route_node_health_last_check"
     private const val LAST_NOTIFY_KEY = "route_node_health_last_notify"
+
+    /** 已经提醒过用户的失败集合签名：同一批失败不再重复弹窗/闪现/发通知。 */
+    private const val LAST_ALERTED_KEY = "route_node_health_last_alerted"
 
     // 后台（流量循环）判断节流：纯内存，避免每次 tick 都读配置
     private const val LOOP_DECISION_MIN_MS = 60_000L
@@ -244,12 +269,84 @@ object RouteNodeHealth {
     fun lastCheckAtMs(): Long =
         runCatching { DataStore.configurationStore.getLong(LAST_CHECK_KEY) }.getOrNull() ?: 0L
 
+    /** 已经提醒过用户的失败集合签名（跨进程、跨 App 重启保留）。 */
+    fun alertedSignature(): String? =
+        runCatching { DataStore.configurationStore.getString(LAST_ALERTED_KEY) }
+            .getOrNull()?.takeIf { it.isNotBlank() }
+
+    /** 记录“这批失败已经通过弹窗/顶部闪现提醒过”，之后同样的失败不再重复弹窗/闪现。 */
+    fun markAlerted(signature: String) {
+        runCatching { DataStore.configurationStore.putString(LAST_ALERTED_KEY, signature) }
+    }
+
+    /** 记录“这批失败已经发过系统通知”，同样的失败不再重复响。 */
+    private fun markNotified(signature: String) {
+        runCatching {
+            DataStore.configurationStore.putString(
+                LAST_NOTIFY_KEY, signature + "|" + System.currentTimeMillis()
+            )
+        }
+    }
+
+    /**
+     * 忘掉“已经提醒过”（手动测试、修改规则、换了网络/重新连上 VPN 时调用），
+     * 让新一轮探测的结果可以重新提醒一次。
+     */
+    fun clearAlerted() {
+        runCatching { DataStore.configurationStore.remove(LAST_ALERTED_KEY) }
+        runCatching { DataStore.configurationStore.remove(LAST_NOTIFY_KEY) }
+    }
+
+    /**
+     * 回到路由页 / App 重新打开：把上次记住的测试结果放回内存，界面照旧显示红字和告警条。
+     *
+     * 关键点：**不因为回到前台就重测，也不重复弹窗/发通知**。只有完全没有记住结果的节点
+     * （换了网络、新增或改过规则）才补测，已经记住的节点沿用上次结论。
+     */
+    fun restore(context: Context? = null) {
+        if (!isEnabled()) return
+        val appContext = context?.applicationContext
+        runOnDefaultDispatcher {
+            runCatching {
+                val epochStart = runCatching { DataStore.routeNodeEpochStartMs }.getOrDefault(0L)
+                val rules = ProfileManager.getRules()
+                val targets = routeNodeTargets(rules) { ProfileManager.getProfile(it) }
+                val ids = targets.map { it.id }.toHashSet()
+                results.keys.retainAll(ids)
+                targetIds.clear()
+                targetIds.addAll(ids)
+                for (target in targets) {
+                    val stored = loadPersisted(target.id) ?: continue
+                    if (!isRouteNodeResultCurrent(stored, epochStart)) continue
+                    val remembered = results[target.id]
+                    if (remembered == null || stored.checkedAt > remembered.checkedAt) {
+                        results[target.id] = stored
+                    }
+                }
+                // 换过网络/旧结论被作废、或者新加规则的节点：没有记住结果才补测
+                val unknown = targets
+                    .filter { !isRouteNodeResultCurrent(results[it.id], epochStart) }
+                    .map { it.id }
+                    .toSet()
+                notifyListeners()
+                if (unknown.isNotEmpty() && !checking && !isOffline()) {
+                    check(
+                        context = appContext,
+                        force = false,
+                        onlyProfileIds = unknown,
+                    )
+                }
+            }.onFailure { Logs.w("RouteNodeHealth: restore failed", it) }
+        }
+    }
+
     /**
      * 探测所有被启用路由规则引用的单节点。
      *
      * @param context 传入时才有能力发/撤系统通知（应用在后台的场景）。
      * @param force true = 忽略所有缓存，把选中的目标全部重测（手点“检测路由节点”）。
-     * @param notifyWhenFailing 失败时是否发系统通知（App 在前台用顶部提示代替）。
+     * @param notifyWhenFailing 失败时是否发系统通知（后台服务触发的巡检传 true：无论 App 在前台还是后台，
+     *   新出现的失败都要能提醒；同一批失败由已提醒签名去重，不会重复响）。
      * @param minIntervalMs > 0 时，距上次探测不足这个间隔就只同步已有结果、不重测。
      * @param onlyProfileIds 只关心这些节点（改完某条规则回来只重测它涉及的那一个）。
      */
@@ -357,7 +454,13 @@ object RouteNodeHealth {
 
                 val failures = currentFailures(rules)
                 if (failures.isEmpty()) {
-                    cancelNotification(appContext)
+                    // 只有确定“确实没目标”或“已有确定结论”时才撤通知；
+                    // 否则本进程还没拿到结果，别把 :bg 刚发的通知掐掉
+                    if (targets.isEmpty() || results.isNotEmpty()) {
+                        cancelNotification(appContext)
+                        // 失败都恢复了：下次再出问题要能重新提醒
+                        if (alertedSignature() != null) clearAlerted()
+                    }
                 } else if (notifyWhenFailing && appContext != null) {
                     maybeNotify(appContext, failures)
                 }
@@ -389,7 +492,9 @@ object RouteNodeHealth {
             check(
                 context = runCatching { SagerNet.application }.getOrNull(),
                 force = false,
-                notifyWhenFailing = !isUiForeground(),
+                // 新出现的失败就要能提醒（App 在前台也一样）：
+                // 同一条失败集签名只会提醒一次，真重复的会在 maybeNotify 里被拦掉
+                notifyWhenFailing = true,
                 minIntervalMs = minIntervalMs,
                 onlyProfileIds = onlyProfileIds,
             )
@@ -400,26 +505,33 @@ object RouteNodeHealth {
      * 后台服务进程里已有的流量循环每次 tick 调一次（不额外唤醒）。
      *
      * 只做纯内存判断：这条路由出站是不是真的在跑流量、结果是不是过期了。真正需要补测时
-     * 才起一次性协程。App 在前台时完全跳过（页面自己按需检查）。
+     * 才起一次性协程。App 在前台时也照样做：用户正在用且节点刚挂时，正是最需要提醒的时候。
      *
      * @param transmittingProfileIds 当前有流量增量的节点 id（来自 TrafficLooper）
      */
     fun onServiceLoopTick(
         interactive: Boolean,
-        foreground: Boolean,
         transmittingProfileIds: Collection<Long>,
     ) {
-        if (foreground) return
         val now = System.currentTimeMillis()
         if (now - lastLoopDecisionAt < LOOP_DECISION_MIN_MS) return
         lastLoopDecisionAt = now
         if (DataStore.serviceState != BaseService.State.Connected) return
         if (!isEnabled()) return
         val monitored = targetIds
-        if (monitored.isEmpty()) return
 
         val lastCheck = lastCheckAtMs()
         val age = if (lastCheck <= 0L) Long.MAX_VALUE else now - lastCheck
+        val heartbeat =
+            if (interactive) TRAFFIC_PROBE_SCREEN_ON_MS else HEARTBEAT_MS
+
+        // 还没在本进程里装过目标（比如 VPN 是在 App 前台时连上的，:bg 当时没跑过探测）：
+        // 先把目标节点装进来，否则下面的流量判断永远跳过，节点挂了也没人报
+        if (monitored.isEmpty()) {
+            if (age >= heartbeat) scheduleCheck(delayMs = 0L)
+            return
+        }
+
         val inUse = transmittingProfileIds.filter { it in monitored }
 
         // 正在用这条路：结果过期就只补测它在用的那个节点
@@ -430,23 +542,23 @@ object RouteNodeHealth {
             return
         }
 
-        // 兜底心跳：没流量也要能发现节点已经挂了（亮屏/熄屏都是 10 分钟一次）
-        if (age >= HEARTBEAT_MS) {
-            scheduleCheck(delayMs = 0L, minIntervalMs = HEARTBEAT_MS)
+        // 兜底心跳：没流量也要能发现节点已经挂了。
+        // 亮屏（用户正在用）时 5 分钟一次，熄屏 10 分钟一次，跟着已有的流量循环跑，不新增唤醒。
+        if (age >= heartbeat) {
+            scheduleCheck(delayMs = 0L, minIntervalMs = heartbeat)
         }
     }
 
     /**
-     * 已经知道有失败时，把通知补发出去（App 切到后台、回答“后台运行时提醒”这个需求）。
+     * 已经知道有失败时，把通知补发出去（App 切到后台时调一次）。
      *
-     * @param delayMs 稍等一下再判断：刚跳到另一个界面（比如路由编辑页）时 App 仍在前台，不该弹通知。
+     * @param delayMs 稍等一下再判断：刚跳到另一个界面（比如路由编辑页）时 App 仍在前台。
      */
     fun notifyCurrentFailures(context: Context, delayMs: Long = 0L, force: Boolean = false) {
         if (!isEnabled()) return
         val appContext = context.applicationContext
         runOnDefaultDispatcher {
             if (delayMs > 0L) delay(delayMs)
-            if (!force && isAppVisible(appContext)) return@runOnDefaultDispatcher
             runCatching {
                 val rules = ProfileManager.getRules()
                 val failing = currentFailures(rules)
@@ -457,16 +569,6 @@ object RouteNodeHealth {
                 }
             }.onFailure { Logs.w("RouteNodeHealth: notify from background failed", it) }
         }
-    }
-
-    /** App 自己是否还有可见界面（编辑页、设置页也算）：在 App 里就不弹通知。 */
-    private fun isAppVisible(context: Context): Boolean {
-        return runCatching {
-            val manager = ContextCompat.getSystemService(context, android.app.ActivityManager::class.java)
-            manager?.runningAppProcesses?.any {
-                it.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
-            } == true
-        }.getOrDefault(false)
     }
 
     /** 关闭总开关时清空内存与持久化结果、撤掉通知。 */
@@ -480,6 +582,7 @@ object RouteNodeHealth {
             }
             DataStore.configurationStore.remove(LAST_CHECK_KEY)
             DataStore.configurationStore.remove(LAST_NOTIFY_KEY)
+            DataStore.configurationStore.remove(LAST_ALERTED_KEY)
         }
         notifyListeners()
     }
@@ -492,12 +595,6 @@ object RouteNodeHealth {
         runCatching { NotificationManagerCompat.from(ctx).cancel(NOTIFICATION_ID) }
         runCatching { DataStore.configurationStore.remove(LAST_NOTIFY_KEY) }
     }
-
-    private fun isUiForeground(): Boolean = runCatching {
-        DataStore.baseService?.data?.binder?.callbackIdMap?.containsValue(
-            SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
-        ) == true
-    }.getOrDefault(false)
 
     private fun syncStored(targets: List<ProxyEntity>) {
         for (target in targets) {
@@ -628,32 +725,28 @@ object RouteNodeHealth {
         return raw.substring(0, index) to at
     }
 
-    private fun saveLastNotify(signature: String, at: Long) {
-        runCatching {
-            DataStore.configurationStore.putString(LAST_NOTIFY_KEY, "$signature|$at")
-        }
-    }
-
     private fun maybeNotify(context: Context, failures: List<RuleEntity>, force: Boolean = false) {
         // 路由规则只在 VPN 连上时才生效，没连上就不打扰
         if (DataStore.serviceState != BaseService.State.Connected) return
-        val signature = routeNodeAlertSignature(failures)
-        val now = System.currentTimeMillis()
-        if (!force) {
-            val last = loadLastNotify()
-            if (last != null && last.first == signature &&
-                now - last.second < NOTIFY_REPEAT_INTERVAL_MS
-            ) {
-                return
-            }
+        // 没有通知权限时不要占掉“已提醒”：回到 App 里还要能弹窗/标红
+        if (!canPostNotifications(context)) {
+            Logs.w("RouteNodeHealth: POST_NOTIFICATIONS not granted, keep silent and leave alert state open")
+            return
         }
-        saveLastNotify(signature, now)
+        val signature = routeNodeAlertSignature(failures)
+        if (!force) {
+            // 同一批失败只提醒一次：后台反复检查、回到前台都不会再发
+            val last = loadLastNotify()
+            if (last != null && last.first == signature) return
+        }
+        // 通知也算“提醒过”：之后回到路由页不再弹窗
+        markAlerted(signature)
+        markNotified(signature)
         runCatching { notifyFailure(context, failures) }
             .onFailure { Logs.w("RouteNodeHealth: notification failed", it) }
     }
 
     private fun notifyFailure(context: Context, failures: List<RuleEntity>) {
-        if (!canPostNotifications(context)) return
         ensureChannel(context)
         val lines = failures.joinToString("\n") {
             "• " + it.displayName() + " → " + it.displayOutbound()
@@ -665,7 +758,10 @@ object RouteNodeHealth {
                 context.getString(R.string.route_node_failed_notification_text, failures.size)
             )
             .setStyle(NotificationCompat.BigTextStyle().bigText(lines))
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            // 这是“忽然连不上网”的时效提醒：要能响、能挂横幅，静默了就等于没提醒
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(routePendingIntent(context))
             .build()
@@ -709,8 +805,13 @@ object RouteNodeHealth {
             NotificationChannel(
                 CHANNEL_ID,
                 context.getString(R.string.route_node_notification_channel),
-                NotificationManager.IMPORTANCE_DEFAULT,
-            )
+                // 高重要性：会响一声并弹出横幅。旧渠道重要性能在系统里被调低，这里只负责建对
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = context.getString(R.string.route_node_notification_channel_desc)
+                enableVibration(true)
+                setShowBadge(true)
+            }
         )
     }
 }

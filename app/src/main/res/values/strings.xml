@@ -1823,12 +1823,13 @@
     <string name="route_node_check_menu">Check route nodes</string>
     <string name="route_node_checking">Checking route node connectivity…</string>
     <string name="route_node_details">Details</string>
-    <string name="route_node_failed_banner">Route node connection failed:\n%1$s</string>
+    <string name="route_node_failed_banner">Route node connection failed. Tap a rule to edit:</string>
     <string name="route_node_failed_suffix">%1$s (connection failed)</string>
     <string name="route_node_failed_dialog_title">Route node connection failed</string>
     <string name="route_node_failed_dialog_message">These route rules point at a node that just failed the connectivity test. Apps and sites covered by them may not be able to reach the internet until you switch the node or disable the rule:\n\n%1$s</string>
     <string name="route_node_check_again">Check again</string>
     <string name="route_node_notification_channel">Route node alerts</string>
+    <string name="route_node_notification_channel_desc">Alerts when a node used by an enabled route rule can no longer be reached.</string>
     <string name="route_node_failed_notification_title">Route node connection failed</string>
     <string name="route_node_failed_notification_text">%1$d route rule(s) point at an unreachable node. Tap to review.</string>
     <string name="route_node_error_timeout">Connection timed out</string>
@@ -1836,6 +1837,7 @@
     <string name="route_node_health_label">Alerts</string>
     <string name="route_node_health_turned_on">Route node alerts turned on</string>
     <string name="route_node_health_turned_off">Route node alerts turned off</string>
+    <string name="route_node_health_off_hint">Route node alerts are off. Turn them on in the ⋮ menu first.</string>
     <string name="route_node_failed_item">%1$s → %2$s (tap to edit)</string>
     <string name="route_node_failed_dialog_hint">These route rules point at a node that just failed the connectivity test. Tap a rule to edit it right away:</string>
     <string name="route_node_flash_text">Route node unreachable: %1$d rule(s) (%2$s). Tap to review.</string>

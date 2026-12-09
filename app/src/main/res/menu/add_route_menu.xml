@@ -8,13 +8,14 @@
         app:showAsAction="ifRoom" />
     <item
         android:id="@+id/action_check_route_nodes"
+        android:icon="@drawable/ic_electric_bolt_24"
         android:title="@string/route_node_check_menu"
-        app:showAsAction="never" />
+        app:showAsAction="always" />
     <item
         android:id="@+id/action_route_node_health"
         android:title="@string/route_node_health_toggle"
-        app:actionLayout="@layout/route_health_switch"
-        app:showAsAction="always" />
+        android:checkable="true"
+        app:showAsAction="never" />
     <item
         android:id="@+id/action_update_rule_sets"
         android:title="@string/route_update_rule_sets"

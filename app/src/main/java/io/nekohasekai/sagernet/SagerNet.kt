@@ -248,6 +248,10 @@ class SagerNet : Application(),
         fun updateNotificationChannels() {
             if (Build.VERSION.SDK_INT >= 26) @RequiresApi(26) {
                 runCatching { notification.deleteNotificationChannel("service-vpn") }
+                // 路由节点提醒：旧渠道重要性被建低（静默），换成 route-warning-v2 高重要性重建
+                runCatching {
+                    notification.deleteNotificationChannel(RouteNodeHealth.LEGACY_CHANNEL_ID)
+                }
                 notification.createNotificationChannels(
                     listOf(
                         NotificationChannel(
@@ -275,8 +279,14 @@ class SagerNet : Application(),
                         ), NotificationChannel(
                             RouteNodeHealth.CHANNEL_ID,
                             application.getText(R.string.route_node_notification_channel),
-                            NotificationManager.IMPORTANCE_DEFAULT
-                        )
+                            NotificationManager.IMPORTANCE_HIGH
+                        ).apply {
+                            description = application.getText(
+                                R.string.route_node_notification_channel_desc
+                            ).toString()
+                            enableVibration(true)
+                            setShowBadge(true)
+                        }
                     )
                 )
             }

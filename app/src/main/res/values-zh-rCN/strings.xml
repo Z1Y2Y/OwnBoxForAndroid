@@ -1743,12 +1743,13 @@
     <string name="route_node_check_menu">检测路由节点</string>
     <string name="route_node_checking">正在检测路由节点连通性…</string>
     <string name="route_node_details">详情</string>
-    <string name="route_node_failed_banner">路由节点连接失败：\n%1$s</string>
+    <string name="route_node_failed_banner">路由节点连接失败，点按规则即可修改：</string>
     <string name="route_node_failed_suffix">%1$s（连接失败）</string>
     <string name="route_node_failed_dialog_title">路由节点连接失败</string>
     <string name="route_node_failed_dialog_message">下列路由规则指向的节点没有通过连通性检测，走这些规则的应用和网站可能无法上网，请更换节点或关闭对应规则：\n\n%1$s</string>
     <string name="route_node_check_again">重新检测</string>
     <string name="route_node_notification_channel">路由节点提醒</string>
+    <string name="route_node_notification_channel_desc">启用中的路由规则所指向的节点连不上时提醒你</string>
     <string name="route_node_failed_notification_title">路由节点连接失败</string>
     <string name="route_node_failed_notification_text">%1$d 条路由规则的节点无法连接，点击查看</string>
     <string name="route_node_error_timeout">连接超时</string>
@@ -1756,6 +1757,7 @@
     <string name="route_node_health_label">提醒</string>
     <string name="route_node_health_turned_on">已开启路由节点提醒</string>
     <string name="route_node_health_turned_off">已关闭路由节点提醒</string>
+    <string name="route_node_health_off_hint">路由节点提醒已关闭，请先在 ⋮ 菜单里开启</string>
     <string name="route_node_failed_item">%1$s → %2$s（点击修改）</string>
     <string name="route_node_failed_dialog_hint">下列路由规则指向的节点没有通过连通性检测，点击规则可直接修改：</string>
     <string name="route_node_flash_text">路由节点连接失败：%1$d 条规则（%2$s），点击查看</string>

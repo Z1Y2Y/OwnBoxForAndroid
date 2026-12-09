@@ -592,7 +592,6 @@ class TrafficLooper
             // 路由节点后台巡检：复用这个既有循环的节奏，不额外唤醒
             RouteNodeHealth.onServiceLoopTick(
                 interactive = isInteractive,
-                foreground = isForegroundUI,
                 transmittingProfileIds = snapshot.transmittingIds,
             )
 

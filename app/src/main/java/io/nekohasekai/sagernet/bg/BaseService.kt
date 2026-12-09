@@ -202,11 +202,12 @@ class BaseService {
             runCatching { DataStore.serviceConnectedPersisted = (s == State.Connected) }
             if (s == State.Connected) {
                 // 新的连接会话：旧的路由节点探测结果一律作废，连上后测一次。
-                // App 在前台时由界面自己测（顶部提示），后台才交给服务进程（发通知）。
                 runCatching { DataStore.beginRouteNodeEpoch() }
-                if (!isMainActivityForeground()) {
-                    RouteNodeHealth.scheduleCheck(delayMs = 8_000L)
-                }
+                // 新连接算新的一轮：同样的节点再失败，可以重新提醒
+                runCatching { RouteNodeHealth.clearAlerted() }
+                // 不管界面在不在前台都让 :bg 测一次：顺便把目标节点装好，
+                // 之后流量循环才能自己巡检（界面的探测只在它自己的进程里）
+                RouteNodeHealth.scheduleCheck(delayMs = 8_000L)
             }
             binder.stateChanged(s, msg)
             runOnDefaultDispatcher {
@@ -969,6 +970,7 @@ class BaseService {
                         NativeInterface.clearInterfaceCache()
                         // 网络换了：之前测过的节点结论不再可信，稍后重测一次
                         runCatching { DataStore.beginRouteNodeEpoch() }
+                        runCatching { RouteNodeHealth.clearAlerted() }
                         RouteNodeHealth.scheduleCheck(delayMs = 5_000L)
                         if (data.state == State.Connecting) {
                             if (data.manualStopRequested || data.isSmartStopped) {
