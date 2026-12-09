@@ -215,6 +215,18 @@ dependabot 版本差异，与补丁无关）。
 所以代码提交只带代码与 nb4a 身份，工作流用
 `downloads/formal-workflow-26.12.1.10.patch` 或在网页上直接改。
 
+**最终结果（2026-12-09）**：formal 链 `4e9e342b` → `b963145e`（代码 + nb4a 身份，= 补丁 30）
+→ `4add2db1`（工作流版本期望，用户推的）。CI run **48226925663** 成功（LibCore alpha.17
+走缓存、单元测试 2m10s 通过、APK 自检全过），artifact `MyBox-26.12.1.10-arm64-v8a`：
+APK 23,461,927 字节，SHA256 `13097643aec08f5b21c10cc72f745fa4418ce06dcb996e1ac7ff1cd18cb38338`；
+包名 com.ownbox.fork、应用名 MyBox、versionName 26.12.1.10、versionCode 2688、证书
+`a9094d2f…`（CN=OwnBox Personal）、仅 `lib/arm64-v8a/libgojni.so`；`classes.dex` 内含
+`io/nekohasekai/sagernet/route/RouteNodeHealth`，`resources.arsc` 内含
+`route_node_failed_banner` / `route_node_failed_suffix` / `route_node_notification_channel`
+等新键与简繁中文案。**未真机测试**，待用户装上验收：把某条路由规则指向一个失效节点后，
+进路由页应看到出站名标红「（连接失败）」+ 顶部红色告警条 + 详情对话框，VPN 连上时若应用
+在后台会收到「路由节点连接失败」通知。
+
 ## 00a-strings-crlf-to-lf.patch（前置，非要求）
 
 | 文件 | + / - |
