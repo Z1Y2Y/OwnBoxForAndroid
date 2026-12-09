@@ -255,6 +255,23 @@ APK 23,461,927 字节，SHA256 `13097643aec08f5b21c10cc72f745fa4418ce06dcb996e1a
 workflow ... without workflows permission`），所以代码提交只带代码与 nb4a 身份，工作流用
 `downloads/formal-workflow-26.12.1.11.patch` 或在网页上直接改。
 
+**最终结果（2026-12-09）**：formal 链 `4add2db1` → `7fc96091`（代码 + nb4a 身份，= 补丁 31）
+→ `7b587df8`（工作流版本期望，用户推的）。CI run **48234630523** 成功（LibCore 因工作流文件
+变化缓存未命中、重建 5m25s；单元测试 2m16s 通过；APK 自检全过），artifact
+`MyBox-26.12.1.11-arm64-v8a`（id 16251598172，保留至 2026-12-16）：APK 23,476,159 字节，
+SHA256 `5bee0081800c2525e7023237d69ddc5e9036889b0418a8071b6b21826731146e`；包名
+com.ownbox.fork、应用名 MyBox、versionName 26.12.1.11、versionCode 2689、证书
+`a9094d2f…`（CN=OwnBox Personal，与 .10 同一证书，可直接覆盖安装）、仅
+`lib/arm64-v8a/libgojni.so`；DEX 内含 `RouteNodeHealth`、`onServiceLoopTick`、
+`scheduleCheck`、`routeNodeHealthEnabled`、`routeNodeEpochStartMs`、`EXTRA_OPEN_ROUTE`；
+`resources.arsc` 内含 `route_node_health_toggle` / `route_node_health_label` /
+`route_node_failed_item` / `route_node_failed_dialog_hint` / `route_node_flash_text` /
+`route_node_flash_close` 等新键与简繁中、英文案。**未真机测试**，待用户装上验收：
+① 连上 VPN 后切到别的页面，若某条路由规则的节点不通，顶部应滑下红色提示条、6 秒收起；
+② 在 App 里断开再连，同样会在顶部闪现；③ 退到后台且规则节点不通时收到
+「路由节点连接失败」通知，点通知直接落到路由页；④ 路由页右上角「提醒」开关关掉后
+不再探测/闪现/通知；⑤ 配置页刚测过（2 分钟内）的节点，进路由页不会立刻重复测。
+
 ## 00a-strings-crlf-to-lf.patch（前置，非要求）
 
 | 文件 | + / - |
