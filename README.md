@@ -132,7 +132,8 @@ SINGBOX_VERSION 升 **v1.15.0-alpha.17**）。正式版状态：**26.12.1.9 / 26
 `4e9e342b` nb4a 身份修正；包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f）。
 
 应用顺序（v26.12.1.27-preview 底包）：与 .25-preview 完全相同，
-`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29`。
+`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29` → 30`。
+（补丁 30 为 26.12.1.10 新增，见本文“26.12.1.10”一节；31 → 32 块。）
 31 块逐块 `git apply --check` → `git apply` **全部干净贴上，无一处冲突、无 .rej**
 （本轮不需要任何 hunk 改编）。
 
@@ -193,6 +194,26 @@ PACKAGE_NAME 生成，所以首轮 CI（run 47676838644）编译、签名、DEX 
 **教训：换底包时先确认提交树里 nb4a.properties 的 PACKAGE_NAME / VERSION_NAME 已是
 正式版值，再 dispatch**（可先 `git diff <新底包> HEAD -- nb4a.properties` 看是否只有
 package/version 两类改动）。
+
+## 26.12.1.10（2026-12-09）：路由单节点失效探测与提醒（补丁 30）
+
+正式版状态：**26.12.1.10 / 2688**。用户 2026-12-09 要求：路由规则里指向单个节点的出站
+（`rule.outbound > 0L`）在目标节点不可达时不要再静默超时——UI 里标红，并给出明确告警。
+
+应用顺序：与 .27-preview 相同，末位追加 30（`… → 28 → 29 → 30`），共 32 块；30 已在
+.27 底包整套补丁贴完后 `git apply --check` 干净通过（无 .rej），全贴后与正式版树对比
+只差 9 个身份文件（以及 `.github/workflows/preview.yml`、`release.yml` 两个上游
+dependabot 版本差异，与补丁无关）。
+
+身份文件：`nb4a.properties` → `VERSION_NAME=26.12.1.10`、`VERSION_CODE=588`
+（APK 实际 code 由 workflow 的 `-PoverrideVersionCode=2688` 指定）；
+`.github/workflows/test1-artifact-only.yml` 的 `-PoverrideVersionCode`、
+`EXPECTED_VERSION_NAME`、`EXPECTED_VERSION_CODE`、`FINAL_APK`/artifact 名与 summary
+同步升 26.12.1.10 / 2688。**工作流这一处必须由用户手动改**：本 GitHub App 没有
+`workflows` 权限，实测 `git push` 被 GitHub 拒绝
+（`refusing to allow a GitHub App to create or update workflow ... without workflows permission`），
+所以代码提交只带代码与 nb4a 身份，工作流用
+`downloads/formal-workflow-26.12.1.10.patch` 或在网页上直接改。
 
 ## 00a-strings-crlf-to-lf.patch（前置，非要求）
 
@@ -861,6 +882,48 @@ FastOutSlowIn；补丁 28 全部保留（滚动迟滞、切换锁定、内容冻
 真机验收：长列表上滑再下滑（含 hide→show 反向）图标不跳不抖；连接中切换代理
 底栏图标不动；短列表常驻；断开图标完整停最底部、连接升入凹槽；手动停止正常
 滑下。待用户装 26.12.1.8 确认。
+
+---
+
+## 30-route-node-health.patch（正式版新增 26.12.1.10：路由单节点失效探测与提醒）
+
+11 个文件，+551 / -1（另有 `nb4a.properties` 版本升 26.12.1.10 / 588、workflow 期望升
+26.12.1.10 / 2688 两个身份文件不进补丁）。来源：用户 2026-12-09 反馈——路由规则把流量
+固定到某个节点后，节点掉了（被墙/停机/密码错）只有连接超时，界面没有任何提示。
+
+做法：对「启用的、指向具体节点的路由规则」引用的节点做一次连通性探测，结果只在内存里
+（进程重启后重测，避免显示过期结论），并据此在 UI 告警：
+
+- **探测**（新增 `route/RouteNodeHealth.kt`）：`rule.outbound > 0L` 且 `enabled` 的规则
+  → 取节点（去重、`TYPE_BALANCER` 跳过——组内成员健康由组自身测速/切换负责）→ 最多
+  10 个、并发 2，逐个走现成的单节点测速（`UrlTest`/`TestInstance`：为该节点起独立测试
+  实例访问 `connectionTestURL`，与节点列表里单节点测速同一套路径），总超时
+  `connectionTestTimeout * 2 + 4000ms`。无可用网络时整体跳过，不误判。
+- **触发时机**：① 进入/回到路由页（`RouteFragment.onResume`，60 秒节流）；② 路由页菜单
+  新增「检测路由节点」强制重测；③ VPN 连上（`MainActivity` 收到 Connected）4 秒后
+  探测一次。
+- **告警**：路由页出站名标红并显示「节点名（连接失败）」；顶部红色告警条列出受影响的
+  规则（规则名 → 节点名），点「详情」弹对话框列出同样内容（同一批失败一个会话只弹一次，
+  签名相同不重复）；VPN 连上时若应用在后台，改用一条 `route-warning` 渠道的系统通知
+  （20 分钟内同一批失败不重复发）。设置里可单独关这个渠道。
+- 字符串：英/简中/繁中/繁港四份；`SagerNet.updateNotificationChannels()` 增加渠道。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt | 新增：目标筛选纯函数、探测执行、结果缓存、监听者、告警通知 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt | 告警条、详情对话框、出站名标红、菜单「检测路由节点」、onResume 探测 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | Connected 后 4 秒探测；前台/后台决定是否发通知 |
+| app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt | 新增 `route-warning` 通知渠道 |
+| app/src/main/res/layout/layout_route.xml | 告警条（文本 + 「详情」按钮） |
+| app/src/main/res/menu/add_route_menu.xml | 「检测路由节点」菜单项 |
+| app/src/main/res/values*/strings.xml | 12 条字符串 × 4（英、zh-rCN、zh-rTW、zh-rHK） |
+| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt | 单测：目标筛选（启用/直连/代理默认/节点已删/去重/组跳过）、失败规则匹配、告警签名 |
+
+边界（有意为之，便于以后改）：
+- 只探测「单节点」目标；指向 balancer/策略组的规则不在此探测。
+- 每个进程各自探测，结果不跨进程持久化；后台服务进程不主动探测，避免主实例旁再起测试
+  实例，VPN 刚连上的探测放在应用进程（与节点列表测速同一进程/同一套路径）。
+- 一次最多 10 个节点，超出部分不探测（不标红也不误报）。
 
 ---
 
