@@ -1351,6 +1351,24 @@ URL 测速却恒「不可用」。
   `DashboardManagerTest.kt` 里的 `com.ownbox.app`→`com.ownbox.fork`、`nb4a.properties`）。
   逐条核过：字符串两处差异只有 OwnBox→MyBox 改名，补丁 30 新增的 `route_node_*` 键两边一致。
 - **本地编译不可用**：本机环境没有 Android 构建环境，编译与单测以 CI 为准。
+- 正式版 APK：CI run **48287954491** 成功（head `27c8e94c`，即代码 `6a67aa93` + 用户推的
+  工作流期望 26.12.1.13 / 2691；`Run versioned sing-box patch regression tests`、
+  `Run libcore Go tests`、`Build LibCore`、`Run unit tests`
+  （`app:testPreviewDebugUnitTest`，含本补丁新增的 `DirectIpv6PolicyWiringTest` 与
+  `choosePhysicalCapabilities` 用例，BUILD SUCCESSFUL 1m43s）、签名与 APK 自检全过），
+  artifact `MyBox-26.12.1.13-arm64-v8a`。APK 23,478,404 字节，SHA256
+  `1903ce3d4661e02704a8e919530fdb46b4cb75d98408053d662a6bbfaa0802a6`
+  （与 CI 的 sha256sums.txt 一致），本地 `downloads/MyBox-26.12.1.13-arm64-v8a.apk`。
+  独立核对（本机无 aapt/androguard，自带 AXML/DEX 解析脚本）：manifest 只有
+  `com.ownbox.fork`（无 `com.ownbox.app`、无 `MyBoxTest`）、versionName 26.12.1.13、
+  versionCode 2691；证书 CN=OwnBox Personal，SHA256
+  `a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf`；只有
+  `lib/arm64-v8a/libgojni.so`，`classes.dex` + `classes2.dex`。DEX 抽查：
+  `choosePhysicalCapabilities`、`isPhysicalNetworkCapabilities`、`NetworkIPv6Detector`、
+  `getAllNetworks` 均在（新回退扫描已进包）；CI 侧 aapt 报
+  `label=MyBox versionName=26.12.1.13 versionCode=2691 ABI=arm64-v8a`。
+- 未真机测试，待用户装机验收（重点：IPv6 节点（服务器域名只有 AAAA）顶部闪电
+  测速应能出正常延迟，「不可用」消失；`:bg` 握手/上网照旧）。
 - 正式版 APK：CI run **48249773276** 成功（head `0daaf0d6`，即代码 `5b175078` + 工作流期望
   26.12.1.12 / 2690；`Build LibCore` / `Run unit tests`（`app:testPreviewDebugUnitTest`，
   含本文新增的 RouteNodeHealthTest）/ 签名与 APK 自检全过），artifact
@@ -1388,3 +1406,21 @@ URL 测速却恒「不可用」。
   strings 的差异只有 MyBox↔OwnBox 改名与 widget/lan_sharing 等身份文案，
   代码文件（ConfigBuilder / NetworkIPv6Detector / 两个测试）零差异。
 - **本地编译不可用**：本机环境没有 Android 构建环境，编译与单测以 CI 为准。
+- 正式版 APK：CI run **48287954491** 成功（head `27c8e94c`，即代码 `6a67aa93` + 用户推的
+  工作流期望 26.12.1.13 / 2691；`Run versioned sing-box patch regression tests`、
+  `Run libcore Go tests`、`Build LibCore`、`Run unit tests`
+  （`app:testPreviewDebugUnitTest`，含本补丁新增的 `DirectIpv6PolicyWiringTest` 与
+  `choosePhysicalCapabilities` 用例，BUILD SUCCESSFUL 1m43s）、签名与 APK 自检全过），
+  artifact `MyBox-26.12.1.13-arm64-v8a`。APK 23,478,404 字节，SHA256
+  `1903ce3d4661e02704a8e919530fdb46b4cb75d98408053d662a6bbfaa0802a6`
+  （与 CI 的 sha256sums.txt 一致），本地 `downloads/MyBox-26.12.1.13-arm64-v8a.apk`。
+  独立核对（本机无 aapt/androguard，自带 AXML/DEX 解析脚本）：manifest 只有
+  `com.ownbox.fork`（无 `com.ownbox.app`、无 `MyBoxTest`）、versionName 26.12.1.13、
+  versionCode 2691；证书 CN=OwnBox Personal，SHA256
+  `a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf`；只有
+  `lib/arm64-v8a/libgojni.so`，`classes.dex` + `classes2.dex`。DEX 抽查：
+  `choosePhysicalCapabilities`、`isPhysicalNetworkCapabilities`、`NetworkIPv6Detector`、
+  `getAllNetworks` 均在（新回退扫描已进包）；CI 侧 aapt 报
+  `label=MyBox versionName=26.12.1.13 versionCode=2691 ABI=arm64-v8a`。
+- 未真机测试，待用户装机验收（重点：IPv6 节点（服务器域名只有 AAAA）顶部闪电
+  测速应能出正常延迟，「不可用」消失；`:bg` 握手/上网照旧）。
