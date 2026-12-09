@@ -132,8 +132,9 @@ SINGBOX_VERSION 升 **v1.15.0-alpha.17**）。正式版状态：**26.12.1.9 / 26
 `4e9e342b` nb4a 身份修正；包名 com.ownbox.fork、应用名 MyBox、证书 a9094d2f）。
 
 应用顺序（v26.12.1.27-preview 底包）：与 .25-preview 完全相同，
-`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29` → 30`。
-（补丁 30 为 26.12.1.10 新增，见本文“26.12.1.10”一节；31 → 32 块。）
+`00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29 → 30 → 31`。
+（补丁 30 为 26.12.1.10 新增、31 为 26.12.1.11 新增，共 33 块；见本文“26.12.1.10”、
+“26.12.1.11”两节。）
 31 块逐块 `git apply --check` → `git apply` **全部干净贴上，无一处冲突、无 .rej**
 （本轮不需要任何 hunk 改编）。
 
@@ -226,6 +227,33 @@ APK 23,461,927 字节，SHA256 `13097643aec08f5b21c10cc72f745fa4418ce06dcb996e1a
 等新键与简繁中文案。**未真机测试**，待用户装上验收：把某条路由规则指向一个失效节点后，
 进路由页应看到出站名标红「（连接失败）」+ 顶部红色告警条 + 详情对话框，VPN 连上时若应用
 在后台会收到「路由节点连接失败」通知。
+
+## 26.12.1.11（2026-12-09）：后台提醒 / App 内闪现 / 省电与时效（补丁 31）
+
+正式版状态：**26.12.1.11 / 2689**。这是 26.12.1.10 装机反馈后的第二版，用户 2026-12-09
+提的四点（外加两条补充）：
+
+1. **后台运行时**，正在用的那条路由规则不通时发一条系统通知（有开关控制）；
+2. **在 App 内**重新连接时，如果出问题就在上方闪现一条提示；
+3. **减少重复检查**、能吸收配置页（节点列表）的测试结果；弹窗里点失败的规则直接进编辑页，
+   改完回来只重测失败/改过的，之前通过的这次不再测；
+4. 路由设置**右上角加一个总开关**；
+   补充一：“配置页的测试不及时、不失实时”——配置页结果可能过期，不能盲信；
+   补充二：“时效你合理安排好，要考虑低功耗，低耗电的优化方针”。
+
+应用顺序：与 .27-preview 相同，末位追加 30、31（`… → 29 → 30 → 31`），共 33 块；两轮都已在
+.27 底包整套补丁贴完后 `git apply --check` 干净通过（无 .rej），全贴后与正式版树对比
+只差身份文件（以及 `.github/workflows/preview.yml`、`release.yml` 两个上游 dependabot
+版本差异，与补丁无关）。
+
+身份文件：`nb4a.properties` → `VERSION_NAME=26.12.1.11`、`VERSION_CODE=589`
+（APK 实际 code 由 workflow 的 `-PoverrideVersionCode=2689` 指定）；
+`.github/workflows/test1-artifact-only.yml` 的 `-PoverrideVersionCode`、
+`EXPECTED_VERSION_NAME`、`EXPECTED_VERSION_CODE`、`FINAL_APK`/artifact 名与 summary
+同步升 26.12.1.11 / 2689。**工作流这一处必须由用户手动改**：本 GitHub App 没有
+`workflows` 权限（GitHub 拒绝 `refusing to allow a GitHub App to create or update
+workflow ... without workflows permission`），所以代码提交只带代码与 nb4a 身份，工作流用
+`downloads/formal-workflow-26.12.1.11.patch` 或在网页上直接改。
 
 ## 00a-strings-crlf-to-lf.patch（前置，非要求）
 
@@ -936,6 +964,68 @@ FastOutSlowIn；补丁 28 全部保留（滚动迟滞、切换锁定、内容冻
 - 每个进程各自探测，结果不跨进程持久化；后台服务进程不主动探测，避免主实例旁再起测试
   实例，VPN 刚连上的探测放在应用进程（与节点列表测速同一进程/同一套路径）。
 - 一次最多 10 个节点，超出部分不探测（不标红也不误报）。
+
+---
+
+## 31-route-node-health-enhancements.patch（正式版新增 26.12.1.11：后台提醒/内嵌闪现/省电与时效）
+
+14 个文件，+927 / -94（另有 `nb4a.properties` 升 26.12.1.11 / 589、workflow 期望升
+26.12.1.11 / 2689 两个身份文件不进补丁）。来源：26.12.1.10 装机后用户提的四点 +
+“配置页结果可能过期” + “低功耗”两条补充。
+
+做法（详细见本文“26.12.1.11”一节）：
+
+- **跨进程共享结果**：`RouteNodeHealth` 的结果按节点写进 `DataStore` 的 Room KV
+  （`route_node_health_<profileId>`、`route_node_health_last_check`、
+  `route_node_health_last_notify`）。`:bg` 探测的结果打开路由页能直接看到，反之亦然；
+  同一批失败的 20 分钟通知冷却也跨进程，不会两个进程各发一条。
+- **后台（省电）**：不新增任何常驻定时器。`:bg` 只在本来就发生的事件上触发一次性检查：
+  VPN 连上（8 秒后）、切换网络（5 秒后）、亮屏（`SCREEN_ON` / `USER_PRESENT` 广播，
+  10 分钟节流）；并复用 `TrafficLooper` 已有的循环 tick 做流量驱动判断——
+  只有“这条路由出站真在跑流量、且结果过期”才补测（亮屏 5 分钟 / 熄屏 10 分钟一次），
+  纯内存判断、最多每分钟读一次配置；没流量时 10 分钟低频心跳兜底。
+- **时效 + 配置页联动**：`DataStore.routeNodeEpochStartMs` 在 VPN 连上、真实换网时前进；
+  早于它的结果一律作废（重连/换网必须重测）。配置页（`ConfigurationFragment` 的三条测速
+  路径都写了 `recordProfileTestTimestamp`）的结果只有“晚于本次连接/网络起点且 2 分钟内”
+  才被复用；自己探测通过的 5 分钟、失败的 3 分钟内复用。
+- **弹窗直达编辑 + 增量重测**：失败详情改成 `setItems(...)`，每条规则可点，进
+  `RouteSettingsActivity`（`EXTRA_ROUTE_ID`）；用 `ActivityResultLauncher` 记住改前的
+  出站，`RESULT_OK` 回来后 `check(force = true, onlyProfileIds = {改前,改后})`，同一轮
+  已测通的节点不再重测（`onlyProfileIds != null` 时不清空其它节点的结果）。
+- **总开关**：`add_route_menu.xml` 新增 `actionLayout`（`route_health_switch.xml`：
+  「提醒」+ `SwitchCompat`），持久化在 `DataStore.routeNodeHealthEnabled`（默认开）。
+  关掉后不探测、不清闪、不发通知，并撤掉已有通知、清空内存与持久化结果。
+- **App 内顶部闪现**：`layout_main.xml` 加顶层卡片（状态栏下方、有 WindowInsets
+  padding），重连后有失败就滑下 + 淡入，6 秒自动收起，点它进路由页；已经在路由页时
+  用页面里的红色告警条，不叠两层。通知点进去也直接落在路由页
+  （`RouteNodeHealth.EXTRA_OPEN_ROUTE`）。
+- **不再“一进路由页就测一遍”**：`onResume` 只做同步 + 20 秒节流 + 按 5/3 分钟缓存补测
+  过期节点；手动菜单「检测路由节点」才是全量强制重测。
+- **通知只在真后台**：主界面 `onStop` 延迟 5 秒再判断，`ActivityManager` 里还有可见界面
+  （比如跳到编辑页/设置页）就不发；`:bg` 侧用 binder 的
+  `CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND` 判断。
+
+| 文件 | 说明 |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt | 跨进程结果、时效/epoch、事件触发、流量驱动、通知与冷却、总开关 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt | Connected/换网/亮屏 三处事件触发 + epoch 前进 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt | 把“正在跑流量的节点 id”带出来，交后台巡检判断（循环节奏不变） |
+| app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | `routeNodeHealthEnabled`、`routeNodeEpochStartMs` |
+| app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt | 总开关、可点弹窗、增量重测、缓存/节流 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | 顶部闪现、通知落地页、后台补发通知 |
+| app/src/main/res/layout/layout_main.xml | 顶部闪现提示条 |
+| app/src/main/res/layout/route_health_switch.xml | 工具栏「提醒」+ 开关 |
+| app/src/main/res/menu/add_route_menu.xml | 开关项（actionLayout） |
+| app/src/main/res/values*/strings.xml | 8 条字符串 × 4（英、zh-rCN、zh-rTW、zh-rHK） |
+| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt | 单测：时效窗口、epoch 失效、配置页结果复用边界、改规则后的出站集合 |
+
+边界（有意为之，便于以后改）：
+- 仍然只探测「单节点」目标；指向 balancer/策略组的规则不在此探测。
+- 后台心跳依赖 `TrafficLooper` 的循环；若把「速率更新间隔」设成 0（循环不跑），后台就只剩
+  连上/换网/亮屏三种事件触发，没有 10 分钟心跳。
+- 一次最多 10 个节点；超出的不探测（不标红也不误报）。
+- 配置页结果只信 2 分钟，是为了“不失实时”；如果你更在意省电，可以把
+  `ROUTE_NODE_CONFIG_FRESH_MS`、`HEARTBEAT_MS`、`TRAFFIC_PROBE_*` 这几个常量往上调。
 
 ---
 
