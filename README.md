@@ -1449,4 +1449,20 @@ FastOutSlowIn；补丁 28 全部保留（滚动迟滞、切换锁定、内容冻
 - **本地编译不可用**：本轮环境没有 JDK / Android SDK，`assemblePreviewRelease` 与
   `testPreviewDebugUnitTest` 都跑不了，编译与单测以 CI 为准（工作流的版本期望需用户先在
   GitHub 改成 26.12.1.12 / 2690，App 无 `workflows` 权限）。
-- 正式版 APK 待构建后补记录（包名 com.ownbox.fork、证书 a9094d2f…、arm64-v8a）。
+- 正式版 APK：CI run **48249773276** 成功（head `0daaf0d6`，即代码 `5b175078` + 工作流期望
+  26.12.1.12 / 2690；`Build LibCore` / `Run unit tests`（`app:testPreviewDebugUnitTest`，
+  含本文新增的 RouteNodeHealthTest）/ 签名与 APK 自检全过），artifact
+  `MyBox-26.12.1.12-arm64-v8a`（id 16258514450）。APK 23,478,013 字节，
+  SHA256 `5a82d37e24d029232bbd62624d1a6d66aa8647571c535878b9fe401b2c0a98c8`
+  （与 CI 的 sha256sums.txt 一致），本地 `downloads/MyBox-26.12.1.12-arm64-v8a.apk`。
+  独立核对：manifest 里只有 `com.ownbox.fork`（无 com.ownbox.app）、versionName
+  26.12.1.12、versionCode 2690；证书 CN=OwnBox Personal，SHA256
+  `a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf`；只有
+  `lib/arm64-v8a/libgojni.so`（42,353,168 字节）；`classes.dex` + `classes2.dex`。
+  DEX/资源抽查：`route-warning-v2`、`route_node_health_last_alerted`、
+  `manualRouteNodeCheck`、`bindHealthRows`、`updateHealthMenu`、`alertedSignature`、
+  `isRouteNodeResultCurrent` 均在；旧的 `bindHealthSwitch` 已消失；resources.arsc 里
+  `route_health_banner_row`、`route_node_health_off_hint`、
+  `route_node_notification_channel_desc` 在、`route_health_switch` 已不在。
+- 未真机测试，待用户装机验收（重点：告警条逐行点进编辑；⋮ 里开关 + 工具栏闪电；
+  切后台再回来看结果还在且不重弹；节点断掉时能收到会响的通知）。
