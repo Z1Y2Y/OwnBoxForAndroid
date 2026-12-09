@@ -970,6 +970,51 @@ FastOutSlowIn；补丁 28 全部保留（滚动迟滞、切换锁定、内容冻
 
 ---
 
+## 31-fix-ipv6-urltest-policy.patch（正式版修复 26.12.1.13：顶部闪电测速对 IPv6 节点恒「不可用」）
+
+4 个文件，+160 / -11（另有 `nb4a.properties` 版本升 26.12.1.13 / 591、workflow
+期望升 26.12.1.13 / 2691 两个身份文件不进补丁）。来源：用户 2026-12-09 反馈——
+Trojan 节点（服务器域名只有 AAAA）在 `:bg` 里握手、上网都正常，配置页顶部闪电
+URL 测速却恒「不可用」。
+
+根因（Go 侧 `policyIPv6Mode` / `directNetworkHasPublicIPv6` 是**进程级**全局量）：
+
+1. `ConfigBuilder.buildConfig` 里 `Libcore.setDirectIPv6Policy(ipv6Mode,
+   rawDirectDomainStrategy)` 与 `NetworkIPv6Detector.syncToCore()` 原来被
+   `!forTest && !forExport` 包着。顶部闪电测速和 `RouteNodeHealth` 用的是
+   `forTest = true` 的独立测试实例，跑在 `:main` 进程，于是该进程的
+   `policyIPv6Mode` 永远是零值 `0` = `IPv6ModeDisable`；
+   `libcore/direct_ipv6_guard.go` 的 `ShouldSuppressDirectAAAA()` 因此把
+   `dns-direct` 上**所有** AAAA 应答压成空 NOERROR。测试实例里节点服务器域名
+   （`route.default_domain_resolver = "dns-direct"`）只有 AAAA → 解析不出地址 →
+   测速恒失败；`:bg` 跑正式配置时策略正确，所以能连通。改为只在 `forExport`
+   时跳过（导出只生成配置、不建实例）。
+2. `NetworkIPv6Detector.inspectDefaultPhysicalNetwork()` 原来在
+   `SagerNet.underlyingNetwork == null` 时直接看 `cm.activeNetwork`；VPN 连上时
+   那就是 VPN 网络 → 判成「无公网 IPv6」，ENABLE/PREFER 模式下又会触发 AAAA
+   压制。现在先校验 underlying 确实是物理网络（`NET_CAPABILITY_NOT_VPN` +
+   `NET_CAPABILITY_INTERNET`，且不是 `TRANSPORT_VPN`），否则遍历
+   `cm.allNetworks`，优先 VALIDATED、并优先选真正带公网 IPv6 的候选（与
+   `LocalResolverImpl.resolveUnderlyingNetwork()` 同一思路）；确实没有 IPv6 时
+   仍返回 false，不影响「无 IPv6 网络就压 AAAA」的原设计。宁可多报 IPv6
+   （最多白拨一次、由 direct 出站的 IPv4 回退兜住），也不能少报（少报会把
+   IPv6 节点彻底打死）。
+3. 顺带核对：`forTest` 的 DNS 规则只在 `DISABLE` 时 reject AAAA、`ONLY` 时
+   reject A，与正式配置语义一致；`LocalResolverImpl` 早就有 allNetworks 回退，
+   无需改动。
+
+| 文件 | + / - | 说明 |
+|---|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt | +8 / -1 | 策略同步门控由 `!forTest && !forExport` 改为 `!forExport`（含注释说明进程级全局量） |
+| app/src/main/java/io/nekohasekai/sagernet/utils/NetworkIPv6Detector.kt | +52 / -10 | 新增 `isPhysicalNetworkCapabilities()` / `choosePhysicalCapabilities()`；`inspectDefaultPhysicalNetwork()` 校验 underlying 并回退扫描 `cm.allNetworks` |
+| app/src/test/java/io/nekohasekai/sagernet/utils/NetworkIPv6DetectorTest.kt | +26 / -0 | `choosePhysicalCapabilities` 用例（IPv6 候选优先、仅一个候选、全无 IPv6、空列表） |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/DirectIpv6PolicyWiringTest.kt | +74 / -0 | 新增源码契约测试：策略同步必须包含 forTest 实例、仍跳过 forExport、紧邻 syncToCore；检测器必须回退 `cm.allNetworks`、优先 VALIDATED、不再看 `cm.activeNetwork` |
+
+边界：`ipv6Mode = DISABLE`（或 `domain_strategy_for_direct = ipv4_only`）时测试
+实例仍会压 AAAA——这是有意与正式连接一致，此类设置下 IPv6 节点本来就该失败。
+
+---
+
 ## 拆分说明（成功拆分的 hunk）
 
 - **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
@@ -1323,3 +1368,23 @@ FastOutSlowIn；补丁 28 全部保留（滚动迟滞、切换锁定、内容冻
   `route_node_notification_channel_desc` 在、`route_health_switch` 已不在。
 - 未真机测试，待用户装机验收（重点：告警条逐行点进编辑；⋮ 里开关 + 工具栏闪电；
   切后台再回来看结果还在且不重弹；节点断掉时能收到会响的通知）。
+
+## 校验结果（26.12.1.13，2026-12-09）
+
+- **全量重放**：在 v26.12.1.27-preview 底包（`3eebbc85`）的全新工作树上，按
+  `00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14
+  → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29
+  → 30 → 31` 顺序（正式版不贴 00）逐块 `git apply --check` + `git apply`，
+  **33 块全部干净贴上、零冲突、零 .rej**（补丁 31 是本轮新增，末位）。
+  底包→补丁集规模 136 文件、+12409 / -5391。
+- **树对比**：重放树 vs `formal` HEAD（`27c8e94c`，= 代码 `6a67aa93` + 用户推的
+  工作流期望 26.12.1.13 / 2691）逐文件对比仅差 11 个文件：
+  `.github/workflows/preview.yml`、`release.yml`（上游 action 版本上抬，App 无
+  workflows 权限未推）、`.github/workflows/test1-artifact-only.yml`（只在 formal 的
+  正式版构建工作流），以及 8 个正式版身份文件（`Constants.kt`、
+  `OwnBoxWidgetProvider.kt`、`OwnBoxWidgets.kt`、`shortcuts.xml`、
+  `values/strings.xml`、`values-zh-rCN/strings.xml`、`DashboardManagerTest.kt`
+  里的 `com.ownbox.app`→`com.ownbox.fork`、`nb4a.properties`）。逐条核过：两个
+  strings 的差异只有 MyBox↔OwnBox 改名与 widget/lan_sharing 等身份文案，
+  代码文件（ConfigBuilder / NetworkIPv6Detector / 两个测试）零差异。
+- **本地编译不可用**：本机环境没有 Android 构建环境，编译与单测以 CI 为准。
