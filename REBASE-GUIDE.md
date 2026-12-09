@@ -10,8 +10,8 @@
 - .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
   commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
-- 正式版修复后状态：26.12.1.13 / 2691，formal 分支 HEAD `6a67aa93`（代码 + 工作流版本期望
-  由用户改；26.12.1.12 为 `0daaf0d6`，.9 为 `4e9e342b`），
+- 正式版修复后状态：26.12.1.13 / 2691，formal 分支 HEAD `27c8e94c`（代码 `6a67aa93` + 工作流版本期望
+  由 Muse 按用户要求改；26.12.1.12 为 `0daaf0d6`，.9 为 `4e9e342b`），
   CI run（见 README 校验结果），APK `MyBox-26.12.1.13-arm64-v8a`
   （补丁 29 FAB 解锚底栏由其他 AI 会话直接提交 formal 后补录；supersede 补丁 27
   锚定定位，补丁 28 滚动迟滞+切换锁定不变，设计参考 NekoBoxForAndroid 1.4.2-rev-24，
