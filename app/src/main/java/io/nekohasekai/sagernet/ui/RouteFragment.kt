@@ -448,7 +448,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         if (RouteNodeHealth.checking) return
         // 手动测试算新的一轮：已经提醒过的同一批失败也可以再提醒一次
         lastAlertSignature = null
-        RouteNodeHealth.clearAlerted()
+        RouteNodeHealth.clearAlerted(includeNotify = false)
         snackbar(R.string.route_node_checking).show()
         RouteNodeHealth.check(context = context?.applicationContext, force = true)
     }

@@ -224,7 +224,6 @@ object RouteNodeHealth {
     private const val LOOP_DECISION_MIN_MS = 60_000L
     private const val HEARTBEAT_MS = 10 * 60_000L
     private const val TRAFFIC_PROBE_SCREEN_ON_MS = 5 * 60_000L
-    private const val TRAFFIC_PROBE_SCREEN_OFF_MS = 10 * 60_000L
 
     interface Listener {
         /** 任意线程回调；监听方自行切到主线程。 */
@@ -240,6 +239,10 @@ object RouteNodeHealth {
 
     @Volatile
     private var lastLoopDecisionAt = 0L
+
+    /** 本进程（:bg）上一次主动巡检的时间：不复用界面进程写的 lastCheck，避免被拖住。防跳频 */
+    @Volatile
+    private var lastLoopProbeAt = 0L
 
     @Volatile
     var checking: Boolean = false
@@ -291,10 +294,15 @@ object RouteNodeHealth {
     /**
      * 忘掉“已经提醒过”（手动测试、修改规则、换了网络/重新连上 VPN 时调用），
      * 让新一轮探测的结果可以重新提醒一次。
+     *
+     * @param includeNotify false = 保留“已发过通知”的记录（手动测试只需要能再弹一次窗，
+     *   不必同一批失败在几十分钟后再响一声）
      */
-    fun clearAlerted() {
+    fun clearAlerted(includeNotify: Boolean = true) {
         runCatching { DataStore.configurationStore.remove(LAST_ALERTED_KEY) }
-        runCatching { DataStore.configurationStore.remove(LAST_NOTIFY_KEY) }
+        if (includeNotify) {
+            runCatching { DataStore.configurationStore.remove(LAST_NOTIFY_KEY) }
+        }
     }
 
     /**
@@ -504,8 +512,10 @@ object RouteNodeHealth {
     /**
      * 后台服务进程里已有的流量循环每次 tick 调一次（不额外唤醒）。
      *
-     * 只做纯内存判断：这条路由出站是不是真的在跑流量、结果是不是过期了。真正需要补测时
-     * 才起一次性协程。App 在前台时也照样做：用户正在用且节点刚挂时，正是最需要提醒的时候。
+     * 只做纯内存判断（不用界面进程写的时间戳，避免界面删了一刷新就把 :bg 的巡检拖住）。
+     * 节点已经死掉时它自己身上**不会有流量增量**（连接全超时），所以不能只看“正在跑
+     * 流量的节点”：到点就把所有被路由引用的单节点主动探测一遍，死掉的才能被发现并通知。
+     * App 在前台时也照样做：用户正在用且节点刚挂时，正是最需要提醒的时候。
      *
      * @param transmittingProfileIds 当前有流量增量的节点 id（来自 TrafficLooper）
      */
@@ -518,34 +528,28 @@ object RouteNodeHealth {
         lastLoopDecisionAt = now
         if (DataStore.serviceState != BaseService.State.Connected) return
         if (!isEnabled()) return
+
+        // 本进程自己的巡检节奏：亮屏（用户在用）5 分钟、熄屏 10 分钟一轮
+        val interval = if (interactive) TRAFFIC_PROBE_SCREEN_ON_MS else HEARTBEAT_MS
+        val sinceLoop =
+            if (lastLoopProbeAt <= 0L) Long.MAX_VALUE else now - lastLoopProbeAt
+        if (sinceLoop < interval) return
+        lastLoopProbeAt = now
+
         val monitored = targetIds
-
-        val lastCheck = lastCheckAtMs()
-        val age = if (lastCheck <= 0L) Long.MAX_VALUE else now - lastCheck
-        val heartbeat =
-            if (interactive) TRAFFIC_PROBE_SCREEN_ON_MS else HEARTBEAT_MS
-
         // 还没在本进程里装过目标（比如 VPN 是在 App 前台时连上的，:bg 当时没跑过探测）：
-        // 先把目标节点装进来，否则下面的流量判断永远跳过，节点挂了也没人报
+        // 先把目标节点装进来，否则下面的账永远对不上，节点挂了也没人报
         if (monitored.isEmpty()) {
-            if (age >= heartbeat) scheduleCheck(delayMs = 0L)
+            scheduleCheck(delayMs = 0L)
             return
         }
 
+        // 有流量走这条路由：只补测它在用的那个；否则整批测一次（死节点身上没有流量）
         val inUse = transmittingProfileIds.filter { it in monitored }
-
-        // 正在用这条路：结果过期就只补测它在用的那个节点
-        val trafficInterval =
-            if (interactive) TRAFFIC_PROBE_SCREEN_ON_MS else TRAFFIC_PROBE_SCREEN_OFF_MS
-        if (inUse.isNotEmpty() && age >= trafficInterval) {
-            scheduleCheck(delayMs = 0L, minIntervalMs = trafficInterval, onlyProfileIds = inUse.toSet())
-            return
-        }
-
-        // 兜底心跳：没流量也要能发现节点已经挂了。
-        // 亮屏（用户正在用）时 5 分钟一次，熄屏 10 分钟一次，跟着已有的流量循环跑，不新增唤醒。
-        if (age >= heartbeat) {
-            scheduleCheck(delayMs = 0L, minIntervalMs = heartbeat)
+        if (inUse.isNotEmpty()) {
+            scheduleCheck(delayMs = 0L, minIntervalMs = 0L, onlyProfileIds = inUse.toSet())
+        } else {
+            scheduleCheck(delayMs = 0L, minIntervalMs = 0L)
         }
     }
 
