@@ -1015,6 +1015,35 @@ URL 测速却恒「不可用」。
 
 ---
 
+## 33-route-node-alert-confirm.patch（正式版修复 26.12.1.14：路由节点告警先确认再通知、熄屏不探测）
+
+2 个文件，+162 / -21（另有 `nb4a.properties` 版本升 26.12.1.14 / 592、workflow
+期望升 26.12.1.14 / 2692 两个身份文件不进补丁）。来源：formal 提交 `40aad30b`
+（其他 AI 直接提交 formal 并自带 workflow 期望更新，提交信息标注 patch 33；
+**无 32 号补丁**，编号按该提交的标注走）。本节与校验节由 Muse 2026-12-10
+审计后补录。
+
+改动（都在补丁 30 的 `RouteNodeHealth` 上，不新增文件、不改字符串）：
+
+1. **单次失败只算疑似**：新失败须复测确认——后台 8 秒、20 秒后各复测一次，
+   前台/手动 3 秒复测一次，全部失败才记 FAILED；上一轮已确认失败的节点不再
+   重复走确认流程（`routeNodeConfirmRetryDelays`）。
+2. **排除本机网络问题**：标记新失败前先要求底层（非 VPN）网络被系统验证
+   可上网（`underlyingNetworkValidated()`），并对当前选中的主节点做对照探测
+   （`controlProbe`）；底层未验证或对照也失败时按本机网络问题处理——不标红、
+   不通知（`isRouteNodeNetworkIssue`）。
+3. **熄屏不探测**：巡检只在亮屏时跑，10 分钟一轮（`SCREEN_ON_PROBE_MS`）；
+   熄屏完全不探测，亮屏那一刻按需补测一次（10 分钟内测过不重复）。
+4. **过期失败结果打开 App 时先复核**：超过 3 分钟的 FAILED 结果不在打开时
+   直接展示，先重新验证。
+
+| 文件 | + / - | 说明 |
+|---|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt | +146 / -21 | 确认复测、对照探测与本机网络问题判定、亮屏巡检节奏、过期 FAILED 复核 |
+| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt | +16 / -0 | `routeNodeConfirmRetryDelays`（后台两次/前台一次/已失败不复测）与 `isRouteNodeNetworkIssue` 用例 |
+
+---
+
 ## 拆分说明（成功拆分的 hunk）
 
 - **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
@@ -1406,3 +1435,34 @@ URL 测速却恒「不可用」。
   `label=MyBox versionName=26.12.1.13 versionCode=2691 ABI=arm64-v8a`。
 - 未真机测试，待用户装机验收（重点：IPv6 节点（服务器域名只有 AAAA）顶部闪电
   测速应能出正常延迟，「不可用」消失；`:bg` 握手/上网照旧）。
+
+## 校验结果（26.12.1.14，2026-12-10）
+
+- **全量重放**：在 v26.12.1.27-preview 底包（`3eebbc85`）的全新工作树上，按
+  `00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14
+  → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29
+  → 30 → 31 → 33` 顺序（正式版不贴 00；无 32 号）逐块 `git apply --check` +
+  `git apply`，**34 块全部干净贴上、零冲突、零 .rej**（补丁 33 是本轮新增，末位）。
+  底包→补丁集规模 136 文件、+12550 / -5391。
+- **树对比**：重放树 vs `formal` HEAD（`40aad30b`，26.12.1.14 / 2692，代码与
+  workflow 期望同一提交）逐文件对比仅差 11 个文件：
+  `.github/workflows/preview.yml`、`release.yml`（上游 action 版本上抬，App 无
+  workflows 权限未推）、`.github/workflows/test1-artifact-only.yml`（只在 formal 的
+  正式版构建工作流），以及 8 个正式版身份文件（`Constants.kt`、
+  `OwnBoxWidgetProvider.kt`、`OwnBoxWidgets.kt`、`shortcuts.xml`、
+  `values/strings.xml`、`values-zh-rCN/strings.xml`、`DashboardManagerTest.kt`
+  里的 `com.ownbox.app`→`com.ownbox.fork`、`nb4a.properties`）。代码文件
+  （RouteNodeHealth / RouteNodeHealthTest）零差异。
+- **本地编译不可用**：本机环境没有 Android 构建环境，编译与单测以 CI 为准。
+- 正式版 APK：CI run **48503590067** 成功（head `40aad30b`），artifact
+  `MyBox-26.12.1.14-arm64-v8a`（id 16383150342）。APK 23,481,174 字节，SHA256
+  `e46f58e9cc90dd72e7f5e5c35b04a41981788e96a6ab5424fe8c2bb1f2a71fc2`
+  （Muse 独立下载 artifact 核对，与 CI 的 sha256sums.txt 一致），本地
+  `downloads/MyBox-26.12.1.14-arm64-v8a.apk`。独立核对：manifest 含
+  `com.ownbox.fork`、versionName 26.12.1.14；DEX 含 `com.ownbox.fork`（无
+  `com.ownbox.app`、无 `MyBoxTest`）、`routeNodeConfirmRetryDelays`、
+  `route-warning-v2`；证书 CN=OwnBox Personal，SHA256
+  `a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf`；只有
+  `lib/arm64-v8a/libgojni.so`，`classes.dex` + `classes2.dex`。
+- 未真机测试，待用户装机验收（重点：节点偶发单次失败不再误报红/误通知；
+  本机网络异常时不标红；熄屏期间不探测、亮屏后补测；真故障仍能收到通知）。
