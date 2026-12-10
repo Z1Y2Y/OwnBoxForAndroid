@@ -1681,11 +1681,7 @@ class MainActivity : ThemedActivity(),
     override fun onStop() {
         RouteNodeHealth.removeListener(routeNodeHealthListener)
         hideRouteFlash()
-        // 切到后台（或被其它 App 盖住）：已知的路由节点失败补一条系统通知，
-        // 稍等一下再判断，避免只是跳到编辑页/设置页也被当成“去了后台”。
-        if (RouteNodeHealth.isEnabled()) {
-            RouteNodeHealth.notifyCurrentFailures(applicationContext, delayMs = 5_000L)
-        }
+        // 补丁 34：切到后台不再为已知失败补发通知：系统通知只由 :bg 发给“正在用”的路由节点
         connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_BACKGROUND)
         super.onStop()
     }

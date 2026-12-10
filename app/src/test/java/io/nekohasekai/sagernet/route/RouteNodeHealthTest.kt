@@ -198,19 +198,70 @@ class RouteNodeHealthTest {
         assertTrue(routeNodeOutboundIds(0L, -1L).isEmpty())
     }
 
-    // 补丁 33：确认失败 + 排除本机网络问题
+    // 补丁 34：确认失败 + 排除本机网络问题 + 流量异常判断
     @Test
-    fun confirmRetry_backgroundRetriesTwiceForegroundOnce() {
-        assertEquals(listOf(8_000L, 20_000L), routeNodeConfirmRetryDelays(background = true, previouslyFailed = false))
+    fun confirmRetry_backgroundSpansAboutOneMinute() {
+        assertEquals(listOf(15_000L, 45_000L), routeNodeConfirmRetryDelays(background = true, previouslyFailed = false))
         assertEquals(listOf(3_000L), routeNodeConfirmRetryDelays(background = false, previouslyFailed = false))
         assertEquals(emptyList<Long>(), routeNodeConfirmRetryDelays(background = true, previouslyFailed = true))
     }
 
     @Test
-    fun networkIssue_whenUnderlyingNotValidatedOrControlFails() {
-        assertEquals(true, isRouteNodeNetworkIssue(underlyingValidated = false, controlOk = null))
-        assertEquals(true, isRouteNodeNetworkIssue(underlyingValidated = true, controlOk = false))
-        assertEquals(false, isRouteNodeNetworkIssue(underlyingValidated = true, controlOk = true))
-        assertEquals(false, isRouteNodeNetworkIssue(underlyingValidated = true, controlOk = null))
+    fun backoff_10_20_40_minutes() {
+        assertEquals(10 * 60_000L, routeNodeBackoffMs(1))
+        assertEquals(20 * 60_000L, routeNodeBackoffMs(2))
+        assertEquals(40 * 60_000L, routeNodeBackoffMs(3))
+        assertEquals(40 * 60_000L, routeNodeBackoffMs(9))
+    }
+
+    @Test
+    fun networkIssue_controlWinsOverValidated() {
+        // 主节点通 → 不是网络问题，哪怕系统 VALIDATED 是 false（国内机型常见）
+        assertEquals(false, isRouteNodeNetworkIssue(controlOk = true, underlyingValidated = false))
+        assertEquals(true, isRouteNodeNetworkIssue(controlOk = false, underlyingValidated = true))
+        // 没有对照时才看 VALIDATED
+        assertEquals(true, isRouteNodeNetworkIssue(controlOk = null, underlyingValidated = false))
+        assertEquals(false, isRouteNodeNetworkIssue(controlOk = null, underlyingValidated = true))
+    }
+
+    @Test
+    fun trafficWatch_txWithoutRxBecomesStalled() {
+        val w = RouteNodeTrafficWatch()
+        w.update(0L, mapOf(7L to longArrayOf(0L, 0L)))
+        w.update(1_000L, mapOf(7L to longArrayOf(1_000L, 0L)))
+        w.update(10_000L, mapOf(7L to longArrayOf(2_000L, 0L)))
+        assertEquals(false, w.isStalled(7L, 10_000L)) // 才 9 秒
+        w.update(17_000L, mapOf(7L to longArrayOf(3_000L, 0L)))
+        assertEquals(true, w.isStalled(7L, 17_000L))
+        // 回包了 = 健康
+        w.update(18_000L, mapOf(7L to longArrayOf(3_100L, 500L)))
+        assertEquals(false, w.isStalled(7L, 18_000L))
+        assertEquals(true, w.hadRxWithin(7L, 18_000L, 5_000L))
+    }
+
+    @Test
+    fun trafficWatch_smallTxOrIdleIsNotStalled() {
+        val w = RouteNodeTrafficWatch()
+        w.update(0L, mapOf(7L to longArrayOf(0L, 0L)))
+        w.update(1_000L, mapOf(7L to longArrayOf(100L, 0L)))
+        w.update(20_000L, mapOf(7L to longArrayOf(200L, 0L)))
+        assertEquals(false, w.isStalled(7L, 20_000L)) // 只发了 200 字节
+        val w2 = RouteNodeTrafficWatch()
+        w2.update(0L, mapOf(8L to longArrayOf(0L, 0L)))
+        w2.update(1_000L, mapOf(8L to longArrayOf(5_000L, 0L)))
+        w2.update(60_000L, mapOf(8L to longArrayOf(5_000L, 0L)))
+        assertEquals(false, w2.isStalled(8L, 60_000L)) // 早就不发了，不算还在被用
+    }
+
+    @Test
+    fun trafficWatch_counterResetOnlyRebaselines_andOtherRx() {
+        val w = RouteNodeTrafficWatch()
+        w.update(0L, mapOf(1L to longArrayOf(5_000L, 5_000L), 2L to longArrayOf(0L, 0L)))
+        w.update(1_000L, mapOf(1L to longArrayOf(0L, 0L), 2L to longArrayOf(10L, 900L)))
+        assertEquals(false, w.hadRxWithin(1L, 1_000L, 5_000L))
+        assertEquals(true, w.anyOtherRxWithin(setOf(1L), 1_000L, 60_000L))
+        assertEquals(false, w.anyOtherRxWithin(setOf(2L), 1_000L, 60_000L))
+        assertEquals(true, w.recentlyUsed(2L, 1_000L, 30 * 60_000L))
+        assertEquals(null, w.silentForMs(1L, 1_000L))
     }
 }

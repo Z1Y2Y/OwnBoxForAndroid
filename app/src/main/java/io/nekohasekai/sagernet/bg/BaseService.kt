@@ -167,13 +167,7 @@ class BaseService {
                     if (DataStore.wakeResetConnections) {
                         Libcore.resetAllConnections(true)
                     }
-                    // 亮屏本来就会唤醒进程：顺便按需补测一次路由节点（10 分钟内不重复）
-                    if (!isMainActivityForeground()) {
-                        RouteNodeHealth.scheduleCheck(
-                            delayMs = 3_000L,
-                            minIntervalMs = RouteNodeHealth.SCREEN_ON_MIN_INTERVAL_MS,
-                        )
-                    }
+                    // 补丁 34：亮屏不再补测路由节点（改为流量异常才测，见 RouteNodeHealth）
                 }
 
                 Action.CLOSE -> service.stopRunner()
@@ -205,9 +199,8 @@ class BaseService {
                 runCatching { DataStore.beginRouteNodeEpoch() }
                 // 新连接算新的一轮：同样的节点再失败，可以重新提醒
                 runCatching { RouteNodeHealth.clearAlerted() }
-                // 不管界面在不在前台都让 :bg 测一次：顺便把目标节点装好，
-                // 之后流量循环才能自己巡检（界面的探测只在它自己的进程里）
-                RouteNodeHealth.scheduleCheck(delayMs = 8_000L)
+                // 补丁 34：不再连上就全量测；只记下新一轮起点，之后由流量循环按“在用且异常”触发
+                RouteNodeHealth.onNetworkEpoch()
             }
             binder.stateChanged(s, msg)
             runOnDefaultDispatcher {
@@ -971,7 +964,8 @@ class BaseService {
                         // 网络换了：之前测过的节点结论不再可信，稍后重测一次
                         runCatching { DataStore.beginRouteNodeEpoch() }
                         runCatching { RouteNodeHealth.clearAlerted() }
-                        RouteNodeHealth.scheduleCheck(delayMs = 5_000L)
+                        // 补丁 34：只在 15 秒后测 30 分钟内用过的路由节点
+                        RouteNodeHealth.onNetworkEpoch()
                         if (data.state == State.Connecting) {
                             if (data.manualStopRequested || data.isSmartStopped) {
                                 return@start

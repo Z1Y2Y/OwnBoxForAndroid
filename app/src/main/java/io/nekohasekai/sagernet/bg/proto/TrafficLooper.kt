@@ -54,6 +54,7 @@ class TrafficLooper
         val speed: SpeedDisplayData,
         val trafficUpdates: ArrayList<TrafficData>,
         val transmittingIds: ArrayList<Long>,
+        val routeTrafficTotals: Map<Long, LongArray> = emptyMap(),
     )
 
     private suspend fun <T> withStateLock(block: suspend () -> T): T {
@@ -526,10 +527,15 @@ class TrafficLooper
                         }
                     }
                 }
-                // 真正在跑流量的节点：给路由节点后台巡检做纯内存判断（不额外唤醒）
+                // 真正在跑流量的节点
                 val transmittingIds = arrayListOf<Long>()
+                // 补丁 34：各节点累计收发字节，给路由节点健康做纯内存的“有 tx 没 rx”判断（不额外唤醒）
+                val routeTrafficTotals = HashMap<Long, LongArray>(idMap.size)
                 idMap.forEach { (id, item) ->
-                    if (id > 0L && item.hasTrafficDelta) transmittingIds.add(id)
+                    if (id > 0L) {
+                        if (item.hasTrafficDelta) transmittingIds.add(id)
+                        routeTrafficTotals[id] = longArrayOf(item.tx, item.rx)
+                    }
                 }
                 val loopSnapshot = LoopSnapshot(
                     speed = SpeedDisplayData(
@@ -542,6 +548,7 @@ class TrafficLooper
                     ),
                     trafficUpdates = trafficUpdates,
                     transmittingIds = transmittingIds,
+                    routeTrafficTotals = routeTrafficTotals,
                 )
                 if (data.state == BaseService.State.Connected
                     && data.binder.callbackIdMap.containsValue(
@@ -592,7 +599,7 @@ class TrafficLooper
             // 路由节点后台巡检：复用这个既有循环的节奏，不额外唤醒
             RouteNodeHealth.onServiceLoopTick(
                 interactive = isInteractive,
-                transmittingProfileIds = snapshot.transmittingIds,
+                trafficTotals = snapshot.routeTrafficTotals,
             )
 
             // ServiceNotification: Only post if screen is interactive (saves CPU wakeups while screen is off)
