@@ -197,4 +197,20 @@ class RouteNodeHealthTest {
         assertEquals(setOf(12L), routeNodeOutboundIds(-1L, 12L))
         assertTrue(routeNodeOutboundIds(0L, -1L).isEmpty())
     }
+
+    // 补丁 33：确认失败 + 排除本机网络问题
+    @Test
+    fun confirmRetry_backgroundRetriesTwiceForegroundOnce() {
+        assertEquals(listOf(8_000L, 20_000L), routeNodeConfirmRetryDelays(background = true, previouslyFailed = false))
+        assertEquals(listOf(3_000L), routeNodeConfirmRetryDelays(background = false, previouslyFailed = false))
+        assertEquals(emptyList<Long>(), routeNodeConfirmRetryDelays(background = true, previouslyFailed = true))
+    }
+
+    @Test
+    fun networkIssue_whenUnderlyingNotValidatedOrControlFails() {
+        assertEquals(true, isRouteNodeNetworkIssue(underlyingValidated = false, controlOk = null))
+        assertEquals(true, isRouteNodeNetworkIssue(underlyingValidated = true, controlOk = false))
+        assertEquals(false, isRouteNodeNetworkIssue(underlyingValidated = true, controlOk = true))
+        assertEquals(false, isRouteNodeNetworkIssue(underlyingValidated = true, controlOk = null))
+    }
 }

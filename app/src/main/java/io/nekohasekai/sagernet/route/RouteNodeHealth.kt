@@ -53,10 +53,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - 没有任何常驻定时器。后台检查只在已有事件的落点上触发：VPN 连上、切换网络、亮屏
  *    （[BaseService] 的广播接收器本来就会收到）以及服务进程里已有的流量循环
  *    （[io.nekohasekai.sagernet.bg.proto.TrafficLooper] 的每次 tick）；
- *  - 流量循环里只在“这条路由出站真的在跑流量、且结果已过期”时才补测（亮屏 5 分钟、
- *    熄屏 10 分钟一次），纯内存判断，最多每分钟才读一次配置；
- *  - 没流量时由低频心跳兜底（亮屏 5 分钟、熄屏 10 分钟一次），靠已有的流量循环节奏跑，
- *    不新增唤醒。App 在前台时也照样巡检：用户正在用时节点刚挂，正是最该提醒的时候。
+ *  - 补丁 33：只在亮屏时巡检（10 分钟一轮，纯内存判断，最多每分钟读一次配置）；
+ *    熄屏完全不探测，亮屏那一刻按需补测一次（10 分钟内测过就不重复）。
+ *
+ * 防误报（补丁 33）：
+ *  - 单次失败只算疑似，后台 8 秒、20 秒后各复测一次（前台/手动 3 秒复测一次），全失败才算失败；
+ *  - 确认失败后再看底层网络是否被系统验证可上网、当前主节点是否能通，
+ *    本机网络本身不通时不标红、不提醒；
+ *  - 打开 App 时，3 分钟前的“失败”结论不直接标红，先复测。
  *
  * 时效：
  *  - 自己探测通过的节点 5 分钟、失败 3 分钟内复用；配置页（节点列表）的结果只信 2 分钟；
@@ -187,6 +191,34 @@ internal fun routeNodeResultFromConfigTest(
     }
 }
 
+/**
+ * 补丁 33：确认失败前的复测间隔。
+ *
+ * 一次探测失败多半是瞬时的（刚换网络、刚亮屏射频还没起来、节点握手偶发超时），
+ * 以前单次失败就标红发通知，所以经常“通知说异常、打开 App 再测又好了”。
+ * 现在第一次失败只算“疑似”，按这里的间隔复测，全部失败才算真失败：
+ *  - 后台巡检（会发通知）：8 秒、20 秒后各复测一次，宁可晚半分钟也不误报；
+ *  - 前台/手动：3 秒后复测一次，用户在看着，不能等太久；
+ *  - 本轮已确认失败的节点再次失败：不再复测（已经是失败，省电）。
+ * 纯函数，便于单元测试。
+ */
+internal fun routeNodeConfirmRetryDelays(background: Boolean, previouslyFailed: Boolean): List<Long> = when {
+    previouslyFailed -> emptyList()
+    background -> listOf(8_000L, 20_000L)
+    else -> listOf(3_000L)
+}
+
+/**
+ * 补丁 33：确认失败后再判断“是节点挂了，还是本机网络本身不通”。
+ *
+ * @param underlyingValidated 底层（非 VPN）网络是否被系统验证可上网
+ * @param controlOk 对照节点（当前选中的主节点）的探测结果；null = 没做对照
+ * @return true = 是网络问题，不算节点失败、不提醒
+ * 纯函数，便于单元测试。
+ */
+internal fun isRouteNodeNetworkIssue(underlyingValidated: Boolean, controlOk: Boolean?): Boolean =
+    !underlyingValidated || controlOk == false
+
 /** 编辑规则后需要重测的出站集合（改前、改后都算，只留具体节点）。纯函数，便于单元测试。 */
 internal fun routeNodeOutboundIds(vararg outbounds: Long): Set<Long> =
     outbounds.filter { it > 0L }.toSet()
@@ -222,8 +254,11 @@ object RouteNodeHealth {
 
     // 后台（流量循环）判断节流：纯内存，避免每次 tick 都读配置
     private const val LOOP_DECISION_MIN_MS = 60_000L
-    private const val HEARTBEAT_MS = 10 * 60_000L
-    private const val TRAFFIC_PROBE_SCREEN_ON_MS = 5 * 60_000L
+
+    // 补丁 33：只在亮屏时巡检，10 分钟一轮；熄屏完全不探测（每次探测都要起一个
+    // 测试实例、建连接，熄屏时既费电又容易因为射频休眠误报）。熄屏期间挂掉的节点，
+    // 亮屏那一刻由 BaseService 的亮屏广播补测（10 分钟内测过就不重复）。
+    private const val SCREEN_ON_PROBE_MS = 10 * 60_000L
 
     interface Listener {
         /** 任意线程回调；监听方自行切到主线程。 */
@@ -323,9 +358,14 @@ object RouteNodeHealth {
                 results.keys.retainAll(ids)
                 targetIds.clear()
                 targetIds.addAll(ids)
+                val nowMs = System.currentTimeMillis()
                 for (target in targets) {
                     val stored = loadPersisted(target.id) ?: continue
                     if (!isRouteNodeResultCurrent(stored, epochStart)) continue
+                    // 补丁 33：过期的“失败”不直接标红，先复测（节点多半早恢复了）
+                    if (stored.state == RouteNodeState.FAILED &&
+                        nowMs - stored.checkedAt >= ROUTE_NODE_FAILED_FRESH_MS
+                    ) continue
                     val remembered = results[target.id]
                     if (remembered == null || stored.checkedAt > remembered.checkedAt) {
                         results[target.id] = stored
@@ -333,7 +373,12 @@ object RouteNodeHealth {
                 }
                 // 换过网络/旧结论被作废、或者新加规则的节点：没有记住结果才补测
                 val unknown = targets
-                    .filter { !isRouteNodeResultCurrent(results[it.id], epochStart) }
+                    .filter {
+                        val r = results[it.id]
+                        !isRouteNodeResultCurrent(r, epochStart) ||
+                            (r?.state == RouteNodeState.FAILED &&
+                                nowMs - r.checkedAt >= ROUTE_NODE_FAILED_FRESH_MS)
+                    }
                     .map { it.id }
                     .toSet()
                 notifyListeners()
@@ -427,6 +472,8 @@ object RouteNodeHealth {
                 val pending = targets.filter {
                     force || !isRouteNodeResultFresh(results[it.id], now, epochStart)
                 }
+                // 复测前记下“本轮之前是否已确认失败”，以及之前的结论（网络问题时还原）
+                val previous = pending.associate { it.id to results[it.id] }
                 for (target in pending) {
                     results[target.id] = RouteNodeResult(
                         profileId = target.id,
@@ -439,24 +486,74 @@ object RouteNodeHealth {
                 if (pending.isNotEmpty()) {
                     val timeout = DataStore.connectionTestTimeout.coerceIn(1000, 15000)
                     val semaphore = Semaphore(PROBE_CONCURRENCY)
-                    coroutineScope {
+                    val outcomes = coroutineScope {
                         pending.map { target ->
                             async {
-                                semaphore.withPermit {
-                                    val outcome = probeOne(target, timeout)
-                                    results[target.id] = outcome
-                                    persist(outcome)
-                                    Logs.d(
-                                        "RouteNodeHealth: profileId=${target.id} " +
-                                                "profile=${target.displayName()} state=${outcome.state} " +
-                                                "latency=${outcome.latencyMs} " +
-                                                "fromConfig=${outcome.fromConfigTest} error=${outcome.error}"
-                                    )
-                                    notifyListeners()
+                                val prev = previous[target.id]
+                                val previouslyFailed = prev?.state == RouteNodeState.FAILED &&
+                                    prev.checkedAt >= epochStart
+                                val retryDelays = routeNodeConfirmRetryDelays(
+                                    background = notifyWhenFailing,
+                                    previouslyFailed = previouslyFailed,
+                                )
+                                var outcome = semaphore.withPermit { probeOne(target, timeout) }
+                                // 补丁 33：第一次失败只算疑似，界面保持“检测中”，按间隔复测
+                                for (wait in retryDelays) {
+                                    if (outcome.state != RouteNodeState.FAILED) break
+                                    if (DataStore.serviceState != BaseService.State.Connected) break
+                                    delay(wait)
+                                    if (isOffline()) break
+                                    outcome = semaphore.withPermit { probeOne(target, timeout) }
                                 }
+                                Logs.d(
+                                    "RouteNodeHealth: profileId=${target.id} " +
+                                            "profile=${target.displayName()} state=${outcome.state} " +
+                                            "latency=${outcome.latencyMs} retries=${retryDelays.size} " +
+                                            "error=${outcome.error}"
+                                )
+                                target.id to outcome
                             }
                         }.awaitAll()
                     }
+
+                    // 补丁 33：确认失败后，先排除“本机网络本身不通”
+                    fun wasConfirmedFailed(id: Long): Boolean {
+                        val prev = previous[id] ?: return false
+                        return prev.state == RouteNodeState.FAILED && prev.checkedAt >= epochStart
+                    }
+                    val newlyFailed = outcomes.filter { (id, r) ->
+                        r.state == RouteNodeState.FAILED && !wasConfirmedFailed(id)
+                    }
+                    val networkIssue = if (newlyFailed.isNotEmpty()) {
+                        val validated = underlyingNetworkValidated()
+                        val controlOk = if (validated) {
+                            controlProbe(targets.map { it.id }.toSet(), timeout)
+                        } else null
+                        isRouteNodeNetworkIssue(validated, controlOk).also {
+                            if (it) Logs.d(
+                                "RouteNodeHealth: network issue (validated=$validated control=$controlOk), " +
+                                        "not marking ${newlyFailed.size} node(s) failed"
+                            )
+                        }
+                    } else false
+
+                    for ((id, outcome) in outcomes) {
+                        val isNewFailure = outcome.state == RouteNodeState.FAILED &&
+                            !wasConfirmedFailed(id)
+                        if (networkIssue && isNewFailure) {
+                            // 不是节点的问题：还原之前的结论（没有就清空），不写盘、不提醒
+                            val prev = previous[id]
+                            if (prev != null && prev.state != RouteNodeState.CHECKING) {
+                                results[id] = prev
+                            } else {
+                                results.remove(id)
+                            }
+                            continue
+                        }
+                        results[id] = outcome
+                        persist(outcome)
+                    }
+                    notifyListeners()
                 }
                 recordLastCheck()
 
@@ -529,8 +626,9 @@ object RouteNodeHealth {
         if (DataStore.serviceState != BaseService.State.Connected) return
         if (!isEnabled()) return
 
-        // 本进程自己的巡检节奏：亮屏（用户在用）5 分钟、熄屏 10 分钟一轮
-        val interval = if (interactive) TRAFFIC_PROBE_SCREEN_ON_MS else HEARTBEAT_MS
+        // 补丁 33：熄屏不巡检（省电 + 避免射频休眠造成的误报）
+        if (!interactive) return
+        val interval = SCREEN_ON_PROBE_MS
         val sinceLoop =
             if (lastLoopProbeAt <= 0L) Long.MAX_VALUE else now - lastLoopProbeAt
         if (sinceLoop < interval) return
@@ -662,6 +760,33 @@ object RouteNodeHealth {
                 checkedAt = checkedAt,
             )
         }
+    }
+
+    /** 底层（非 VPN）网络是否有被系统验证过可上网的。拿不到信息时按可用处理（不拦提醒）。 */
+    @Suppress("DEPRECATION")
+    private fun underlyingNetworkValidated(): Boolean = runCatching {
+        val cm = SagerNet.connectivity
+        var sawAny = false
+        for (network in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) continue
+            if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+            sawAny = true
+            if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return@runCatching true
+        }
+        !sawAny
+    }.getOrDefault(true)
+
+    /**
+     * 对照探测：用当前选中的主节点测一次。主节点也不通 = 大概率是本机网络问题。
+     * 主节点是策略组/就是被测节点之一/取不到时返回 null（不做对照，只看系统网络验证）。
+     */
+    private suspend fun controlProbe(targetIds: Set<Long>, timeoutMs: Int): Boolean? {
+        val id = runCatching { DataStore.selectedProxy }.getOrDefault(0L)
+        if (id <= 0L || id in targetIds) return null
+        val profile = runCatching { ProfileManager.getProfile(id) }.getOrNull() ?: return null
+        if (profile.type == ProxyEntity.TYPE_BALANCER) return null
+        return probeOne(profile, timeoutMs).state == RouteNodeState.AVAILABLE
     }
 
     private fun appErrorText(resId: Int): String =
