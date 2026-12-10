@@ -1,0 +1,634 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
+index 1190b22..7c089cd 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
+@@ -167,13 +167,7 @@ class BaseService {
+                     if (DataStore.wakeResetConnections) {
+                         Libcore.resetAllConnections(true)
+                     }
+-                    // 亮屏本来就会唤醒进程：顺便按需补测一次路由节点（10 分钟内不重复）
+-                    if (!isMainActivityForeground()) {
+-                        RouteNodeHealth.scheduleCheck(
+-                            delayMs = 3_000L,
+-                            minIntervalMs = RouteNodeHealth.SCREEN_ON_MIN_INTERVAL_MS,
+-                        )
+-                    }
++                    // 补丁 34：亮屏不再补测路由节点（改为流量异常才测，见 RouteNodeHealth）
+                 }
+ 
+                 Action.CLOSE -> service.stopRunner()
+@@ -205,9 +199,8 @@ class BaseService {
+                 runCatching { DataStore.beginRouteNodeEpoch() }
+                 // 新连接算新的一轮：同样的节点再失败，可以重新提醒
+                 runCatching { RouteNodeHealth.clearAlerted() }
+-                // 不管界面在不在前台都让 :bg 测一次：顺便把目标节点装好，
+-                // 之后流量循环才能自己巡检（界面的探测只在它自己的进程里）
+-                RouteNodeHealth.scheduleCheck(delayMs = 8_000L)
++                // 补丁 34：不再连上就全量测；只记下新一轮起点，之后由流量循环按“在用且异常”触发
++                RouteNodeHealth.onNetworkEpoch()
+             }
+             binder.stateChanged(s, msg)
+             runOnDefaultDispatcher {
+@@ -971,7 +964,8 @@ class BaseService {
+                         // 网络换了：之前测过的节点结论不再可信，稍后重测一次
+                         runCatching { DataStore.beginRouteNodeEpoch() }
+                         runCatching { RouteNodeHealth.clearAlerted() }
+-                        RouteNodeHealth.scheduleCheck(delayMs = 5_000L)
++                        // 补丁 34：只在 15 秒后测 30 分钟内用过的路由节点
++                        RouteNodeHealth.onNetworkEpoch()
+                         if (data.state == State.Connecting) {
+                             if (data.manualStopRequested || data.isSmartStopped) {
+                                 return@start
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt
+index bcaa222..6e1c905 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt
+@@ -54,6 +54,7 @@ class TrafficLooper
+         val speed: SpeedDisplayData,
+         val trafficUpdates: ArrayList<TrafficData>,
+         val transmittingIds: ArrayList<Long>,
++        val routeTrafficTotals: Map<Long, LongArray> = emptyMap(),
+     )
+ 
+     private suspend fun <T> withStateLock(block: suspend () -> T): T {
+@@ -526,10 +527,15 @@ class TrafficLooper
+                         }
+                     }
+                 }
+-                // 真正在跑流量的节点：给路由节点后台巡检做纯内存判断（不额外唤醒）
++                // 真正在跑流量的节点
+                 val transmittingIds = arrayListOf<Long>()
++                // 补丁 34：各节点累计收发字节，给路由节点健康做纯内存的“有 tx 没 rx”判断（不额外唤醒）
++                val routeTrafficTotals = HashMap<Long, LongArray>(idMap.size)
+                 idMap.forEach { (id, item) ->
+-                    if (id > 0L && item.hasTrafficDelta) transmittingIds.add(id)
++                    if (id > 0L) {
++                        if (item.hasTrafficDelta) transmittingIds.add(id)
++                        routeTrafficTotals[id] = longArrayOf(item.tx, item.rx)
++                    }
+                 }
+                 val loopSnapshot = LoopSnapshot(
+                     speed = SpeedDisplayData(
+@@ -542,6 +548,7 @@ class TrafficLooper
+                     ),
+                     trafficUpdates = trafficUpdates,
+                     transmittingIds = transmittingIds,
++                    routeTrafficTotals = routeTrafficTotals,
+                 )
+                 if (data.state == BaseService.State.Connected
+                     && data.binder.callbackIdMap.containsValue(
+@@ -592,7 +599,7 @@ class TrafficLooper
+             // 路由节点后台巡检：复用这个既有循环的节奏，不额外唤醒
+             RouteNodeHealth.onServiceLoopTick(
+                 interactive = isInteractive,
+-                transmittingProfileIds = snapshot.transmittingIds,
++                trafficTotals = snapshot.routeTrafficTotals,
+             )
+ 
+             // ServiceNotification: Only post if screen is interactive (saves CPU wakeups while screen is off)
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt b/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt
+index f5ca208..003ba97 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt
+@@ -49,18 +49,19 @@ import java.util.concurrent.atomic.AtomicBoolean
+  *  - 供 MainActivity 在 App 内重连后顶部闪现提示；
+  *  - 供 :bg 进程在后台按事件触发检查并发系统通知。
+  *
+- * 省电（不额外唤醒）：
+- *  - 没有任何常驻定时器。后台检查只在已有事件的落点上触发：VPN 连上、切换网络、亮屏
+- *    （[BaseService] 的广播接收器本来就会收到）以及服务进程里已有的流量循环
+- *    （[io.nekohasekai.sagernet.bg.proto.TrafficLooper] 的每次 tick）；
+- *  - 补丁 33：只在亮屏时巡检（10 分钟一轮，纯内存判断，最多每分钟读一次配置）；
+- *    熄屏完全不探测，亮屏那一刻按需补测一次（10 分钟内测过就不重复）。
+- *
+- * 防误报（补丁 33）：
+- *  - 单次失败只算疑似，后台 8 秒、20 秒后各复测一次（前台/手动 3 秒复测一次），全失败才算失败；
+- *  - 确认失败后再看底层网络是否被系统验证可上网、当前主节点是否能通，
+- *    本机网络本身不通时不标红、不提醒；
+- *  - 打开 App 时，3 分钟前的“失败”结论不直接标红，先复测。
++ * 省电 / 防误报（补丁 34，“流量异常才测、只提醒在用的路由”）：
++ *  - 没有任何定时巡检。:bg 进程复用已有的流量循环（[io.nekohasekai.sagernet.bg.proto.TrafficLooper]），
++ *    每次 tick 只做纯内存的收发字节账（[RouteNodeTrafficWatch]）：
++ *    · 节点有正常回包（rx 在涨）= 健康，零探测，失败过的也直接判恢复并撤通知；
++ *    · “有 tx 没 rx”持续 15 秒且发出 ≥2KB = 真卡住了，只测这一个节点；
++ *    · 节点被 IP 封死时连接根本建不起来、tx 也是 0，所以再补一条：30 分钟内用过的节点
++ *      突然 10 分钟一点流量都没有、而别的节点照常回包（用户在上网）时，测它一次；
++ *    · 切网络/重连 VPN 后 15 秒，只测 30 分钟内用过的节点；从没用过的路由永远不在后台测。
++ *  - 确认：第一次失败只算疑似，后台 15 秒、45 秒后各复测（跨约 1 分钟），连续 3 次都失败才算失败；
++ *  - 排除本机断网：别的节点刚有回包 → 网络正常；否则测当前主节点做对照；只有两者都拿不到时
++ *    才看系统的 VALIDATED（国内很多机型这个标志常年 false，不能让它挡住真故障）；
++ *  - 系统通知只发给“正在用”的节点（上面几种触发），没在用的备用路由挂了只在路由页标红；
++ *  - 确认失败后退避：10 → 20 → 40 分钟才再测一次，期间有回包就立即判恢复。
+  *
+  * 时效：
+  *  - 自己探测通过的节点 5 分钟、失败 3 分钟内复用；配置页（节点列表）的结果只信 2 分钟；
+@@ -204,20 +205,132 @@ internal fun routeNodeResultFromConfigTest(
+  */
+ internal fun routeNodeConfirmRetryDelays(background: Boolean, previouslyFailed: Boolean): List<Long> = when {
+     previouslyFailed -> emptyList()
+-    background -> listOf(8_000L, 20_000L)
++    // 补丁 34：8s/20s 只跨 28 秒，切基站、服务端重连慢一点就误报；拉到 15s + 45s（约 1 分钟）
++    background -> listOf(15_000L, 45_000L)
+     else -> listOf(3_000L)
+ }
+ 
++/** 补丁 34：确认失败后的退避：10 → 20 → 40 分钟（封顶）。纯函数，便于单元测试。 */
++internal fun routeNodeBackoffMs(consecutiveFailures: Int): Long = when {
++    consecutiveFailures <= 1 -> 10 * 60_000L
++    consecutiveFailures == 2 -> 20 * 60_000L
++    else -> 40 * 60_000L
++}
++
+ /**
+- * 补丁 33：确认失败后再判断“是节点挂了，还是本机网络本身不通”。
++ * 补丁 34：按节点记收发字节的纯内存账（只在 :bg 的流量循环里喂数据）。
++ * 输入是各节点的累计 tx/rx，内部自己算增量；累计值变小（重载配置后计数归零）时只重新对齐基线。
++ */
++internal class RouteNodeTrafficWatch(
++    private val stallMs: Long = 15_000L,
++    private val stallTxBytes: Long = 2_048L,
++) {
++    private class Entry(
++        var tx: Long,
++        var rx: Long,
++        var lastRxAt: Long = 0L,
++        var lastTxAt: Long = 0L,
++        var lastActiveAt: Long = 0L,
++        var stallStartAt: Long = 0L,
++        var txSinceRx: Long = 0L,
++    )
++
++    private val entries = HashMap<Long, Entry>()
++
++    /** @param totals 节点 id → longArrayOf(累计 tx, 累计 rx) */
++    @Synchronized
++    fun update(now: Long, totals: Map<Long, LongArray>) {
++        for ((id, v) in totals) {
++            if (id <= 0L || v.size < 2) continue
++            val tx = v[0]
++            val rx = v[1]
++            val e = entries[id]
++            if (e == null) {
++                entries[id] = Entry(tx, rx)
++                continue
++            }
++            val dTx = tx - e.tx
++            val dRx = rx - e.rx
++            e.tx = tx
++            e.rx = rx
++            if (dTx < 0L || dRx < 0L) continue // 计数被重置：只对齐基线
++            if (dRx > 0L) {
++                e.lastRxAt = now
++                e.lastActiveAt = now
++                e.stallStartAt = 0L
++                e.txSinceRx = 0L
++            }
++            if (dTx > 0L) {
++                e.lastTxAt = now
++                e.lastActiveAt = now
++                if (dRx == 0L) {
++                    if (e.stallStartAt == 0L) e.stallStartAt = now
++                    e.txSinceRx += dTx
++                }
++            }
++        }
++    }
++
++    /** 有 tx 没 rx：持续 ≥15 秒、发出 ≥2KB，且最近 15 秒还在发（说明还在被用、还在等回包）。 */
++    @Synchronized
++    fun isStalled(id: Long, now: Long): Boolean {
++        val e = entries[id] ?: return false
++        return e.stallStartAt > 0L &&
++            now - e.stallStartAt >= stallMs &&
++            e.txSinceRx >= stallTxBytes &&
++            now - e.lastTxAt <= stallMs
++    }
++
++    @Synchronized
++    fun hadRxWithin(id: Long, now: Long, windowMs: Long): Boolean {
++        val e = entries[id] ?: return false
++        return e.lastRxAt > 0L && now - e.lastRxAt <= windowMs
++    }
++
++    /** 除 [exclude] 外是否有节点刚有回包（= 本机网络、代理通道是通的）。 */
++    @Synchronized
++    fun anyOtherRxWithin(exclude: Set<Long>, now: Long, windowMs: Long): Boolean =
++        entries.any { (id, e) -> id !in exclude && e.lastRxAt > 0L && now - e.lastRxAt <= windowMs }
++
++    @Synchronized
++    fun recentlyUsed(id: Long, now: Long, windowMs: Long): Boolean {
++        val e = entries[id] ?: return false
++        return e.lastActiveAt > 0L && now - e.lastActiveAt <= windowMs
++    }
++
++    /** 距最后一次有流量多久；从没用过返回 null。 */
++    @Synchronized
++    fun silentForMs(id: Long, now: Long): Long? {
++        val e = entries[id] ?: return null
++        return if (e.lastActiveAt > 0L) now - e.lastActiveAt else null
++    }
++
++    /** 切网络/重连：卡住的账清零（旧连接的超时不算新网络的故障），“用过”的记录保留。 */
++    @Synchronized
++    fun resetStalls() {
++        for (e in entries.values) {
++            e.stallStartAt = 0L
++            e.txSinceRx = 0L
++        }
++    }
++
++    @Synchronized
++    fun clear() = entries.clear()
++}
++
++/**
++ * 确认失败后再判断“是节点挂了，还是本机网络本身不通”。
++ *
++ * 补丁 34：优先信对照（别的节点刚有回包，或当前主节点测得通）；只有拿不到对照时才看系统
++ * VALIDATED。补丁 33 先看 VALIDATED，国内很多机型/Wi-Fi 下它常年 false，会把真故障全吞掉。
+  *
+- * @param underlyingValidated 底层（非 VPN）网络是否被系统验证可上网
+- * @param controlOk 对照节点（当前选中的主节点）的探测结果；null = 没做对照
++ * @param controlOk 对照结果；null = 没有可用的对照
++ * @param underlyingValidated 底层（非 VPN）网络是否被系统验证可上网；只在没有对照时使用
+  * @return true = 是网络问题，不算节点失败、不提醒
+  * 纯函数，便于单元测试。
+  */
+-internal fun isRouteNodeNetworkIssue(underlyingValidated: Boolean, controlOk: Boolean?): Boolean =
+-    !underlyingValidated || controlOk == false
++internal fun isRouteNodeNetworkIssue(controlOk: Boolean?, underlyingValidated: Boolean): Boolean =
++    if (controlOk != null) !controlOk else !underlyingValidated
+ 
+ /** 编辑规则后需要重测的出站集合（改前、改后都算，只留具体节点）。纯函数，便于单元测试。 */
+ internal fun routeNodeOutboundIds(vararg outbounds: Long): Set<Long> =
+@@ -252,13 +365,25 @@ object RouteNodeHealth {
+     /** 已经提醒过用户的失败集合签名：同一批失败不再重复弹窗/闪现/发通知。 */
+     private const val LAST_ALERTED_KEY = "route_node_health_last_alerted"
+ 
+-    // 后台（流量循环）判断节流：纯内存，避免每次 tick 都读配置
+-    private const val LOOP_DECISION_MIN_MS = 60_000L
++    // 补丁 34：流量循环里的判断节流（纯内存）；目标节点列表亮屏 1 分钟、熄屏 5 分钟才读一次库
++    private const val LOOP_DECISION_MIN_MS = 5_000L
++    private const val TARGETS_REFRESH_SCREEN_ON_MS = 60_000L
++    private const val TARGETS_REFRESH_SCREEN_OFF_MS = 5 * 60_000L
++
++    /** 30 分钟内有过流量 = “在用”的节点。 */
++    private const val IN_USE_WINDOW_MS = 30 * 60_000L
++
++    /** 在用的节点突然这么久一点流量都没有（而别的节点照常回包）：怀疑被封死，测一次。 */
++    private const val SILENT_SUSPECT_MS = 10 * 60_000L
+ 
+-    // 补丁 33：只在亮屏时巡检，10 分钟一轮；熄屏完全不探测（每次探测都要起一个
+-    // 测试实例、建连接，熄屏时既费电又容易因为射频休眠误报）。熄屏期间挂掉的节点，
+-    // 亮屏那一刻由 BaseService 的亮屏广播补测（10 分钟内测过就不重复）。
+-    private const val SCREEN_ON_PROBE_MS = 10 * 60_000L
++    /** 别的节点在这个窗口内有回包 = 本机网络正常。 */
++    private const val OTHER_RX_WINDOW_MS = 60_000L
++
++    /** 切网络/重连后等网络稳定再测。 */
++    private const val EPOCH_SETTLE_MS = 15_000L
++
++    /** 测得正常后，同一节点至少隔这么久才会被流量异常再次触发（避免大上传之类反复触发）。 */
++    private const val AFTER_OK_COOLDOWN_MS = 10 * 60_000L
+ 
+     interface Listener {
+         /** 任意线程回调；监听方自行切到主线程。 */
+@@ -275,9 +400,23 @@ object RouteNodeHealth {
+     @Volatile
+     private var lastLoopDecisionAt = 0L
+ 
+-    /** 本进程（:bg）上一次主动巡检的时间：不复用界面进程写的 lastCheck，避免被拖住。防跳频 */
+     @Volatile
+-    private var lastLoopProbeAt = 0L
++    private var lastTargetsRefreshAt = 0L
++
++    /** 补丁 34：只在 :bg 里有数据的收发字节账。 */
++    private val trafficWatch = RouteNodeTrafficWatch()
++
++    /** 各节点下次允许后台再测的时间（退避 / 正常后的冷却）。 */
++    private val nextProbeAllowedAt = ConcurrentHashMap<Long, Long>()
++
++    /** 各节点连续确认失败的次数（决定退避长度）。 */
++    private val consecutiveFailures = ConcurrentHashMap<Long, Int>()
++
++    /** 切网络/重连后待测的“在用”节点，和这一轮的起点。 */
++    private val epochPending = ConcurrentHashMap.newKeySet<Long>()
++
++    @Volatile
++    private var epochBeganAt = 0L
+ 
+     @Volatile
+     var checking: Boolean = false
+@@ -409,6 +548,7 @@ object RouteNodeHealth {
+         notifyWhenFailing: Boolean = false,
+         minIntervalMs: Long = 0L,
+         onlyProfileIds: Set<Long>? = null,
++        notifyOnlyIds: Set<Long>? = null,
+     ) {
+         if (!running.compareAndSet(false, true)) return
+         val appContext = context?.applicationContext
+@@ -525,13 +665,17 @@ object RouteNodeHealth {
+                         r.state == RouteNodeState.FAILED && !wasConfirmedFailed(id)
+                     }
+                     val networkIssue = if (newlyFailed.isNotEmpty()) {
+-                        val validated = underlyingNetworkValidated()
+-                        val controlOk = if (validated) {
+-                            controlProbe(targets.map { it.id }.toSet(), timeout)
+-                        } else null
+-                        isRouteNodeNetworkIssue(validated, controlOk).also {
++                        val failedIds = newlyFailed.map { it.first }.toSet()
++                        val nowGate = System.currentTimeMillis()
++                        // 对照优先：别的节点刚有回包 → 网络通；否则测当前主节点
++                        val controlOk: Boolean? =
++                            if (trafficWatch.anyOtherRxWithin(failedIds, nowGate, OTHER_RX_WINDOW_MS)) true
++                            else controlProbe(targets.map { it.id }.toSet(), timeout)
++                        // 只有拿不到对照时才看系统 VALIDATED
++                        val validated = if (controlOk == null) underlyingNetworkValidated() else true
++                        isRouteNodeNetworkIssue(controlOk, validated).also {
+                             if (it) Logs.d(
+-                                "RouteNodeHealth: network issue (validated=$validated control=$controlOk), " +
++                                "RouteNodeHealth: network issue (control=$controlOk validated=$validated), " +
+                                         "not marking ${newlyFailed.size} node(s) failed"
+                             )
+                         }
+@@ -552,6 +696,23 @@ object RouteNodeHealth {
+                         }
+                         results[id] = outcome
+                         persist(outcome)
++                        // 补丁 34：后台探测的退避 / 冷却
++                        if (notifyWhenFailing) {
++                            val doneAt = System.currentTimeMillis()
++                            if (outcome.state == RouteNodeState.FAILED) {
++                                val n = (consecutiveFailures[id] ?: 0) + 1
++                                consecutiveFailures[id] = n
++                                nextProbeAllowedAt[id] = doneAt + routeNodeBackoffMs(n)
++                            } else {
++                                consecutiveFailures.remove(id)
++                                nextProbeAllowedAt[id] = doneAt + AFTER_OK_COOLDOWN_MS
++                            }
++                        }
++                    }
++                    if (networkIssue && notifyWhenFailing) {
++                        // 本机网络问题：这几个节点 1 分钟后才允许再测
++                        val again = System.currentTimeMillis() + OTHER_RX_WINDOW_MS
++                        for ((id, _) in outcomes) nextProbeAllowedAt[id] = again
+                     }
+                     notifyListeners()
+                 }
+@@ -567,7 +728,10 @@ object RouteNodeHealth {
+                         if (alertedSignature() != null) clearAlerted()
+                     }
+                 } else if (notifyWhenFailing && appContext != null) {
+-                    maybeNotify(appContext, failures)
++                    // 补丁 34：只为“正在用”的节点发系统通知；没在用的只在路由页标红
++                    val toNotify = if (notifyOnlyIds == null) failures
++                    else failures.filter { it.outbound in notifyOnlyIds }
++                    if (toNotify.isNotEmpty()) maybeNotify(appContext, toNotify)
+                 }
+             } catch (e: CancellationException) {
+                 throw e
+@@ -607,47 +771,117 @@ object RouteNodeHealth {
+     }
+ 
+     /**
+-     * 后台服务进程里已有的流量循环每次 tick 调一次（不额外唤醒）。
++     * 补丁 34：后台服务进程里已有的流量循环每次 tick 调一次（不额外唤醒、没有定时巡检）。
+      *
+-     * 只做纯内存判断（不用界面进程写的时间戳，避免界面删了一刷新就把 :bg 的巡检拖住）。
+-     * 节点已经死掉时它自己身上**不会有流量增量**（连接全超时），所以不能只看“正在跑
+-     * 流量的节点”：到点就把所有被路由引用的单节点主动探测一遍，死掉的才能被发现并通知。
+-     * App 在前台时也照样做：用户正在用且节点刚挂时，正是最需要提醒的时候。
++     * 每次 tick 只记账（纯内存）；每 5 秒做一次判断，只对“在用且异常”的节点发起探测。
+      *
+-     * @param transmittingProfileIds 当前有流量增量的节点 id（来自 TrafficLooper）
++     * @param trafficTotals 节点 id → longArrayOf(累计 tx, 累计 rx)
+      */
+     fun onServiceLoopTick(
+         interactive: Boolean,
+-        transmittingProfileIds: Collection<Long>,
++        trafficTotals: Map<Long, LongArray>,
+     ) {
++        if (DataStore.serviceState != BaseService.State.Connected) return
+         val now = System.currentTimeMillis()
++        trafficWatch.update(now, trafficTotals)
+         if (now - lastLoopDecisionAt < LOOP_DECISION_MIN_MS) return
+         lastLoopDecisionAt = now
+-        if (DataStore.serviceState != BaseService.State.Connected) return
+         if (!isEnabled()) return
+ 
+-        // 补丁 33：熄屏不巡检（省电 + 避免射频休眠造成的误报）
+-        if (!interactive) return
+-        val interval = SCREEN_ON_PROBE_MS
+-        val sinceLoop =
+-            if (lastLoopProbeAt <= 0L) Long.MAX_VALUE else now - lastLoopProbeAt
+-        if (sinceLoop < interval) return
+-        lastLoopProbeAt = now
+-
+-        val monitored = targetIds
+-        // 还没在本进程里装过目标（比如 VPN 是在 App 前台时连上的，:bg 当时没跑过探测）：
+-        // 先把目标节点装进来，否则下面的账永远对不上，节点挂了也没人报
+-        if (monitored.isEmpty()) {
+-            scheduleCheck(delayMs = 0L)
++        val refreshEvery = if (interactive) TARGETS_REFRESH_SCREEN_ON_MS else TARGETS_REFRESH_SCREEN_OFF_MS
++        if (targetIds.isEmpty() || now - lastTargetsRefreshAt >= refreshEvery) {
++            lastTargetsRefreshAt = now
++            refreshTargets()
+             return
+         }
++        val monitored = targetIds.toSet()
++        if (monitored.isEmpty()) return
+ 
+-        // 有流量走这条路由：只补测它在用的那个；否则整批测一次（死节点身上没有流量）
+-        val inUse = transmittingProfileIds.filter { it in monitored }
+-        if (inUse.isNotEmpty()) {
+-            scheduleCheck(delayMs = 0L, minIntervalMs = 0L, onlyProfileIds = inUse.toSet())
+-        } else {
+-            scheduleCheck(delayMs = 0L, minIntervalMs = 0L)
++        // 1) 有正常回包 = 健康：失败过的直接判恢复（零探测）
++        val recovered = monitored.filter {
++            results[it]?.state == RouteNodeState.FAILED &&
++                trafficWatch.hadRxWithin(it, now, LOOP_DECISION_MIN_MS * 2)
++        }
++        if (recovered.isNotEmpty()) markRecoveredByTraffic(recovered, now)
++
++        if (running.get()) return
++
++        // 2) 选出要测的“在用且异常”的节点
++        val epochReady = epochBeganAt > 0L && now - epochBeganAt >= EPOCH_SETTLE_MS
++        val toProbe = monitored.filter { id ->
++            if (now < (nextProbeAllowedAt[id] ?: 0L)) return@filter false
++            if (trafficWatch.hadRxWithin(id, now, OTHER_RX_WINDOW_MS)) return@filter false
++            when {
++                trafficWatch.isStalled(id, now) -> true
++                epochReady && id in epochPending -> true
++                interactive && trafficWatch.recentlyUsed(id, now, IN_USE_WINDOW_MS) -> {
++                    val silent = trafficWatch.silentForMs(id, now) ?: return@filter false
++                    silent >= SILENT_SUSPECT_MS &&
++                        trafficWatch.anyOtherRxWithin(setOf(id), now, OTHER_RX_WINDOW_MS)
++                }
++                else -> false
++            }
++        }.toSet()
++        if (epochReady) epochPending.clear()
++        if (toProbe.isEmpty()) return
++        Logs.d("RouteNodeHealth: in-use anomaly, probe $toProbe")
++        check(
++            context = runCatching { SagerNet.application }.getOrNull(),
++            force = true,
++            notifyWhenFailing = true,
++            onlyProfileIds = toProbe,
++            notifyOnlyIds = toProbe,
++        )
++    }
++
++    /**
++     * 补丁 34：换了网络 / 重新连上 VPN（epoch 前进后调用）。不全量扫：
++     * 15 秒后只测 30 分钟内真用过的路由节点，卡住的账清零。
++     */
++    fun onNetworkEpoch() {
++        if (!isEnabled()) return
++        val now = System.currentTimeMillis()
++        trafficWatch.resetStalls()
++        nextProbeAllowedAt.clear()
++        consecutiveFailures.clear()
++        epochBeganAt = now
++        epochPending.clear()
++        epochPending.addAll(targetIds.filter { trafficWatch.recentlyUsed(it, now, IN_USE_WINDOW_MS) })
++        lastTargetsRefreshAt = 0L
++    }
++
++    /** 读一次库更新目标节点列表（不探测）。 */
++    private fun refreshTargets() {
++        runOnDefaultDispatcher {
++            runCatching {
++                val rules = ProfileManager.getRules()
++                val ids = routeNodeTargets(rules) { ProfileManager.getProfile(it) }
++                    .take(MAX_PROBE_TARGETS).map { it.id }.toSet()
++                targetIds.retainAll(ids)
++                targetIds.addAll(ids)
++                syncStored(ids.mapNotNull { ProfileManager.getProfile(it) })
++            }.onFailure { Logs.w("RouteNodeHealth: refresh targets failed", it) }
++        }
++    }
++
++    /** 失败过的节点又有正常回包：判恢复、写盘、撤通知（如果已经没有失败了）。 */
++    private fun markRecoveredByTraffic(ids: List<Long>, now: Long) {
++        for (id in ids) {
++            val ok = RouteNodeResult(
++                profileId = id,
++                state = RouteNodeState.AVAILABLE,
++                checkedAt = now,
++            )
++            results[id] = ok
++            persist(ok)
++            consecutiveFailures.remove(id)
++            nextProbeAllowedAt[id] = now + AFTER_OK_COOLDOWN_MS
++            Logs.d("RouteNodeHealth: profileId=$id recovered (traffic flowing again)")
++        }
++        notifyListeners()
++        if (failedProfileIds().isEmpty()) {
++            cancelNotification(null)
++            if (alertedSignature() != null) clearAlerted()
+         }
+     }
+ 
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+index 891ca85..4e59aa4 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+@@ -1681,11 +1681,7 @@ class MainActivity : ThemedActivity(),
+     override fun onStop() {
+         RouteNodeHealth.removeListener(routeNodeHealthListener)
+         hideRouteFlash()
+-        // 切到后台（或被其它 App 盖住）：已知的路由节点失败补一条系统通知，
+-        // 稍等一下再判断，避免只是跳到编辑页/设置页也被当成“去了后台”。
+-        if (RouteNodeHealth.isEnabled()) {
+-            RouteNodeHealth.notifyCurrentFailures(applicationContext, delayMs = 5_000L)
+-        }
++        // 补丁 34：切到后台不再为已知失败补发通知：系统通知只由 :bg 发给“正在用”的路由节点
+         connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_BACKGROUND)
+         super.onStop()
+     }
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt
+index ffd2aa5..c13bdda 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt
+@@ -198,19 +198,70 @@ class RouteNodeHealthTest {
+         assertTrue(routeNodeOutboundIds(0L, -1L).isEmpty())
+     }
+ 
+-    // 补丁 33：确认失败 + 排除本机网络问题
++    // 补丁 34：确认失败 + 排除本机网络问题 + 流量异常判断
+     @Test
+-    fun confirmRetry_backgroundRetriesTwiceForegroundOnce() {
+-        assertEquals(listOf(8_000L, 20_000L), routeNodeConfirmRetryDelays(background = true, previouslyFailed = false))
++    fun confirmRetry_backgroundSpansAboutOneMinute() {
++        assertEquals(listOf(15_000L, 45_000L), routeNodeConfirmRetryDelays(background = true, previouslyFailed = false))
+         assertEquals(listOf(3_000L), routeNodeConfirmRetryDelays(background = false, previouslyFailed = false))
+         assertEquals(emptyList<Long>(), routeNodeConfirmRetryDelays(background = true, previouslyFailed = true))
+     }
+ 
+     @Test
+-    fun networkIssue_whenUnderlyingNotValidatedOrControlFails() {
+-        assertEquals(true, isRouteNodeNetworkIssue(underlyingValidated = false, controlOk = null))
+-        assertEquals(true, isRouteNodeNetworkIssue(underlyingValidated = true, controlOk = false))
+-        assertEquals(false, isRouteNodeNetworkIssue(underlyingValidated = true, controlOk = true))
+-        assertEquals(false, isRouteNodeNetworkIssue(underlyingValidated = true, controlOk = null))
++    fun backoff_10_20_40_minutes() {
++        assertEquals(10 * 60_000L, routeNodeBackoffMs(1))
++        assertEquals(20 * 60_000L, routeNodeBackoffMs(2))
++        assertEquals(40 * 60_000L, routeNodeBackoffMs(3))
++        assertEquals(40 * 60_000L, routeNodeBackoffMs(9))
++    }
++
++    @Test
++    fun networkIssue_controlWinsOverValidated() {
++        // 主节点通 → 不是网络问题，哪怕系统 VALIDATED 是 false（国内机型常见）
++        assertEquals(false, isRouteNodeNetworkIssue(controlOk = true, underlyingValidated = false))
++        assertEquals(true, isRouteNodeNetworkIssue(controlOk = false, underlyingValidated = true))
++        // 没有对照时才看 VALIDATED
++        assertEquals(true, isRouteNodeNetworkIssue(controlOk = null, underlyingValidated = false))
++        assertEquals(false, isRouteNodeNetworkIssue(controlOk = null, underlyingValidated = true))
++    }
++
++    @Test
++    fun trafficWatch_txWithoutRxBecomesStalled() {
++        val w = RouteNodeTrafficWatch()
++        w.update(0L, mapOf(7L to longArrayOf(0L, 0L)))
++        w.update(1_000L, mapOf(7L to longArrayOf(1_000L, 0L)))
++        w.update(10_000L, mapOf(7L to longArrayOf(2_000L, 0L)))
++        assertEquals(false, w.isStalled(7L, 10_000L)) // 才 9 秒
++        w.update(17_000L, mapOf(7L to longArrayOf(3_000L, 0L)))
++        assertEquals(true, w.isStalled(7L, 17_000L))
++        // 回包了 = 健康
++        w.update(18_000L, mapOf(7L to longArrayOf(3_100L, 500L)))
++        assertEquals(false, w.isStalled(7L, 18_000L))
++        assertEquals(true, w.hadRxWithin(7L, 18_000L, 5_000L))
++    }
++
++    @Test
++    fun trafficWatch_smallTxOrIdleIsNotStalled() {
++        val w = RouteNodeTrafficWatch()
++        w.update(0L, mapOf(7L to longArrayOf(0L, 0L)))
++        w.update(1_000L, mapOf(7L to longArrayOf(100L, 0L)))
++        w.update(20_000L, mapOf(7L to longArrayOf(200L, 0L)))
++        assertEquals(false, w.isStalled(7L, 20_000L)) // 只发了 200 字节
++        val w2 = RouteNodeTrafficWatch()
++        w2.update(0L, mapOf(8L to longArrayOf(0L, 0L)))
++        w2.update(1_000L, mapOf(8L to longArrayOf(5_000L, 0L)))
++        w2.update(60_000L, mapOf(8L to longArrayOf(5_000L, 0L)))
++        assertEquals(false, w2.isStalled(8L, 60_000L)) // 早就不发了，不算还在被用
++    }
++
++    @Test
++    fun trafficWatch_counterResetOnlyRebaselines_andOtherRx() {
++        val w = RouteNodeTrafficWatch()
++        w.update(0L, mapOf(1L to longArrayOf(5_000L, 5_000L), 2L to longArrayOf(0L, 0L)))
++        w.update(1_000L, mapOf(1L to longArrayOf(0L, 0L), 2L to longArrayOf(10L, 900L)))
++        assertEquals(false, w.hadRxWithin(1L, 1_000L, 5_000L))
++        assertEquals(true, w.anyOtherRxWithin(setOf(1L), 1_000L, 60_000L))
++        assertEquals(false, w.anyOtherRxWithin(setOf(2L), 1_000L, 60_000L))
++        assertEquals(true, w.recentlyUsed(2L, 1_000L, 30 * 60_000L))
++        assertEquals(null, w.silentForMs(1L, 1_000L))
+     }
+ }

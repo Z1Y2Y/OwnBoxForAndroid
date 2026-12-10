@@ -1044,6 +1044,40 @@ URL 测速却恒「不可用」。
 
 ---
 
+## 34-route-node-in-use-probe.patch（正式版修复 26.12.1.15：路由节点只在在用流量异常时探测）
+
+5 个文件，+369 / -87（另有 `nb4a.properties` 版本升 26.12.1.15 / 593、workflow
+期望升 26.12.1.15 / 2693 两个身份文件不进补丁）。来源：formal 提交 `2670024c`
+（其他 AI 直接提交 formal 并自带 workflow 期望更新，提交信息标注 patch 34）。
+本节与校验节由 Muse 2026-12-11 审计后补录。
+
+改动（在补丁 30/33 的 `RouteNodeHealth` 上重构触发模型，不新增文件、不改字符串）：
+
+1. **取消定时巡检**：不再有亮屏 10 分钟一轮的周期探测。:bg 进程复用已有流量循环，
+   `TrafficLooper` 把每节点 tx/rx 累计喂给新的 `RouteNodeTrafficWatch` 做纯内存记账：
+   rx 在涨 = 健康（零探测，失败过的直接判恢复并撤通知）。
+2. **只在在用流量异常时探测**：① 有 tx 没 rx 持续 15 秒且发出 ≥2KB，只测该节点；
+   ② 30 分钟内用过的节点突然 10 分钟无流量、而别的节点照常回包，测它一次；
+   ③ 切网络/重连 VPN（新 epoch）后 15 秒，只测 30 分钟内用过的节点。
+   从没用过的路由永远不在后台测。
+3. **确认节奏拉长**：第一次失败只算疑似，后台 15 秒、45 秒后各复测，连续 3 次
+   失败才记 FAILED；连续失败退避 10/20/40 分钟（`routeNodeBackoffMs`）。
+4. **本机断网判定改序**：别的节点刚有回包 → 网络正常；否则测当前主节点对照；
+   两者都拿不到时才看系统 VALIDATED 标志（`isRouteNodeNetworkIssue` 参数改序，
+   对照优先于 VALIDATED）。
+5. **通知只发在用节点**：系统通知只发给上面触发的在用节点（`notifyOnlyIds`），
+   没在用的备用路由挂了只在路由页标红；删亮屏扫描与 App 停止时后台通知。
+
+| 文件 | + / - | 说明 |
+|---|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt | +294 / -60 | 流量异常触发模型、`RouteNodeTrafficWatch`、确认/退避、本机断网判定改序、通知限定在用节点 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt | +10 / -3 | 每 tick 把 per-node tx/rx 累计喂给 RouteNodeHealth |
+| app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt | +5 / -11 | 删亮屏扫描与停止时通知，epoch 触发改走 `onNetworkEpoch` |
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | +1 / -5 | 删打开 App 时的后台通知调用 |
+| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt | +59 / -8 | 退避 10/20/40 分钟、对照优先于 VALIDATED、流量观察（卡死/小流量不算/计数重置）用例 |
+
+---
+
 ## 拆分说明（成功拆分的 hunk）
 
 - **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
@@ -1466,3 +1500,33 @@ URL 测速却恒「不可用」。
   `lib/arm64-v8a/libgojni.so`，`classes.dex` + `classes2.dex`。
 - 未真机测试，待用户装机验收（重点：节点偶发单次失败不再误报红/误通知；
   本机网络异常时不标红；熄屏期间不探测、亮屏后补测；真故障仍能收到通知）。
+
+## 校验结果（26.12.1.15，2026-12-11）
+
+- **全量重放**：在 v26.12.1.27-preview 底包（`3eebbc85`）的全新工作树上，按
+  `00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14
+  → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29
+  → 30 → 31 → 33 → 34` 顺序（正式版不贴 00；无 32 号）逐块 `git apply --check` +
+  `git apply`，**35 块全部干净贴上、零冲突、零 .rej**（补丁 34 是本轮新增，末位）。
+  底包→补丁集规模 136 文件、+12832 / -5391。
+- **树对比**：重放树 vs `formal` HEAD（`2670024c`，26.12.1.15 / 2693，代码与
+  workflow 期望同一提交）逐文件对比仅差 11 个文件：
+  `.github/workflows/preview.yml`、`release.yml`（上游 action 版本上抬，App 无
+  workflows 权限未推）、`.github/workflows/test1-artifact-only.yml`（只在 formal 的
+  正式版构建工作流），以及 8 个正式版身份文件（`Constants.kt`、
+  `OwnBoxWidgetProvider.kt`、`OwnBoxWidgets.kt`、`shortcuts.xml`、
+  `values/strings.xml`、`values-zh-rCN/strings.xml`、`DashboardManagerTest.kt`
+  里的 `com.ownbox.app`→`com.ownbox.fork`、`nb4a.properties`）。代码文件零差异。
+- **本地编译不可用**：本机环境没有 Android 构建环境，编译与单测以 CI 为准。
+- 正式版 APK：CI run **48578678094** 成功（head `2670024c`），artifact
+  `MyBox-26.12.1.15-arm64-v8a`（id 16422610840）。APK 23,485,301 字节，SHA256
+  `b59e1b5a076d80d97982ab672bcca28eea44c7a1f610e920e32d4d193a270284`
+  （Muse 独立下载 artifact 核对，与 CI 的 sha256sums.txt 一致），本地
+  `downloads/MyBox-26.12.1.15-arm64-v8a.apk`。独立核对：manifest 含
+  `com.ownbox.fork`、versionName 26.12.1.15；DEX 含 `com.ownbox.fork`（无
+  `com.ownbox.app`、无 `MyBoxTest`）、`RouteNodeTrafficWatch`、`routeNodeBackoffMs`；
+  证书 CN=OwnBox Personal，SHA256
+  `a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf`；只有
+  `lib/arm64-v8a/libgojni.so`，`classes.dex` + `classes2.dex`。
+- 未真机测试，待用户装机验收（重点：在用节点真卡死时能测出并通知；没在用的
+  备用路由挂了只标红不通知；正常上网时零探测不误报；切网络后只测近期用过的节点）。
