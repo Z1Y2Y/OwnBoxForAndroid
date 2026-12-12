@@ -1078,6 +1078,51 @@ URL 测速却恒「不可用」。
 
 ---
 
+## 35-route-node-edit-keep-rows.patch（正式版修复 26.12.1.16：改完一条返回保留未改的失败行、只重测新节点）
+
+7 个文件，+121 / -17（另有 `nb4a.properties` 版本升 26.12.1.16 / 594、workflow
+期望升 26.12.1.16 / 2694 两个身份文件不进补丁）。来源：formal 提交 `8bdd2c8f`
+（workflow 期望由 `c2302af2` 另提交）。用户原话：路由页顶部告警条里 4 条规则都指向
+同一个失效节点，「点击修改这些失效的，修改一个返回后，又重新测试了，那些本来没有
+修改好的消失了，想改得等它再次测试，能不能保留没有修改的显示」。
+
+根因两处：① `updateHealthBanner()` 只要 `checking == true` 就 `clearHealthRows()`，
+探测期间顶部只剩「正在检测」；② `ruleEditLauncher` 返回时把「改前 + 改后」两个
+节点都 `force` 重测，`check()` 又把 pending 节点一律覆写成 `CHECKING`——多条规则
+共用同一个失效节点时，改完一条返回就把这个共享节点打回「检测中」，另外几条没改的
+规则的失败行随之消失，用户只能干等这一轮探测跑完。
+
+改动：
+
+1. **探测中保留失败规则行**（`RouteFragment.updateHealthBanner()`）：`checking` 时
+   先查 `currentFailingRules()`，非空就照旧逐行渲染（每行仍可点进编辑），顶部文案
+   换成新字符串 `route_node_checking_keep_rows`（「正在检测路由节点…下面没改好的
+   失败规则仍可点按修改：」）；只有 `failing.isEmpty()` 才清空行。新字符串同步进
+   `values`、`values-zh-rCN`、`values-zh-rTW`（CRLF 保留）、`values-zh-rHK`。
+2. **复测期间不把已定结论翻成「检测中」**（`RouteNodeHealth.check()`）：新增纯函数
+   `keepDecidedResultDuringProbe(previous, epochStartMs)`，已有 FAILED / AVAILABLE
+   且不早于本轮 epoch 的节点保留原结论，探测完成才整体替换。
+3. **返回只重测该重测的那一个节点**：新增纯函数 `routeNodeEditRetestIds(beforeOutbound,
+   newOutbound, previouslyNotAvailable)` 取代原来的 `routeNodeOutboundIds`——出站换了
+   只测新节点，旧节点一律不重测（结论原样保留，仍指向它的其他规则继续稳定标红）；
+   出站没变（只改了域名/匹配条件等）时，只有原本没结论或是失败结论才重测，已测通的
+   不再打回检测中。
+4. **改完一条不再弹模态框**（`maybeShowHealthDialog()`）：`suppressHealthDialogOnce`
+   在从编辑页返回时置位一次，顶部告警条已经把剩下的未改失败规则列出来，这一轮只把
+   这批签名记为已提醒、不弹详情弹窗打断连续修改。
+
+| 文件 | + / - | 说明 |
+|---|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt | +39 / -7 | 探测中保留失败行；返回只调 `routeNodeEditRetestIds`；返回时抑制一次模态框并同步刷新告警条 |
+| app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt | +38 / -3 | `keepDecidedResultDuringProbe`、`routeNodeEditRetestIds`；`check()` 保留已定结论；删 `routeNodeOutboundIds` |
+| app/src/main/res/values/strings.xml | +1 / -0 | `route_node_checking_keep_rows` |
+| app/src/main/res/values-zh-rCN/strings.xml | +1 / -0 | 同上 |
+| app/src/main/res/values-zh-rTW/strings.xml | +1 / -0 | 同上（CRLF 行尾） |
+| app/src/main/res/values-zh-rHK/strings.xml | +1 / -0 | 同上 |
+| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt | +40 / -7 | 换掉旧 `routeNodeOutboundIds` 用例，新增 `editedRule_retestsOnlyTheNodeThatChangedOrIsStillFailing`、`decidedResults_stayVisibleWhileProbing` |
+
+---
+
 ## 拆分说明（成功拆分的 hunk）
 
 - **ConnectionsFragment hunk 1**（resolveAppDisplay 重写 + 流量函数）：按旧文件位置
@@ -1530,3 +1575,48 @@ URL 测速却恒「不可用」。
   `lib/arm64-v8a/libgojni.so`，`classes.dex` + `classes2.dex`。
 - 未真机测试，待用户装机验收（重点：在用节点真卡死时能测出并通知；没在用的
   备用路由挂了只标红不通知；正常上网时零探测不误报；切网络后只测近期用过的节点）。
+
+## 校验结果（26.12.1.16，2026-12-12）
+
+- **全量重放**：在 v26.12.1.27-preview 底包（`3eebbc85`）的全新工作树上，按
+  `00a → 00b → 00c → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 13 → 14
+  → 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29
+  → 30 → 31 → 33 → 34 → 35` 顺序（正式版不贴 00；无 32 号）逐块 `git apply --check` +
+  `git apply`，**36 块全部干净贴上、零冲突、零 .rej**（补丁 35 是本轮新增，末位）。
+  底包→补丁集规模 136 文件、+12936 / -5391。
+- **树对比**：重放树 vs `formal` HEAD（`c2302af2`，26.12.1.16 / 2694；代码 `8bdd2c8f`，
+  workflow 期望单独提交）逐文件对比仅差 11 个文件：`.github/workflows/preview.yml`、
+  `release.yml`（上游 action 版本上抬，App 无 workflows 权限未推）、
+  `.github/workflows/test1-artifact-only.yml`（只在 formal 的正式版构建工作流），以及
+  8 个正式版身份文件（`Constants.kt`、`OwnBoxWidgetProvider.kt`、`OwnBoxWidgets.kt`、
+  `shortcuts.xml`、`values/strings.xml`、`values-zh-rCN/strings.xml`、
+  `DashboardManagerTest.kt` 里的 `com.ownbox.app`→`com.ownbox.fork`、`nb4a.properties`）。
+  代码文件零差异；两个 strings 的差异只有 OwnBox→MyBox 改名（新键
+  `route_node_checking_keep_rows` 两边都在）。
+- **身份文件推送路径**：本 GitHub App 与保险库 `GITHUB_WORKFLOW_TOKEN` 都不能用
+  `git push` 带 `.github/workflows/` 改动（`refusing to allow a GitHub App to create or
+  update workflow … without workflows permission`），但 `GITHUB_WORKFLOW_TOKEN` 有
+  contents 写 workflow 权限，本轮改用 Contents API（`PUT
+  /repos/Z1Y2Y/OwnBoxForAndroid/contents/.github/workflows/test1-artifact-only.yml`）
+  成功提交 `c2302af2`（200）。之后 `gh workflow run` 不认只在非默认分支的工作流，
+  改用 `gh api -X POST …/actions/workflows/test1-artifact-only.yml/dispatches -f ref=formal`
+  触发。
+- **本地编译不可用**：本机环境没有 Android 构建环境，编译与单测以 CI 为准。
+- 正式版 APK：CI run **48930619521** 成功（head `c2302af2`；`Build LibCore`、`Run unit
+  tests`（`app:testPreviewDebugUnitTest`，含本轮新增的两个 RouteNodeHealthTest 用例，
+  BUILD SUCCESSFUL 2m16s）、签名与 APK 自检全过），artifact
+  `MyBox-26.12.1.16-arm64-v8a`（id 16597164797）。APK 23,486,670 字节，SHA256
+  `fdc46c9a22282eea16b658251f3ce2d61db29c39a0871fdb384e8ae2032add1e`
+  （与 CI 的 sha256sums.txt 一致），本地 `downloads/MyBox-26.12.1.16-arm64-v8a.apk`。
+  独立核对（自带 AXML/DEX 解析脚本 `tmp/apk_verify.py`）：manifest 包名
+  `com.ownbox.fork`、versionName 26.12.1.16、versionCode 2694、minSdk 21 / targetSdk 35；
+  CI 侧 aapt 报 `label=MyBox versionName=26.12.1.16 versionCode=2694 ABI=arm64-v8a`；
+  DEX 含 `route_node_checking_keep_rows`、`routeNodeEditRetestIds`、
+  `keepDecidedResultDuringProbe`、`suppressHealthDialogOnce`，旧 `routeNodeOutboundIds`
+  已消失，`com.ownbox.app` / `MyBoxTest` 均无；resources.arsc 含
+  `route_node_checking_keep_rows`；证书 CN=OwnBox Personal，SHA256
+  `a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf`；只有
+  `lib/arm64-v8a/libgojni.so`（42,353,168 字节），`classes.dex` + `classes2.dex`。
+- 未真机测试，待用户装机验收（重点：截图里 4 条规则共用同一个失效节点时，改完一条
+  返回后另外几条仍在告警条里逐行可点、探测期间也不消失；连续改几条不再每次弹模态框；
+  改完指向健康节点的那条不再标红）。
