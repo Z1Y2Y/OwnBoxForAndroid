@@ -1075,6 +1075,7 @@
     <string name="strategy_check_done">檢查完成：%1$d 個中 %2$d 個可用</string>
     <string name="route_node_check_menu">檢測路由節點</string>
     <string name="route_node_checking">正在檢測路由節點連通性…</string>
+<string name="route_node_checking_keep_rows">正在檢測路由節點…下面沒改好的失敗規則仍可點按修改：</string>
     <string name="route_node_details">詳情</string>
     <string name="route_node_failed_banner">路由節點連線失敗，點按規則即可修改：</string>
     <string name="route_node_failed_suffix">%1$s（連線失敗）</string>

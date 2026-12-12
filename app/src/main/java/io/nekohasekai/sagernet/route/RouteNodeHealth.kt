@@ -332,9 +332,38 @@ internal class RouteNodeTrafficWatch(
 internal fun isRouteNodeNetworkIssue(controlOk: Boolean?, underlyingValidated: Boolean): Boolean =
     if (controlOk != null) !controlOk else !underlyingValidated
 
-/** 编辑规则后需要重测的出站集合（改前、改后都算，只留具体节点）。纯函数，便于单元测试。 */
-internal fun routeNodeOutboundIds(vararg outbounds: Long): Set<Long> =
-    outbounds.filter { it > 0L }.toSet()
+/**
+ * 复测期间是否保留已有结论（不翻成“检测中”）。补丁 35。
+ *
+ * 已确认可用 / 失败的节点在本次探测跑完之前继续显示旧结论：多条规则共用同一个失效节点时，
+ * 改完另一条返回、后台再次触发探测，这些规则的失败行不会整片闪掉。纯函数，便于单元测试。
+ */
+internal fun keepDecidedResultDuringProbe(previous: RouteNodeResult?, epochStartMs: Long): Boolean =
+    previous != null && previous.checkedAt >= epochStartMs &&
+        (previous.state == RouteNodeState.FAILED || previous.state == RouteNodeState.AVAILABLE)
+
+/**
+ * 编辑规则返回后需要重测的节点（补丁 35）。纯函数，便于单元测试。
+ *
+ * 以前把“改前 + 改后”两个节点都塞进去重测：多条规则共用同一个失效节点时（用户截图里 4 条
+ * 都指向同一个节点），改完一条返回就把那个旧节点打回“检测中”，另外几条没改的规则的失败
+ * 行随之从告警条消失，用户得等这一轮探测跑完才能接着改。现在：
+ *  - 出站换成了别的节点：只测新节点；旧节点的结论原样保留，仍指向它的其他规则继续稳定标红；
+ *  - 出站没变（只改了域名/匹配条件等）：只有它原本没有结论或是失败结论时才重测一次，
+ *    已经测通的不再打回“检测中”。
+ *
+ * @param previouslyNotAvailable 该节点当前结论不是“可用”（没有结果 / 失败 / 检测中）
+ */
+internal fun routeNodeEditRetestIds(
+    beforeOutbound: Long,
+    newOutbound: Long,
+    previouslyNotAvailable: Boolean,
+): Set<Long> = when {
+    newOutbound <= 0L -> emptySet()
+    newOutbound != beforeOutbound -> setOf(newOutbound)
+    previouslyNotAvailable -> setOf(newOutbound)
+    else -> emptySet()
+}
 
 object RouteNodeHealth {
 
@@ -615,6 +644,12 @@ object RouteNodeHealth {
                 // 复测前记下“本轮之前是否已确认失败”，以及之前的结论（网络问题时还原）
                 val previous = pending.associate { it.id to results[it.id] }
                 for (target in pending) {
+                    // 补丁 35：本轮已有结论（可用 / 失败）的节点，探测期间保留原结论，不翻成
+                    // “检测中”。多条规则共用同一个失效节点时，改完另一条回来重测这一个节点，
+                    // 这些规则的失败行不会整片消失，用户能接着点下一条去改。
+                    if (keepDecidedResultDuringProbe(previous[target.id], epochStart)) {
+                        continue
+                    }
                     results[target.id] = RouteNodeResult(
                         profileId = target.id,
                         state = RouteNodeState.CHECKING,

@@ -1822,6 +1822,7 @@
     <string name="strategy_check_done">Check finished: %2$d of %1$d available</string>
     <string name="route_node_check_menu">Check route nodes</string>
     <string name="route_node_checking">Checking route node connectivity…</string>
+<string name="route_node_checking_keep_rows">Checking route nodes… tap a failed rule below to edit it:</string>
     <string name="route_node_details">Details</string>
     <string name="route_node_failed_banner">Route node connection failed. Tap a rule to edit:</string>
     <string name="route_node_failed_suffix">%1$s (connection failed)</string>

@@ -189,13 +189,46 @@ class RouteNodeHealthTest {
     }
 
     @Test
-    fun editedRuleOutboundIds_onlyPositiveNodesBeforeAndAfter() {
-        assertEquals(setOf(10L, 12L), routeNodeOutboundIds(10L, 12L))
-        // 改成直连/默认/屏蔽：只重测改前的节点
-        assertEquals(setOf(10L), routeNodeOutboundIds(10L, 0L, -1L, -2L))
-        // 从直连改成节点：只重测改后的节点
-        assertEquals(setOf(12L), routeNodeOutboundIds(-1L, 12L))
-        assertTrue(routeNodeOutboundIds(0L, -1L).isEmpty())
+    fun editedRule_retestsOnlyTheNodeThatChangedOrIsStillFailing() {
+        // 换到新节点：只测新节点，旧节点不重测（结论保留，其他规则继续标红）
+        assertEquals(setOf(12L), routeNodeEditRetestIds(10L, 12L, previouslyNotAvailable = true))
+        assertEquals(setOf(12L), routeNodeEditRetestIds(10L, 12L, previouslyNotAvailable = false))
+        // 出站没变、它本来就失败/没结论：重测它自己
+        assertEquals(setOf(10L), routeNodeEditRetestIds(10L, 10L, previouslyNotAvailable = true))
+        // 出站没变、已经测通：不重测
+        assertTrue(routeNodeEditRetestIds(10L, 10L, previouslyNotAvailable = false).isEmpty())
+        // 改成直连/默认/屏蔽：谁也不测
+        assertTrue(routeNodeEditRetestIds(10L, -1L, previouslyNotAvailable = true).isEmpty())
+        assertTrue(routeNodeEditRetestIds(10L, 0L, previouslyNotAvailable = true).isEmpty())
+        assertTrue(routeNodeEditRetestIds(-1L, -2L, previouslyNotAvailable = true).isEmpty())
+        // 从直连改成节点：只测新节点
+        assertEquals(setOf(12L), routeNodeEditRetestIds(-1L, 12L, previouslyNotAvailable = true))
+    }
+
+    @Test
+    fun decidedResults_stayVisibleWhileProbingAgain() {
+        val now = 1_000_000L
+        val epoch = now - 60_000L
+        // 已确认失败/可用的节点：复测期间保留旧结论（界面不闪）
+        assertTrue(
+            keepDecidedResultDuringProbe(
+                RouteNodeResult(10L, RouteNodeState.FAILED, 0, "timeout", now - 10_000L), epoch
+            )
+        )
+        assertTrue(
+            keepDecidedResultDuringProbe(
+                RouteNodeResult(10L, RouteNodeState.AVAILABLE, 90, null, now - 10_000L), epoch
+            )
+        )
+        // 没有结论 / 正在探测：照旧显示“检测中”
+        assertFalse(keepDecidedResultDuringProbe(null, epoch))
+        assertFalse(keepDecidedResultDuringProbe(RouteNodeResult(10L, RouteNodeState.CHECKING), epoch))
+        // 上个网络/上一轮连接的结论不能用
+        assertFalse(
+            keepDecidedResultDuringProbe(
+                RouteNodeResult(10L, RouteNodeState.FAILED, 0, "timeout", now - 10_000L), now - 5_000L
+            )
+        )
     }
 
     // 补丁 34：确认失败 + 排除本机网络问题 + 流量异常判断
