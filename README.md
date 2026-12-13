@@ -19,7 +19,7 @@ v26.12.1.27-preview `3eebbc85` 326 文件 +48854/-3693；SINGBOX_VERSION alpha.1
 换底包提交叠在 26.12.1.16 `c2302af2` 之上（树 = 底包 + 36 块补丁 + 身份），CI 结果见
 “校验结果（26.12.12）”。
 
-应用顺序不变：`00a → 00b → 00c → 01 → … → 11 → 13 → 14 → … → 31 → 33 → 34 → 35 → 36`（无 12、32；
+应用顺序不变：`00a → 00b → 00c → 01 → … → 11 → 13 → 14 → … → 31 → 33 → 34 → 35 → 36 → 37`（无 12、32；
 00 是测试版身份，正式版不贴）。
 
 ## v26.12.12.1（2026-12-13）
@@ -111,6 +111,54 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   autoselect/loadbalance 内部，与路由节点探测互不调用。
 - **路由规则 OR 语义**：见 REBASE-GUIDE 第 3 节 v26.12.12 第 6 条——来自 OwnBox 自身的子规则拆分（formal
   早已包含），sing-box beta.1 未改规则匹配；13/14/15/16 不依赖跨字段 AND。
+
+## 26.12.12.1 重出（2697，2026-12-13）：路由编辑页没改动不再提示保存
+
+用户实测：路由设置里点进规则编辑页，什么都没改直接返回，却弹“是否保存修改”。本轮只改这一个问题，
+版本名仍是 `26.12.12.1`：`nb4a.properties` VERSION_CODE 633 → **634**，workflow
+`-PoverrideVersionCode=2697` / `EXPECTED_VERSION_CODE=2697`；补丁集增至 **38 块**（00a–36 + 新增 37）。
+
+补丁 **37-route-editor-dirty-guard.patch**（5 文件）：
+
+1. `route_preferences.xml`：规则 JSON 的界面映射控件全部标 `app:persistent="false"`（22 个 `rr_*`
+   Preference；`rr_advanced` 是分类条目，本来就不存值）。运行期 `RouteRulePreferences.bind()` 也会置
+   `isPersistent=false`，但控件挂载、回填显示值时生效的是 XML 属性，回填值会被当用户修改写进
+   `profileCacheStore`，触发 `onPreferenceDataStoreChanged` 把 `dirty` 误置成 `true`。
+2. `RouteSettingsActivity.onPreferenceDataStoreChanged`：忽略 `rr_` 前缀 key（防御性兜底）。
+3. `needSave()`：不再只看共享的 `DataStore.dirty`，改成和打开时的快照比对——`RouteDraft.signature()`
+   只序列化 `RuleEntity` 真正会保存的 12 个字段；基线在所有控件回填完成后记录，旋转/重建用
+   `onSaveInstanceState` 还原；新建规则带预填条件（连接页「按域名/按应用创建」）仍保留一次退出确认。
+4. `RouteRulePreferences`：`rr_` 前缀收成 `KEY_PREFIX` 常量，bind/refresh 共用。
+5. 新增 `RouteSettingsDirtyContractTest`（4 用例）：XML 里每个 `rr_*` 必须 `persistent=false`、
+   重载同一规则签名不变、12 个保存字段任一变化签名必变、编辑页接线（基线在 `bind()` 之后记录、
+   `rr_` key 被忽略）。
+
+提交：`35ff84ca`（修复）+ `1495d9e9`（workflow 期望 2697，走保险库令牌 Contents API）+ `11734a4c`
+（契约测试断言修正：原来断言 `needSave()` 函数体里有 `RouteDraft.signature(`，该调用实际在
+`currentDraftSignature()` 里，改成断言 `currentDraftSignature()`）。第一次 run `49076061442` 就挂在这条
+断言上（513 tests, 1 failed，应用代码已编译通过）。
+
+### 校验结果（26.12.12.1 / 2697）
+
+- **重放校验**：全新 v26.12.12（`2febdba1`）副本按 00a → 00b → 00c → 01 → … → 36 → 37 逐块
+  `git apply --check` + `git apply`，**38 块全部干净贴上、零冲突、零 .rej**；重放树与 formal `11734a4c`
+  `diff -r` 仍只差 10 个文件（`preview.yml`、`release.yml`、`test1-artifact-only.yml` + 6 个身份文件
+  + `nb4a.properties`）。
+- **CI**：Formal Artifact Only run **49076603499**（head `11734a4c`）：libcore 命中缓存，
+  `app:testPreviewDebugUnitTest` BUILD SUCCESSFUL 2m38s（513 tests，含新增 4 个
+  RouteSettingsDirtyContractTest 用例），签名/身份/ABI 自检全过（`versionCode=2697`、
+  `signerSHA256=a9094d2f…`、`ABI=arm64-v8a`）。
+- **APK**：artifact `MyBox-26.12.12.1-arm64-v8a`（id `16660677589`，到期 2026-12-20 06:32 UTC），
+  26,119,332 字节，SHA256 `59ab2028d879ca838968a731e4d47d5ab4c491814eb68f44196dafe4c68774bb`
+  （与 CI 的 sha256sums.txt 一致），本地 `downloads/MyBox-26.12.12.1-arm64-v8a.apk`。
+  独立核对（`tmp/apk_verify.py`）：包名 `com.ownbox.fork`、versionName `26.12.12.1`、versionCode `2697`、
+  minSdk 21 / targetSdk 35、证书 CN=OwnBox Personal（`A9094D2F…`）、只有 `lib/arm64-v8a/libgojni.so`、
+  `classes.dex` + `classes2.dex`。
+- **DEX 抽查**：`RouteDraft`、`currentDraftSignature`、`draftBaseline`、`prefillPending`、`KEY_PREFIX`
+  均在。
+- 未真机测试，待用户装机验收：① 进出规则编辑页不再弹“是否保存修改”；② 真改过一个字段、改完不保存
+  返回仍应弹；③ 新建规则（＋）直接返回不弹；④ 从连接页「按域名/按应用创建」带预填进编辑页直接返回
+  仍弹一次确认。
 
 ## v26.12.1 换底包（2026-12-02）
 

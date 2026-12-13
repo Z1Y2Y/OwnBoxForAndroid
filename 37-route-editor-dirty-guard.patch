@@ -1,0 +1,451 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt
+index c9211e4b..3afed233 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt
+@@ -45,6 +45,7 @@ import io.nekohasekai.sagernet.widget.OutboundPreference
+ import kotlinx.parcelize.Parcelize
+ import moe.matsuri.nb4a.ui.EditConfigPreference
+ import io.nekohasekai.sagernet.route.RouteRuleEditor
++import io.nekohasekai.sagernet.ui.route.RouteDraft
+ import io.nekohasekai.sagernet.ui.route.RouteRulePreferences
+ import java.util.concurrent.atomic.AtomicBoolean
+ 
+@@ -124,8 +125,21 @@ class RouteSettingsActivity(
+     private var rulePreferences: RouteRulePreferences? = null
+     private val saving = AtomicBoolean(false)
+ 
++    /** 打开编辑页时的规则快照：只有会被保存的字段变了才算“已修改”。 */
++    private var draftBaseline: String? = null
++
++    /** 新建规则时带进来的预填条件（来自连接页/域名）：直接退出也要确认一次。 */
++    private var prefillPending = false
++
++    private fun currentDraftSignature(): String =
++        RouteDraft.signature(RuleEntity().also { it.serialize() })
++
+     fun needSave(): Boolean {
+-        return DataStore.dirty
++        // 界面回填（rr_* 控件显示当前规则、下拉框/开关初始化）即使写了缓存库也不算修改，
++        // 所以以“会被保存的字段是否变化”为准，不单独依赖共享的 DataStore.dirty。
++        if (prefillPending) return true
++        val baseline = draftBaseline ?: return DataStore.dirty
++        return baseline != currentDraftSignature()
+     }
+ 
+     fun PreferenceFragmentCompat.createPreferences(
+@@ -137,6 +151,9 @@ class RouteSettingsActivity(
+         editConfigPreference = findPreference(Key.SERVER_CONFIG)!!
+         editConfigPreference.intent?.putExtra(ConfigEditActivity.EXTRA_ROUTE_EDITOR, true)
+         rulePreferences = RouteRulePreferences(this).also { it.bind() }
++        // 控件已按当前规则回填完毕：此刻的规则状态才是“未修改”的基线。
++        // 恢复页面（旋转/重建）时沿用保存下来的基线，别把用户还没保存的改动当成基线。
++        if (draftBaseline == null) draftBaseline = currentDraftSignature()
+     }
+ 
+     override fun onResume() {
+@@ -268,6 +285,8 @@ class RouteSettingsActivity(
+         const val EXTRA_PACKAGE_NAME = "pkg"
+         const val EXTRA_DOMAIN = "domain"
+         const val EXTRA_IP = "ip"
++        private const val STATE_DRAFT_BASELINE = "draftBaseline"
++        private const val STATE_PREFILL_PENDING = "prefillPending"
+     }
+ 
+     override fun onCreate(savedInstanceState: Bundle?) {
+@@ -316,17 +335,26 @@ class RouteSettingsActivity(
+                         .commit()
+ 
+                     DataStore.dirty = hasPrefill
++                    prefillPending = hasPrefill
+                     DataStore.profileCacheStore.registerChangeListener(this@RouteSettingsActivity)
+                 }
+             }
+ 
+ 
+         } else {
++            prefillPending = savedInstanceState.getBoolean(STATE_PREFILL_PENDING, false)
++            draftBaseline = savedInstanceState.getString(STATE_DRAFT_BASELINE)
+             DataStore.profileCacheStore.registerChangeListener(this)
+         }
+ 
+     }
+ 
++    override fun onSaveInstanceState(outState: Bundle) {
++        super.onSaveInstanceState(outState)
++        outState.putString(STATE_DRAFT_BASELINE, draftBaseline)
++        outState.putBoolean(STATE_PREFILL_PENDING, prefillPending)
++    }
++
+     suspend fun saveAndExit(allowCatchAll: Boolean = false) {
+         if (!saving.compareAndSet(false, true)) return
+         try {
+@@ -446,11 +474,12 @@ class RouteSettingsActivity(
+     }
+ 
+     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
+-        if (key != Key.PROFILE_DIRTY) {
+-            DataStore.dirty = true
+-            runOnUiThread {
+-                rulePreferences?.refresh()
+-            }
++        // rr_* 是规则 JSON 字段的界面映射控件：回填显示值时不该算作用户修改（防御性兜底，
++        // 这些控件在 route_preferences.xml 里也已标成 persistent=false）。
++        if (key == Key.PROFILE_DIRTY || key.startsWith(RouteRulePreferences.KEY_PREFIX)) return
++        DataStore.dirty = true
++        runOnUiThread {
++            rulePreferences?.refresh()
+         }
+     }
+ 
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/route/RouteDraft.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/route/RouteDraft.kt
+new file mode 100644
+index 00000000..2d7ec465
+--- /dev/null
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/route/RouteDraft.kt
+@@ -0,0 +1,35 @@
++package io.nekohasekai.sagernet.ui.route
++
++import io.nekohasekai.sagernet.database.RuleEntity
++
++/**
++ * 路由编辑页的“已修改”判定：只比较真正会被 [RuleEntity] 保存的字段。
++ *
++ * 打开编辑页时界面控件会把当前值回填到显示上（`rr_*` 控件、下拉框、开关），
++ * 这些回填即使碰巧写进了偏好缓存库，也不会改变规则的字段；反过来，
++ * 只要某个会被保存的字段变了，就一定算修改。所以“返回时是否提示保存”
++ * 用这份快照比较，而不是只看 `DataStore.dirty` 这个共享标志。
++ */
++object RouteDraft {
++
++    /** 会被保存的字段的稳定签名；只用于比较，不作为持久化格式。 */
++    fun signature(rule: RuleEntity): String = buildString {
++        appendField(rule.name)
++        appendField(rule.config)
++        appendField(rule.domains)
++        appendField(rule.ip)
++        appendField(rule.port)
++        appendField(rule.sourcePort)
++        appendField(rule.network)
++        appendField(rule.source)
++        appendField(rule.protocol)
++        appendField(rule.ruleset)
++        appendField(rule.outbound.toString())
++        appendField(rule.packages.sorted().joinToString("\n"))
++    }
++
++    private fun StringBuilder.appendField(value: String) {
++        // 带长度前缀，避免字段内容里的分隔符造成两段不同状态拼出同一个签名
++        append(value.length).append(':').append(value).append('\n')
++    }
++}
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/route/RouteRulePreferences.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/route/RouteRulePreferences.kt
+index 6cd237f4..cc46ee87 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/route/RouteRulePreferences.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/route/RouteRulePreferences.kt
+@@ -18,6 +18,8 @@ class RouteRulePreferences(private val fragment: PreferenceFragmentCompat) {
+     private fun pref(key: String) = fragment.findPreference<Preference>(key)!!
+ 
+     companion object {
++        /** 规则 JSON 字段对应的界面控件前缀；这些控件只显示回填值，不写缓存库。 */
++        const val KEY_PREFIX = "rr_"
+         val NETWORK_TYPES = listOf("wifi", "cellular", "ethernet", "other")
+         private val ADVANCED_JSON_FIELDS = setOf(
+             "domain_keyword", "domain_regex", "domain", "ip_is_private", "source_ip_is_private",
+@@ -39,7 +41,7 @@ class RouteRulePreferences(private val fragment: PreferenceFragmentCompat) {
+             }
+         }
+         for (field in RouteRuleEditor.fields) {
+-            val preference = fragment.findPreference<Preference>("rr_$field") ?: continue
++            val preference = fragment.findPreference<Preference>("$KEY_PREFIX$field") ?: continue
+             preference.isPersistent = false
+             if (preference is EditTextPreference) preference.setOnBindEditTextListener { edit ->
+                 edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+@@ -89,7 +91,7 @@ class RouteRulePreferences(private val fragment: PreferenceFragmentCompat) {
+     fun refresh() {
+         val obj = runCatching { RouteRuleEditor.json(DataStore.serverConfig) }.getOrNull() ?: return
+         for (field in RouteRuleEditor.fields) {
+-            val preference = fragment.findPreference<Preference>("rr_$field") ?: continue
++            val preference = fragment.findPreference<Preference>("$KEY_PREFIX$field") ?: continue
+             when (preference) {
+                 is SwitchPreferenceCompat -> preference.isChecked = obj.optBoolean(field)
+                 is ListPreference -> preference.value = RouteRuleEditor.text(DataStore.serverConfig, field)
+diff --git a/app/src/main/res/xml/route_preferences.xml b/app/src/main/res/xml/route_preferences.xml
+index 6d2a96a1..7d235a34 100644
+--- a/app/src/main/res/xml/route_preferences.xml
++++ b/app/src/main/res/xml/route_preferences.xml
+@@ -13,7 +13,8 @@
+             app:title="@string/rr_action"
+             app:entries="@array/rr_action_entries"
+             app:entryValues="@array/rr_action_values"
+-            app:useSimpleSummaryProvider="true" />
++            app:useSimpleSummaryProvider="true"
++            app:persistent="false" />
+         <io.nekohasekai.sagernet.widget.OutboundPreference
+             app:icon="@drawable/solar_routing_linear"
+             app:key="routeOutbound"
+@@ -25,14 +26,16 @@
+             app:title="@string/rr_method"
+             app:entries="@array/rr_method_entries"
+             app:entryValues="@array/rr_method_values"
+-            app:useSimpleSummaryProvider="true" />
++            app:useSimpleSummaryProvider="true"
++            app:persistent="false" />
+         <moe.matsuri.nb4a.ui.SimpleMenuPreference
+             app:icon="@drawable/baseline_wrap_text_24"
+             app:key="rr_strategy"
+             app:title="@string/rr_strategy"
+             app:entries="@array/rr_strategy_entries"
+             app:entryValues="@array/rr_strategy_values"
+-            app:useSimpleSummaryProvider="true" />
++            app:useSimpleSummaryProvider="true"
++            app:persistent="false" />
+     </PreferenceCategory>
+ 
+     <PreferenceCategory app:title="@string/rr_common">
+@@ -41,7 +44,8 @@
+             app:key="rr_domain_suffix"
+             app:title="@string/rr_domain_suffix"
+             app:dialogMessage="@string/ui_rr_suffix"
+-            app:useSimpleSummaryProvider="true" />
++            app:useSimpleSummaryProvider="true"
++            app:persistent="false" />
+         <EditTextPreference
+             app:icon="@drawable/solar_global_linear"
+             app:key="routeDomain"
+@@ -97,23 +101,27 @@
+             app:key="rr_domain_keyword"
+             app:title="@string/rr_domain_keyword"
+             app:dialogMessage="@string/ui_rr_word"
+-            app:useSimpleSummaryProvider="true" />
++            app:useSimpleSummaryProvider="true"
++            app:persistent="false" />
+         <EditTextPreference
+             app:icon="@drawable/solar_code_file_linear"
+             app:key="rr_domain_regex"
+             app:title="@string/rr_domain_regex"
+             app:dialogMessage="@string/ui_rr_regex"
+-            app:useSimpleSummaryProvider="true" />
++            app:useSimpleSummaryProvider="true"
++            app:persistent="false" />
+         <EditTextPreference
+             app:icon="@drawable/solar_target_linear"
+             app:key="rr_domain"
+             app:title="@string/rr_legacy_domain"
+             app:dialogMessage="@string/ui_rr_exact"
+-            app:useSimpleSummaryProvider="true" />
++            app:useSimpleSummaryProvider="true"
++            app:persistent="false" />
+         <SwitchPreferenceCompat
+             app:icon="@drawable/solar_shield_keyhole_linear"
+             app:key="rr_ip_is_private"
+-            app:title="@string/rr_ip_is_private" />
++            app:title="@string/rr_ip_is_private"
++            app:persistent="false" />
+         <EditTextPreference
+             app:icon="@drawable/solar_map_point_wave_linear"
+             app:key="routeSource"
+@@ -123,7 +131,8 @@
+         <SwitchPreferenceCompat
+             app:icon="@drawable/solar_shield_linear"
+             app:key="rr_source_ip_is_private"
+-            app:title="@string/rr_source_ip_is_private" />
++            app:title="@string/rr_source_ip_is_private"
++            app:persistent="false" />
+         <EditTextPreference
+             app:icon="@drawable/solar_socket_linear"
+             app:key="routePort"
+@@ -154,43 +163,52 @@
+             app:title="@string/rr_ip_version"
+             app:entries="@array/rr_ip_version_entries"
+             app:entryValues="@array/rr_ip_version_values"
+-            app:useSimpleSummaryProvider="true" />
++            app:useSimpleSummaryProvider="true"
++            app:persistent="false" />
+         <EditTextPreference
+             app:icon="@drawable/solar_tag_horizontal_linear"
+             app:key="rr_inbound"
+             app:title="@string/rr_inbound"
+-            app:useSimpleSummaryProvider="true" />
++            app:useSimpleSummaryProvider="true"
++            app:persistent="false" />
+         <SwitchPreferenceCompat
+             app:icon="@drawable/solar_restart_square_linear"
+             app:key="rr_invert"
+-            app:title="@string/rr_invert" />
++            app:title="@string/rr_invert"
++            app:persistent="false" />
+         <EditTextPreference
+             app:icon="@drawable/solar_pen_new_square_linear"
+             app:key="rr_override_address"
+             app:title="@string/rr_override_address"
+-            app:useSimpleSummaryProvider="true" />
++            app:useSimpleSummaryProvider="true"
++            app:persistent="false" />
+         <EditTextPreference
+             app:icon="@drawable/solar_tuning_linear"
+             app:key="rr_override_port"
+             app:title="@string/rr_override_port"
+-            app:useSimpleSummaryProvider="true" />
++            app:useSimpleSummaryProvider="true"
++            app:persistent="false" />
+         <SwitchPreferenceCompat
+             app:key="rr_no_drop"
+-            app:title="@string/rr_no_drop" />
++            app:title="@string/rr_no_drop"
++            app:persistent="false" />
+         <SwitchPreferenceCompat
+             app:icon="@drawable/solar_card_2_linear"
+             app:key="rr_network_is_expensive"
+-            app:title="@string/route_rule_network_is_expensive" />
++            app:title="@string/route_rule_network_is_expensive"
++            app:persistent="false" />
+         <EditTextPreference
+             app:key="rr_sniffer"
+             app:title="@string/rr_sniffer"
+-            app:useSimpleSummaryProvider="true" />
++            app:useSimpleSummaryProvider="true"
++            app:persistent="false" />
+         <Preference
+             app:icon="@drawable/solar_settings_minimalistic_linear"
+             app:key="rr_limits"
+             app:title="@string/rr_advanced"
+             app:summary="@string/rr_limits"
+-            app:selectable="false" />
++            app:selectable="false"
++            app:persistent="false" />
+         <moe.matsuri.nb4a.ui.EditConfigPreference
+             app:icon="@drawable/solar_code_square_linear"
+             app:key="serverConfig"
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/RouteSettingsDirtyContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/RouteSettingsDirtyContractTest.kt
+new file mode 100644
+index 00000000..d774b099
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/ui/RouteSettingsDirtyContractTest.kt
+@@ -0,0 +1,127 @@
++package io.nekohasekai.sagernet.ui
++
++import io.nekohasekai.sagernet.database.RuleEntity
++import io.nekohasekai.sagernet.ui.route.RouteDraft
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import java.io.File
++import javax.xml.parsers.DocumentBuilderFactory
++
++/**
++ * 26.12.12.1：点进路由编辑页不做任何修改直接返回时，不应再提示“是否保存修改”。
++ */
++class RouteSettingsDirtyContractTest {
++
++    private fun rule() = RuleEntity(
++        name = "Example rule",
++        config = """{"domain_suffix":["example.com"],"action":"route","no_drop":true}""",
++        domains = "a.example",
++        ip = "10.0.0.0/8",
++        port = "443",
++        sourcePort = "1000:2000",
++        network = "tcp",
++        source = "192.168.0.0/16",
++        protocol = "tls",
++        ruleset = "local:geosite.json",
++        outbound = 42L,
++        packages = setOf("com.example.b", "com.example.a"),
++    )
++
++    @Test
++    fun reloadingTheSameRuleDoesNotLookEdited() {
++        val original = rule()
++        // 打开编辑页 = 把同一份规则重新灌进 DataStore 再读回来：签名必须一样
++        val reloaded = original.copy(packages = setOf("com.example.a", "com.example.b"))
++        assertEquals(RouteDraft.signature(original), RouteDraft.signature(reloaded))
++    }
++
++    @Test
++    fun everySavedFieldIsPartOfTheSignature() {
++        val base = RouteDraft.signature(rule())
++        val changed = listOf(
++            rule().copy(name = "renamed"),
++            rule().copy(config = """{"domain_suffix":["other.example"]}"""),
++            rule().copy(domains = "b.example"),
++            rule().copy(ip = "10.1.0.0/16"),
++            rule().copy(port = "8443"),
++            rule().copy(sourcePort = "2000:3000"),
++            rule().copy(network = "udp"),
++            rule().copy(source = "172.16.0.0/12"),
++            rule().copy(protocol = "quic"),
++            rule().copy(ruleset = "local:other.json"),
++            rule().copy(outbound = -1L),
++            rule().copy(packages = setOf("com.example.a")),
++        )
++        changed.forEach { edited ->
++            assertNotEquals(RouteDraft.signature(edited), base)
++        }
++    }
++
++    @Test
++    fun ruleMirrorPreferencesNeverWriteToThePreferenceStore() {
++        val xml = File("src/main/res/xml/route_preferences.xml")
++        assertTrue("route_preferences.xml not found", xml.isFile)
++        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xml)
++        val elements = doc.getElementsByTagName("*")
++        var mirrors = 0
++        for (index in 0 until elements.length) {
++            val element = elements.item(index)
++            // 分类条目不保存任何值
++            if (element.nodeName.endsWith("PreferenceCategory")) continue
++            val attributes = element.attributes
++            var key: String? = null
++            var persistent: String? = null
++            for (attributeIndex in 0 until attributes.length) {
++                val attribute = attributes.item(attributeIndex)
++                val name = attribute.localName ?: attribute.nodeName.substringAfterLast(':')
++                when (name) {
++                    "key" -> key = attribute.nodeValue
++                    "persistent" -> persistent = attribute.nodeValue
++                }
++            }
++            val name = key ?: continue
++            if (!name.startsWith("rr_")) continue
++            mirrors++
++            assertEquals(
++                "$name 是规则 JSON 的界面映射，回填显示值时不能写缓存库",
++                "false",
++                persistent,
++            )
++        }
++        assertTrue("route_preferences.xml 里没有找到 rr_* 控件", mirrors >= 20)
++    }
++
++    @Test
++    fun unsavedPromptComparesSavedFieldsInsteadOfTheSharedDirtyFlag() {
++        val source = source("main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt")
++        val needSave = source
++            .substringAfter("fun needSave(): Boolean")
++            .substringBefore("fun PreferenceFragmentCompat.createPreferences")
++        assertTrue(needSave.contains("prefillPending"))
++        assertTrue(needSave.contains("draftBaseline"))
++        assertTrue(needSave.contains("currentDraftSignature()"))
++        assertTrue(
++            "快照要基于会被保存的字段",
++            source.contains("RouteDraft.signature(RuleEntity().also { it.serialize() })"),
++        )
++
++        val createPreferences = source
++            .substringAfter("fun PreferenceFragmentCompat.createPreferences")
++            .substringBefore("override fun onResume()")
++        assertTrue(
++            "基线要在控件回填完成后才记录",
++            createPreferences.indexOf("RouteRulePreferences(this).also { it.bind() }") <
++                createPreferences.indexOf("draftBaseline = currentDraftSignature()"),
++        )
++        assertTrue(source.contains("onSaveInstanceState"))
++        assertTrue(source.contains("STATE_DRAFT_BASELINE"))
++        assertTrue(
++            "rr_* 回填写库要被忽略（防御性兜底）",
++            source.contains("key.startsWith(RouteRulePreferences.KEY_PREFIX)"),
++        )
++    }
++
++    private fun source(relativePath: String): String = File("src/$relativePath").readText()
++}
