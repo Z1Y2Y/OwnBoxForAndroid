@@ -133,6 +133,10 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
    重载同一规则签名不变、12 个保存字段任一变化签名必变、编辑页接线（基线在 `bind()` 之后记录、
    `rr_` key 被忽略）。
 
+说明：androidx 的 `persistString`/`persistBoolean` 对“写入值与已存值相同”有短路，所以具体是哪个控件、
+哪一次回填写进 `dirty` 无法在真机上逐条确认；因此第 3 条把“是否要弹保存”与 `DataStore.dirty` 解耦——
+只有会被保存的字段真的变了才弹，这样不论哪条回填路径写库都不会再误报。
+
 提交：`35ff84ca`（修复）+ `1495d9e9`（workflow 期望 2697，走保险库令牌 Contents API）+ `11734a4c`
 （契约测试断言修正：原来断言 `needSave()` 函数体里有 `RouteDraft.signature(`，该调用实际在
 `currentDraftSignature()` 里，改成断言 `currentDraftSignature()`）。第一次 run `49076061442` 就挂在这条
