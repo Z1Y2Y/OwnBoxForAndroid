@@ -37,6 +37,35 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
 `onResume` 覆写、修掉重复覆写；第三个修正契约测试里的守卫匹配），workflow 期望由 `184a840a` 另提交。CI 与 APK 校验结果见
 “校验结果（26.12.12.1）”。
 
+## 校验结果（26.12.12.1，2026-12-13）
+
+- formal HEAD `20438821`（叠在 26.12.12 `41fc21cb` 之上，3 个功能/修复提交 + 1 个 workflow 提交，非强推）。
+- **重放校验**：全新 v26.12.12（`2febdba1`）副本按 `00a → 00b → 00c → 01 → 02 → … → 31 → 33 → 34 → 35 → 36`
+  顺序（不含 00）逐块 `git apply --check` + `git apply`，**37 块全部干净贴上、零冲突、零 .rej**；重放树与
+  formal `20438821` `diff -r` 仅差 10 个文件：`preview.yml`、`release.yml`（上游 action 版本）、
+  `test1-artifact-only.yml`（只在 formal）、6 个身份文件（`Constants.kt`、`OwnBoxWidgetProvider.kt`、
+  `values/strings.xml`、`values-zh-rCN/strings.xml`、`shortcuts.xml`、`DashboardManagerTest.kt`）+ `nb4a.properties`。
+- **CI**：Formal Artifact Only run **49074290030**（head `20438821`）一次通过：versioned sing-box
+  patch 回归、libcore Go 测试、`app:testPreviewDebugUnitTest`（BUILD SUCCESSFUL 2m22s，509 tests，
+  含新增的 6 个 RouteNodeHealthTest 用例与 4 个 RouteNodeQuietWiringTest 契约用例）、签名/身份/ABI 自检全过。
+  前一轮（`09484c01`）只挂在本轮新写的契约测试守卫匹配上（应用代码已编译通过），已修。
+- **APK**：artifact `MyBox-26.12.12.1-arm64-v8a`（id `16659662527`，到期 2026-12-20 06:04 UTC），
+  26,118,936 字节，SHA256 `28edd93743e40555e89737712ab6ae492143bca0d83c3f5581df2d4a888eb23d`
+  （与 CI 的 sha256sums.txt 一致），本地 `downloads/MyBox-26.12.12.1-arm64-v8a.apk`。
+  独立核对（自带 AXML/DEX 解析脚本 `tmp/apk_verify.py`）：manifest 包名 `com.ownbox.fork`、
+  versionName `26.12.12.1`、versionCode `2696`、minSdk 21 / targetSdk 35；CI 侧 aapt 报
+  `label=MyBox versionName=26.12.12.1 versionCode=2696 ABI=arm64-v8a`；证书
+  CN=OwnBox Personal，SHA256 `a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf`；
+  只有 `lib/arm64-v8a/libgojni.so`，`classes.dex` + `classes2.dex`。
+- **DEX 抽查**：`routeNodeControlProfileId`、`routeNodeQuietUntilMs`、`routeNodeRuleReloadAtMs`、
+  `scheduleFailureNotification`、`routeNodeProbeTimeoutMs`、`isRouteNodeQuiet` 均在；
+  `showHealthDialog` / `maybeShowHealthDialog` / `suppressHealthDialogOnce` 已消失；
+  `com.ownbox.app` / `MyBoxTest` 均无；`route_node_checking_keep_rows` 在 DEX 与 resources.arsc 中。
+- 未真机测试，待用户装机验收。重点：① 告警条里多条规则指向同一失效节点时，改完一条返回、其余失败行
+  仍在且可点，不再整片消失；② 连续改几条不弹模态框；③ 改规则期间与保存返回后不弹系统通知；
+  ④ 后台误报变少（需 30 秒/8KB 持续无回包才测），确认失败约 30 秒后才响，真挂仍会标红；
+  ⑤ 主代理用策略组时，路由节点真挂仍能排除本机网络波动并标红。
+
 改编情况（相对 v26.12.1.27-preview 版补丁文件）：
 
 | 情况 | 补丁 |
