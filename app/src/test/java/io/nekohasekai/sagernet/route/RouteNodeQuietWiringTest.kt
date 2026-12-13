@@ -80,9 +80,11 @@ class RouteNodeQuietWiringTest {
 
         val call = text.indexOf("scheduleRouteNodeCheckAfterConnect()")
         assertTrue(call >= 0)
-        val guard = text.lastIndexOf("DataStore.isRouteNodeRuleReloadRecent()", call)
-        assertTrue("scheduleRouteNodeCheckAfterConnect must be gated by the rule-reload marker", guard >= 0)
-        assertTrue(text.substring(guard, call).contains("if (!DataStore.isRouteNodeRuleReloadRecent())"))
+        val guard = text.lastIndexOf("if (!DataStore.isRouteNodeRuleReloadRecent())", call)
+        assertTrue(
+            "scheduleRouteNodeCheckAfterConnect must be gated by the rule-reload marker",
+            guard >= 0 && call - guard < 300
+        )
     }
 
     @Test
