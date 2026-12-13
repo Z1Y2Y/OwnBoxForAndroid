@@ -207,12 +207,19 @@ class BaseService {
             DataStore.serviceState = s
             runCatching { DataStore.serviceConnectedPersisted = (s == State.Connected) }
             if (s == State.Connected) {
-                // 新的连接会话：旧的路由节点探测结果一律作废，连上后测一次。
-                runCatching { DataStore.beginRouteNodeEpoch() }
-                // 新连接算新的一轮：同样的节点再失败，可以重新提醒
-                runCatching { RouteNodeHealth.clearAlerted() }
-                // 补丁 34：不再连上就全量测；只记下新一轮起点，之后由流量循环按“在用且异常”触发
-                RouteNodeHealth.onNetworkEpoch()
+                // 补丁 36：路由规则变更（RouteFragment / RouteSettingsActivity 保存规则）也会
+                // reloadService() 回到 Connected。连接号和网络其实没变，旧的探测结论仍然有效：
+                // 不作废、不清已提醒、不全量重测，改完一条返回就能接着改下一条失败规则。
+                if (DataStore.isRouteNodeRuleReloadRecent()) {
+                    Logs.d("BaseService: Connected after route-rule reload, keep route node results")
+                } else {
+                    // 新的连接会话：旧的路由节点探测结果一律作废，连上后测一次。
+                    runCatching { DataStore.beginRouteNodeEpoch() }
+                    // 新连接算新的一轮：同样的节点再失败，可以重新提醒
+                    runCatching { RouteNodeHealth.clearAlerted() }
+                    // 补丁 34：不再连上就全量测；只记下新一轮起点，之后由流量循环按“在用且异常”触发
+                    RouteNodeHealth.onNetworkEpoch()
+                }
             }
             binder.stateChanged(s, msg)
             runOnDefaultDispatcher {
@@ -221,6 +228,8 @@ class BaseService {
             if (s == State.Stopping || s == State.Stopped || s == State.Idle) {
                 notification?.listenPostSpeed = false
                 if (s == State.Stopped || s == State.Idle) {
+                    // 用户真的断开了（不是规则变更的重启）：规则重载标记作废，下次连上算新会话
+                    if (!isRestarting) runCatching { DataStore.clearRouteNodeRuleReload() }
                     NotificationManagerCompat.from(SagerNet.application).cancel(ServiceNotification.notificationId)
                     SagerNet.notification.cancel(ServiceNotification.notificationId)
                 }
@@ -1231,6 +1240,8 @@ class BaseService {
                         // 网络换了：之前测过的节点结论不再可信，稍后重测一次
                         runCatching { DataStore.beginRouteNodeEpoch() }
                         runCatching { RouteNodeHealth.clearAlerted() }
+                        // 换了网就是新会话：规则重载标记作废
+                        runCatching { DataStore.clearRouteNodeRuleReload() }
                         // 补丁 34：只在 15 秒后测 30 分钟内用过的路由节点
                         RouteNodeHealth.onNetworkEpoch()
                         if (data.state == State.Connecting) {

@@ -28,6 +28,9 @@ import io.nekohasekai.sagernet.BuildConfig
 import io.nekohasekai.sagernet.fmt.shadowsocks.ShadowsocksBean
 import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
+import io.nekohasekai.sagernet.route.ROUTE_NODE_QUIET_LINGER_MS
+import io.nekohasekai.sagernet.route.ROUTE_NODE_QUIET_WINDOW_MS
+import io.nekohasekai.sagernet.route.isRouteNodeRuleReloadWindow
 import io.nekohasekai.sagernet.utils.Theme
 import moe.matsuri.nb4a.TempDatabase
 import java.util.concurrent.ConcurrentHashMap
@@ -130,6 +133,45 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     fun beginRouteNodeEpoch(nowMs: Long = System.currentTimeMillis()) {
         runCatching { routeNodeEpochStartMs = nowMs }
     }
+
+    // 补丁 36：路由规则变更（保存/切换/增删/排序）触发的服务重载。连接号与网络其实没变，
+    // 回到 Connected 时不能作废旧探测结果，否则用户改完一条返回、其余失败规则整片消失，
+    // 得干等下一轮探测。主进程写、:bg 的服务读（同一个 PublicDatabase KV）。
+    var routeNodeRuleReloadAtMs by configurationStore.long("routeNodeRuleReloadAtMs") { 0L }
+
+    fun markRouteNodeRuleReload(nowMs: Long = System.currentTimeMillis()) {
+        runCatching { routeNodeRuleReloadAtMs = nowMs }
+    }
+
+    fun clearRouteNodeRuleReload() {
+        runCatching { if (routeNodeRuleReloadAtMs != 0L) routeNodeRuleReloadAtMs = 0L }
+    }
+
+    /** 刚才是规则变更触发的重载：这次回到 Connected 不算“新连接/换网”。 */
+    fun isRouteNodeRuleReloadRecent(nowMs: Long = System.currentTimeMillis()): Boolean =
+        runCatching {
+            isRouteNodeRuleReloadWindow(nowMs, routeNodeRuleReloadAtMs)
+        }.getOrDefault(false)
+
+    // 补丁 36：用户正停在路由页 / 正在编辑路由规则。这段时间 App 内只静默更新顶部告警条与
+    // 列表红字，不弹模态框、不发系统通知（:bg 的服务也读这个标记，跨进程有效）。
+    var routeNodeQuietUntilMs by configurationStore.long("routeNodeQuietUntilMs") { 0L }
+
+    /** 路由页/编辑页可见：开始（或续上）静默窗口。 */
+    fun beginRouteNodeQuiet(nowMs: Long = System.currentTimeMillis()) {
+        runCatching { routeNodeQuietUntilMs = nowMs + ROUTE_NODE_QUIET_WINDOW_MS }
+    }
+
+    /** 路由页/编辑页离开：只留几秒余量给页面切换，避免返回途中跳出通知。 */
+    fun endRouteNodeQuiet(nowMs: Long = System.currentTimeMillis()) {
+        runCatching {
+            val lingerUntil = nowMs + ROUTE_NODE_QUIET_LINGER_MS
+            if (routeNodeQuietUntilMs > lingerUntil) routeNodeQuietUntilMs = lingerUntil
+        }
+    }
+
+    fun isRouteNodeQuiet(nowMs: Long = System.currentTimeMillis()): Boolean =
+        runCatching { routeNodeQuietUntilMs > nowMs }.getOrDefault(false)
 
     var showSubscriptionInfoCard by configurationStore.boolean(Key.SHOW_SUBSCRIPTION_INFO_CARD) { true }
     var customThemeColor by configurationStore.int("custom_theme_color") { 0x00E676 }

@@ -1542,7 +1542,10 @@ class MainActivity : ThemedActivity(),
         DataStore.serviceState = state
         refreshConfigurationProfileState()
         if (state == BaseService.State.Connected && previousState != BaseService.State.Connected) {
-            scheduleRouteNodeCheckAfterConnect()
+            // 补丁 36：路由规则变更触发的重载不是新连接：结果照样有效，不要重置闪现、也不要补测
+            if (!DataStore.isRouteNodeRuleReloadRecent()) {
+                scheduleRouteNodeCheckAfterConnect()
+            }
         }
 
         showServicePhase(state, msg != null)

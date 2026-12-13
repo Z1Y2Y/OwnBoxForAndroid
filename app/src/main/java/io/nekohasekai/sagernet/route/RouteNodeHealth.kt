@@ -19,6 +19,8 @@ import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProfileManager
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.RuleEntity
+import io.nekohasekai.sagernet.fmt.internal.BalancerBean
+import io.nekohasekai.sagernet.fmt.internal.BalancerMemberResolver
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
@@ -34,6 +36,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 路由单节点失效探测。
@@ -53,22 +56,28 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - 没有任何定时巡检。:bg 进程复用已有的流量循环（[io.nekohasekai.sagernet.bg.proto.TrafficLooper]），
  *    每次 tick 只做纯内存的收发字节账（[RouteNodeTrafficWatch]）：
  *    · 节点有正常回包（rx 在涨）= 健康，零探测，失败过的也直接判恢复并撤通知；
- *    · “有 tx 没 rx”持续 15 秒且发出 ≥2KB = 真卡住了，只测这一个节点；
+ *    · “有 tx 没 rx”持续 30 秒且发出 ≥8KB = 真卡住了，只测这一个节点（补丁 36 从 15 秒/2KB 放宽）；
  *    · 节点被 IP 封死时连接根本建不起来、tx 也是 0，所以再补一条：30 分钟内用过的节点
  *      突然 10 分钟一点流量都没有、而别的节点照常回包（用户在上网）时，测它一次；
  *    · 切网络/重连 VPN 后 15 秒，只测 30 分钟内用过的节点；从没用过的路由永远不在后台测。
  *  - 确认：第一次失败只算疑似，后台 15 秒、45 秒后各复测（跨约 1 分钟），连续 3 次都失败才算失败；
- *  - 排除本机断网：别的节点刚有回包 → 网络正常；否则测当前主节点做对照；只有两者都拿不到时
- *    才看系统的 VALIDATED（国内很多机型这个标志常年 false，不能让它挡住真故障）；
+ *  - 排除本机断网：别的节点刚有回包 → 网络正常；否则测当前主节点做对照（主节点是策略组时
+ *    先解析组里当前选中的出站节点）；只有两者都拿不到时才看系统的 VALIDATED（国内很多机型
+ *    这个标志常年 false，不能让它挡住真故障）；
  *  - 系统通知只发给“正在用”的节点（上面几种触发），没在用的备用路由挂了只在路由页标红；
  *  - 确认失败后退避：10 → 20 → 40 分钟才再测一次，期间有回包就立即判恢复。
+ *
+ * 不打断编辑（补丁 36）：
+ *  - 路由规则变更触发的服务重载不作废已有结论、不触发全量重测，改完一条可以立刻接着改下一条；
+ *  - 用户停在路由页/编辑路由期间只静默更新顶部告警条与列表红字，不弹模态框、不发系统通知；
+ *  - 确认失败后先等 30 秒：这 30 秒内真实流量回来了（或在路由页改规则）就不发通知，仍然失败才响。
  *
  * 时效：
  *  - 自己探测通过的节点 5 分钟、失败 3 分钟内复用；配置页（节点列表）的结果只信 2 分钟；
  *  - 换了网络或重新连上 VPN 时 [DataStore.routeNodeEpochStartMs] 前进，之前的任何结果
  *    一律作废，重新测（避免拿旧连接/旧网络的结论冒充实时状态）；
- *  - 同一批失败只提醒一次（弹窗/顶部闪现/通知共用同一个已提醒签名），失败消失后自动撤掉通知；
- *    手动测试、改过规则、换了网络或重连 VPN 后才会重新允许提醒；
+ *  - 同一批失败只提醒一次（顶部闪现与系统通知共用同一个已提醒签名），失败消失后自动撤掉通知；
+ *    手动测试、改过规则、换了网络或重连 VPN 后才会重新允许提醒（路由页只静态标红，不弹框）；
  *  - 回到前台/重新打开路由页时从 DataStore 把上次结论放回界面（[restore]），不重测、不重复提醒。
  *
  * 策略组（TYPE_BALANCER）不在此探测：组内成员健康由组的自动测速/切换负责。
@@ -92,6 +101,56 @@ internal const val ROUTE_NODE_FAILED_FRESH_MS = 3 * 60_000L
 
 /** 配置页测速结果最多只能信 2 分钟：再久就不算实时了。 */
 internal const val ROUTE_NODE_CONFIG_FRESH_MS = 2 * 60_000L
+
+/**
+ * 补丁 36：路由规则变更触发的服务重载，在这个窗口内回到 Connected 都算“同一次连接”。
+ *
+ * 保存/切换/增删/排序规则都会 `reloadService()` 重启一次代理服务。它的 Connected 不是
+ * “新连接”也不是“换网”：不作废旧探测结果、不清已提醒、不重测，用户改完一条返回就能
+ * 接着点下一条失败规则。窗口给得比一次重启宽松，避免慢机型上被当成真重连。
+ */
+internal const val ROUTE_NODE_RULE_RELOAD_WINDOW_MS = 3 * 60_000L
+
+/** 补丁 36：路由页/编辑页可见时，静默窗口每次续期的长度。 */
+internal const val ROUTE_NODE_QUIET_WINDOW_MS = 10 * 60_000L
+
+/** 补丁 36：离开路由页/编辑页后只留几秒余量，避免页面切换（选节点、返回）途中跳出通知。 */
+internal const val ROUTE_NODE_QUIET_LINGER_MS = 15_000L
+
+/** 补丁 36：确认失败后先等这么久（看真实流量是否恢复、用户是否在改规则）再发通知。 */
+internal const val ROUTE_NODE_NOTIFY_GRACE_MS = 30_000L
+
+/** 补丁 36：用户在改规则时，延迟通知最多再等这么久（到点就不再等，页面自己已标红）。 */
+internal const val ROUTE_NODE_NOTIFY_QUIET_RECHECK_MAX_MS = 5 * 60_000L
+
+internal const val ROUTE_NODE_NOTIFY_QUIET_RECHECK_STEP_MS = 15_000L
+
+/** 补丁 36：后台（会发通知的）探测单次超时下限：8 秒。前台手动测试不受影响。 */
+internal const val ROUTE_NODE_BACKGROUND_MIN_TIMEOUT_MS = 8_000
+
+/** 规则变更重载后的静默窗口：这段时间内回到 Connected 不算新连接/换网。纯函数，便于单元测试。 */
+internal fun isRouteNodeRuleReloadWindow(now: Long, markedAt: Long): Boolean =
+    markedAt > 0L && now - markedAt in 0..ROUTE_NODE_RULE_RELOAD_WINDOW_MS
+
+/** 用户是否正停在路由页/编辑页（静默窗口内）。纯函数，便于单元测试。 */
+internal fun isRouteNodeQuietWindow(now: Long, quietUntil: Long): Boolean = quietUntil > now
+
+/**
+ * 后台探测该用多长的单次超时（补丁 36）。
+ *
+ * 后台/流量异常探测发生在用户看不见的时候，8 秒下限给慢节点、慢基站足够的握手时间，
+ * 宁可晚一点也不要误报；前台手动测试保持 1 秒下限，不让用户干等。
+ */
+internal fun routeNodeProbeTimeoutMs(configuredMs: Int, background: Boolean): Int =
+    configuredMs.coerceIn(if (background) ROUTE_NODE_BACKGROUND_MIN_TIMEOUT_MS else 1_000, 15_000)
+
+/**
+ * 流量异常的判定门槛（补丁 36 从 15 秒/2KB 放宽）：
+ *  - 有 tx 没 rx 要持续 30 秒，且发出 ≥ 8KB，且最近 30 秒还在发（说明还在被用、还在等回包）。
+ */
+internal const val ROUTE_NODE_STALL_MS = 30_000L
+
+internal const val ROUTE_NODE_STALL_TX_BYTES = 8_192L
 
 /**
  * 只取“启用的、指向具体节点”的路由目标节点，按节点去重。
@@ -222,8 +281,8 @@ internal fun routeNodeBackoffMs(consecutiveFailures: Int): Long = when {
  * 输入是各节点的累计 tx/rx，内部自己算增量；累计值变小（重载配置后计数归零）时只重新对齐基线。
  */
 internal class RouteNodeTrafficWatch(
-    private val stallMs: Long = 15_000L,
-    private val stallTxBytes: Long = 2_048L,
+    private val stallMs: Long = ROUTE_NODE_STALL_MS,
+    private val stallTxBytes: Long = ROUTE_NODE_STALL_TX_BYTES,
 ) {
     private class Entry(
         var tx: Long,
@@ -271,7 +330,7 @@ internal class RouteNodeTrafficWatch(
         }
     }
 
-    /** 有 tx 没 rx：持续 ≥15 秒、发出 ≥2KB，且最近 15 秒还在发（说明还在被用、还在等回包）。 */
+    /** 有 tx 没 rx：持续 ≥30 秒、发出 ≥8KB，且最近 30 秒还在发（说明还在被用、还在等回包）。 */
     @Synchronized
     fun isStalled(id: Long, now: Long): Boolean {
         val e = entries[id] ?: return false
@@ -365,6 +424,37 @@ internal fun routeNodeEditRetestIds(
     else -> emptySet()
 }
 
+/**
+ * 主代理做对照探测时该用哪个节点（补丁 36）。纯函数，便于单元测试。
+ *
+ * 以前主代理是策略组（自动选择/urltest/故障转移…）就直接放弃对照，只看系统的 VALIDATED。
+ * 国内很多机型 VALIDATED 常年 false，于是“策略组主代理 + 路由指向的单节点挂了”时，
+ * 真故障被当成网络问题吞掉。现在：
+ *  - 普通节点：就用它（它自己也是被测节点时不做对照）；
+ *  - 策略组：先用组里当前实际选中的出站节点（[DataStore.activeLeafProfileId]）；
+ *    拿不到（刚重启、还没上报）时退一步用组内第一个可用的成员节点。
+ *
+ * @return 对照节点 id；null = 没有可用的对照
+ */
+internal fun routeNodeControlProfileId(
+    selectedProfileId: Long,
+    selectedIsGroup: Boolean,
+    activeLeafProfileId: Long,
+    groupMemberIds: List<Long>,
+    targetIds: Set<Long>,
+): Long? {
+    if (selectedProfileId <= 0L) return null
+    if (!selectedIsGroup) return selectedProfileId.takeIf { it !in targetIds }
+    if (activeLeafProfileId > 0L && activeLeafProfileId != selectedProfileId &&
+        activeLeafProfileId !in targetIds
+    ) {
+        return activeLeafProfileId
+    }
+    return groupMemberIds.firstOrNull {
+        it > 0L && it != selectedProfileId && it !in targetIds
+    }
+}
+
 object RouteNodeHealth {
 
     /**
@@ -440,6 +530,9 @@ object RouteNodeHealth {
 
     /** 各节点连续确认失败的次数（决定退避长度）。 */
     private val consecutiveFailures = ConcurrentHashMap<Long, Int>()
+
+    /** 补丁 36：延迟通知的序号，后一轮探测会作废前一轮的待发通知。 */
+    private val notifyGraceToken = AtomicLong(0L)
 
     /** 切网络/重连后待测的“在用”节点，和这一轮的起点。 */
     private val epochPending = ConcurrentHashMap.newKeySet<Long>()
@@ -659,7 +752,12 @@ object RouteNodeHealth {
                 notifyListeners()
 
                 if (pending.isNotEmpty()) {
-                    val timeout = DataStore.connectionTestTimeout.coerceIn(1000, 15000)
+                    // 补丁 36：会发通知的后台/流量异常探测保底 8 秒，别把慢握手当成掉线；
+                    // 前台手动测试保持 1 秒下限，不让用户干等。
+                    val timeout = routeNodeProbeTimeoutMs(
+                        DataStore.connectionTestTimeout,
+                        background = notifyWhenFailing,
+                    )
                     val semaphore = Semaphore(PROBE_CONCURRENCY)
                     val outcomes = coroutineScope {
                         pending.map { target ->
@@ -766,7 +864,8 @@ object RouteNodeHealth {
                     // 补丁 34：只为“正在用”的节点发系统通知；没在用的只在路由页标红
                     val toNotify = if (notifyOnlyIds == null) failures
                     else failures.filter { it.outbound in notifyOnlyIds }
-                    if (toNotify.isNotEmpty()) maybeNotify(appContext, toNotify)
+                    // 补丁 36：确认失败不立即响，先等 30 秒观察（见 scheduleFailureNotification）
+                    if (toNotify.isNotEmpty()) scheduleFailureNotification(appContext, toNotify)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1047,16 +1146,36 @@ object RouteNodeHealth {
     }.getOrDefault(true)
 
     /**
-     * 对照探测：用当前选中的主节点测一次。主节点也不通 = 大概率是本机网络问题。
-     * 主节点是策略组/就是被测节点之一/取不到时返回 null（不做对照，只看系统网络验证）。
+     * 对照探测：用当前主代理实际在用的节点测一次。它也不通 = 大概率是本机网络问题。
+     *
+     * 补丁 36：主代理是策略组（自动选择/urltest/故障转移…）时，先解析组里当前实际选中的
+     * 出站节点（[DataStore.activeLeafProfileId]），解析不到再用组内第一个可用成员；原先直接
+     * 返回 null，主代理用策略组的用户就失去了这层“排除本机网络波动”的对照保护。
      */
     private suspend fun controlProbe(targetIds: Set<Long>, timeoutMs: Int): Boolean? {
         val id = runCatching { DataStore.selectedProxy }.getOrDefault(0L)
-        if (id <= 0L || id in targetIds) return null
+        if (id <= 0L) return null
         val profile = runCatching { ProfileManager.getProfile(id) }.getOrNull() ?: return null
-        if (profile.type == ProxyEntity.TYPE_BALANCER) return null
-        return probeOne(profile, timeoutMs).state == RouteNodeState.AVAILABLE
+        val isGroup = profile.type == ProxyEntity.TYPE_BALANCER
+        val controlId = routeNodeControlProfileId(
+            selectedProfileId = id,
+            selectedIsGroup = isGroup,
+            activeLeafProfileId = if (isGroup) {
+                runCatching { DataStore.activeLeafProfileId }.getOrDefault(0L)
+            } else 0L,
+            groupMemberIds = if (isGroup) groupMemberProfileIds(profile) else emptyList(),
+            targetIds = targetIds,
+        ) ?: return null
+        val control = runCatching { ProfileManager.getProfile(controlId) }.getOrNull() ?: return null
+        if (control.type == ProxyEntity.TYPE_BALANCER) return null
+        return probeOne(control, timeoutMs).state == RouteNodeState.AVAILABLE
     }
+
+    /** 策略组成员节点（已按组的筛选规则过滤，顺序即组的默认优先顺序）。 */
+    private fun groupMemberProfileIds(group: ProxyEntity): List<Long> = runCatching {
+        val bean = group.requireBean() as? BalancerBean ?: return@runCatching emptyList<Long>()
+        BalancerMemberResolver.resolve(bean, selfId = group.id).members.map { it.id }
+    }.getOrDefault(emptyList())
 
     private fun appErrorText(resId: Int): String =
         runCatching { SagerNet.application.getString(resId) }.getOrDefault("timeout")
@@ -1123,9 +1242,57 @@ object RouteNodeHealth {
         return raw.substring(0, index) to at
     }
 
+    /**
+     * 补丁 36：确认失败先不急着响。等 [ROUTE_NODE_NOTIFY_GRACE_MS] 看两件事：
+     *  - 这期间有真实 rx 流量回来（用户已经能上网）= 刚才是假死，判恢复、不发通知；
+     *  - 用户正停在路由页/编辑规则（[DataStore.isRouteNodeQuiet]）= 不打断，页面自己已标红。
+     * 30 秒后仍然失败、而且用户没在改规则，才发系统通知。
+     *
+     * 失败结论已经先写进 [results] 了：这段时间路由页照样立即标红、告警条照样列行。
+     */
+    private fun scheduleFailureNotification(context: Context, failures: List<RuleEntity>) {
+        val ids = failures.map { it.outbound }.filter { it > 0L }.toSet()
+        if (ids.isEmpty()) return
+        val token = notifyGraceToken.incrementAndGet()
+        runOnDefaultDispatcher {
+            delay(ROUTE_NODE_NOTIFY_GRACE_MS)
+            if (token != notifyGraceToken.get()) return@runOnDefaultDispatcher
+            // 用户在改规则：再等等（最多再等 5 分钟），期间一律不弹通知
+            var waited = 0L
+            while (DataStore.isRouteNodeQuiet() && waited < ROUTE_NODE_NOTIFY_QUIET_RECHECK_MAX_MS) {
+                delay(ROUTE_NODE_NOTIFY_QUIET_RECHECK_STEP_MS)
+                waited += ROUTE_NODE_NOTIFY_QUIET_RECHECK_STEP_MS
+                if (token != notifyGraceToken.get()) return@runOnDefaultDispatcher
+            }
+            if (token != notifyGraceToken.get()) return@runOnDefaultDispatcher
+            runCatching {
+                if (DataStore.serviceState != BaseService.State.Connected) return@runCatching
+                val now = System.currentTimeMillis()
+                // 真实流量在观望期里回来了：假死，撤掉失败结论，不打扰
+                val recovered = ids.filter {
+                    trafficWatch.hadRxWithin(it, now, ROUTE_NODE_NOTIFY_GRACE_MS)
+                }
+                if (recovered.isNotEmpty()) markRecoveredByTraffic(recovered, now)
+                if (DataStore.isRouteNodeQuiet()) return@runCatching
+                val failing = currentFailures(ProfileManager.getRules())
+                    .filter { it.outbound in ids }
+                if (failing.isEmpty()) {
+                    cancelNotification(context)
+                } else {
+                    maybeNotify(context, failing)
+                }
+            }.onFailure { Logs.w("RouteNodeHealth: delayed notify failed", it) }
+        }
+    }
+
     private fun maybeNotify(context: Context, failures: List<RuleEntity>, force: Boolean = false) {
         // 路由规则只在 VPN 连上时才生效，没连上就不打扰
         if (DataStore.serviceState != BaseService.State.Connected) return
+        // 补丁 36：用户正停在路由页/编辑规则：页面自己会标红，不在旁边弹系统通知打断
+        if (DataStore.isRouteNodeQuiet()) {
+            Logs.d("RouteNodeHealth: route page is open, keep notification quiet")
+            return
+        }
         // 没有通知权限时不要占掉“已提醒”：回到 App 里还要能弹窗/标红
         if (!canPostNotifications(context)) {
             Logs.w("RouteNodeHealth: POST_NOTIFICATIONS not granted, keep silent and leave alert state open")

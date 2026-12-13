@@ -27,7 +27,6 @@ import io.nekohasekai.sagernet.databinding.LayoutRouteItemBinding
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.route.RouteNodeHealth
 import io.nekohasekai.sagernet.route.RouteNodeState
-import io.nekohasekai.sagernet.route.routeNodeAlertSignature
 import io.nekohasekai.sagernet.route.routeNodeEditRetestIds
 import io.nekohasekai.sagernet.widget.ListListener
 import io.nekohasekai.sagernet.widget.UndoSnackbarManager
@@ -106,14 +105,10 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
     private var healthBannerText: TextView? = null
     private var healthBannerRows: LinearLayout? = null
     private var healthRowsSignature: String? = null
-    private var lastAlertSignature: String? = null
 
     // 从失败详情里点规则去改：回来只重测这条规则改后需要重测的那一个节点
     private var editingRuleId = 0L
     private var editingOutboundBefore = 0L
-    // 刚改完一条规则返回：顶部告警条已列出剩下的未改失败规则，这一轮不再弹模态框
-    // 打断用户继续点下一条
-    private var suppressHealthDialogOnce = false
     private val ruleEditLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -125,10 +120,9 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         // 没保存就退出：不重测
         if (result.resultCode != android.app.Activity.RESULT_OK) return@registerForActivityResult
         val appContext = context?.applicationContext ?: return@registerForActivityResult
-        // 规则改过了：算新的一轮，改完仍失败可以再提醒一次
-        RouteNodeHealth.clearAlerted()
-        lastAlertSignature = null
-        suppressHealthDialogOnce = true
+        // 规则改过了：算新的一轮，改完仍失败可以再在页面里提醒一次；
+        // 但同一批失败不再响一声通知（用户在页面上已经看得到）
+        RouteNodeHealth.clearAlerted(includeNotify = false)
         updateHealthBanner()
         runOnDefaultDispatcher {
             val rule = runCatching { SagerDatabase.rulesDao.getById(ruleId) }.getOrNull()
@@ -142,7 +136,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                     RouteNodeHealth.resultOf(newOutbound)?.state != RouteNodeState.AVAILABLE,
             )
             if (affected.isEmpty()) {
-                onMainDispatcher { suppressHealthDialogOnce = false }
                 return@runOnDefaultDispatcher
             }
             // 只重测这一个节点；其他节点（包括旧节点）的结果不动
@@ -158,12 +151,14 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         override fun onRouteNodeHealthChanged() {
             val root = view ?: return
             root.post {
-                if (!isAdded) return@post
+                if (!isAdded || !isResumed) return@post
+                // 补丁 36：用户正看着路由页：续上静默窗口，只静默更新告警条和列表红字，
+                // 不弹模态框，也不让 :bg 在这时发系统通知。
+                DataStore.beginRouteNodeQuiet()
                 updateHealthBanner()
                 if (::ruleAdapter.isInitialized) {
                     ruleAdapter.notifyItemRangeChanged(1, ruleAdapter.ruleList.size)
                 }
-                maybeShowHealthDialog()
             }
         }
     }
@@ -172,6 +167,9 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         if (DataStore.serviceState.started) {
             runOnDefaultDispatcher {
                 try {
+                    // 补丁 36：这是路由规则变更引起的重载（不是重连/换网）：打标记，让服务回到
+                    // Connected 时保留现有探测结论，用户改完一条可以立刻接着改下一条。
+                    DataStore.markRouteNodeRuleReload()
                     SagerNet.reloadService()
                 } catch (e: Exception) {
                     Logs.w(e)
@@ -200,6 +198,8 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
 
     override fun onResume() {
         super.onResume()
+        // 补丁 36：停在路由页期间只静默更新（告警条/红字），不弹模态框、不发系统通知
+        DataStore.beginRouteNodeQuiet()
         updateModeBanner()
         updateHealthMenu()
         updateHealthBanner()
@@ -207,6 +207,12 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         // 不因为回到前台就重测，也不对已经提醒过的失败重复打扰；
         // 只有换了网络、或新增/改过规则导致完全没结果的节点才补测。
         RouteNodeHealth.restore(context = context?.applicationContext)
+    }
+
+    override fun onPause() {
+        // 离开路由页（进编辑页时由编辑页马上续上，中间留几秒余量）就不再静默
+        DataStore.endRouteNodeQuiet()
+        super.onPause()
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -319,6 +325,10 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
     /**
      * 顶部告警条：探测中显示进度；有失败节点时，每个失败规则占一行、自己可点，
      * 点哪一行就直接进哪条规则的编辑页（不再经过中间对话框）。
+     *
+     * 补丁 36：路由页不再弹模态告警框（原 maybeShowHealthDialog / showHealthDialog 已移除）。
+     * 用户改规则时，每弹一次框都要先关掉才能接着改下一条；而告警条已经把失败规则逐行列好、
+     * 点哪行就进哪条编辑，所以页面只保留静默更新。“已提醒”签名留给顶部闪现与系统通知。
      */
     private fun updateHealthBanner() {
         val banner = healthBanner ?: return
@@ -381,56 +391,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         }
     }
 
-    /**
-     * 同一批失败只弹一次详情；已经提醒过（上次弹过、或顶部已经闪现过）的不再重复提醒。
-     * 手动测试、改过规则、或换了网络/重连 VPN 后才会重新允许提醒。
-     */
-    private fun maybeShowHealthDialog() {
-        if (!RouteNodeHealth.isEnabled()) return
-        if (RouteNodeHealth.checking) return
-        val failing = currentFailingRules()
-        if (failing.isEmpty()) {
-            lastAlertSignature = null
-            return
-        }
-        val signature = routeNodeAlertSignature(failing)
-        if (suppressHealthDialogOnce) {
-            // 刚改完一条规则返回：告警条已经在列剩下的未改失败规则，别再弹模态框打断
-            suppressHealthDialogOnce = false
-            lastAlertSignature = signature
-            RouteNodeHealth.markAlerted(signature)
-            return
-        }
-        if (signature == lastAlertSignature) return
-        lastAlertSignature = signature
-        if (signature == RouteNodeHealth.alertedSignature()) return
-        RouteNodeHealth.markAlerted(signature)
-        showHealthDialog(failing)
-    }
-
-    /** 失败详情：每条规则可直接点进去修改，改完回来只重测它涉及的节点。 */
-    private fun showHealthDialog(failing: List<RuleEntity> = currentFailingRules()) {
-        if (failing.isEmpty() || !isAdded) return
-        val items = failing.map { rule ->
-            getString(
-                R.string.route_node_failed_item,
-                rule.displayName(),
-                rule.displayOutbound(),
-            )
-        }.toTypedArray()
-        MaterialAlertDialogBuilder(requireContext())
-            .setTitle(R.string.route_node_failed_dialog_title)
-            .setMessage(R.string.route_node_failed_dialog_hint)
-            .setItems(items) { _, which ->
-                failing.getOrNull(which)?.let { openRuleEditor(it) }
-            }
-            .setPositiveButton(R.string.route_node_check_again) { _, _ ->
-                RouteNodeHealth.check(context = context?.applicationContext, force = true)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
     /** 进编辑页并记住这条规则原来的出站，回来时只测改前/改后的节点。 */
     private fun openRuleEditor(rule: RuleEntity) {
         editingRuleId = rule.id
@@ -467,7 +427,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
     private fun hideHealthUi() {
         healthBanner?.visibility = View.GONE
         healthBannerRows?.let { clearHealthRows(it) }
-        lastAlertSignature = null
         if (::ruleAdapter.isInitialized) {
             ruleAdapter.notifyItemRangeChanged(1, ruleAdapter.ruleList.size)
         }
@@ -480,8 +439,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             return
         }
         if (RouteNodeHealth.checking) return
-        // 手动测试算新的一轮：已经提醒过的同一批失败也可以再提醒一次
-        lastAlertSignature = null
+        // 手动测试算新的一轮：已经提醒过的同一批失败可以在页面里再提醒一次（不重复响铃）
         RouteNodeHealth.clearAlerted(includeNotify = false)
         snackbar(R.string.route_node_checking).show()
         RouteNodeHealth.check(context = context?.applicationContext, force = true)

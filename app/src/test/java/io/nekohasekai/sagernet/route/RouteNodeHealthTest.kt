@@ -231,7 +231,81 @@ class RouteNodeHealthTest {
         )
     }
 
-    // 补丁 34：确认失败 + 排除本机网络问题 + 流量异常判断
+    // 补丁 36：规则变更重载不作废结果、路由页/编辑页静默、30 秒观望、8 秒超时保底
+    @Test
+    fun ruleReloadWindow_keepsResultsForAFewMinutesAndExpires() {
+        val now = 10_000_000L
+        assertTrue(isRouteNodeRuleReloadWindow(now, now - 5_000L))
+        assertTrue(isRouteNodeRuleReloadWindow(now, now - 60_000L))
+        assertFalse(isRouteNodeRuleReloadWindow(now, 0L)) // 没标记过
+        assertFalse(isRouteNodeRuleReloadWindow(now, now - 5 * 60_000L)) // 早就过了窗口，算新连接
+        // 时钟异常（标记在未来）也不能永久生效
+        assertFalse(isRouteNodeRuleReloadWindow(now, now + 5_000L))
+    }
+
+    @Test
+    fun quietWindow_coversRoutePageAndExpires() {
+        val now = 10_000_000L
+        assertTrue(isRouteNodeQuietWindow(now, now + 1L))
+        assertTrue(isRouteNodeQuietWindow(now, now + ROUTE_NODE_QUIET_WINDOW_MS))
+        assertFalse(isRouteNodeQuietWindow(now, now))
+        assertFalse(isRouteNodeQuietWindow(now, 0L))
+    }
+
+    @Test
+    fun probeTimeout_backgroundHasEightSecondFloor() {
+        // 后台/流量异常探测：哪怕设置里是 1 秒，也保底 8 秒
+        assertEquals(8_000, routeNodeProbeTimeoutMs(1_000, background = true))
+        assertEquals(8_000, routeNodeProbeTimeoutMs(3_000, background = true))
+        assertEquals(10_000, routeNodeProbeTimeoutMs(10_000, background = true))
+        assertEquals(15_000, routeNodeProbeTimeoutMs(60_000, background = true))
+        // 前台手动测试保持原来的 1 秒下限
+        assertEquals(1_000, routeNodeProbeTimeoutMs(1_000, background = false))
+        assertEquals(15_000, routeNodeProbeTimeoutMs(60_000, background = false))
+    }
+
+    @Test
+    fun controlProbe_usesGroupCurrentLeafOrFallbackMember() {
+        val targets = setOf(40L, 41L)
+        // 主代理是普通节点：直接用它
+        assertEquals(
+            30L,
+            routeNodeControlProfileId(30L, false, 0L, emptyList(), targets)
+        )
+        // 策略组：优先用组里当前实际选中的出站节点
+        assertEquals(
+            31L,
+            routeNodeControlProfileId(20L, true, 31L, listOf(31L, 32L), targets)
+        )
+        // 当前选中的出站节点本身就是被测节点：退到组内下一个成员
+        assertEquals(
+            32L,
+            routeNodeControlProfileId(20L, true, 40L, listOf(40L, 32L), targets)
+        )
+        // 还没上报当前节点（刚重启）：用组内第一个可用成员
+        assertEquals(
+            32L,
+            routeNodeControlProfileId(20L, true, 0L, listOf(32L, 33L), targets)
+        )
+        // 普通主节点自己就是被测节点：没有对照
+        assertNull(routeNodeControlProfileId(40L, false, 0L, emptyList(), targets))
+        // 组里全是被测节点 / 没成员 / 没选主代理：没有对照
+        assertNull(routeNodeControlProfileId(20L, true, 0L, listOf(40L, 41L), targets))
+        assertNull(routeNodeControlProfileId(20L, true, 0L, emptyList(), targets))
+        assertNull(routeNodeControlProfileId(0L, false, 0L, emptyList(), targets))
+        // 组的 id 自己不能当对照节点
+        assertNull(routeNodeControlProfileId(20L, true, 20L, listOf(20L), targets))
+    }
+
+    @Test
+    fun stallThresholds_areThirtySecondsAndEightKilobytes() {
+        assertEquals(30_000L, ROUTE_NODE_STALL_MS)
+        assertEquals(8_192L, ROUTE_NODE_STALL_TX_BYTES)
+        assertEquals(30_000L, ROUTE_NODE_NOTIFY_GRACE_MS)
+        assertEquals(8_000, ROUTE_NODE_BACKGROUND_MIN_TIMEOUT_MS)
+    }
+
+    // 补丁 36：确认失败 + 排除本机网络问题 + 流量异常判断
     @Test
     fun confirmRetry_backgroundSpansAboutOneMinute() {
         assertEquals(listOf(15_000L, 45_000L), routeNodeConfirmRetryDelays(background = true, previouslyFailed = false))
@@ -262,14 +336,30 @@ class RouteNodeHealthTest {
         val w = RouteNodeTrafficWatch()
         w.update(0L, mapOf(7L to longArrayOf(0L, 0L)))
         w.update(1_000L, mapOf(7L to longArrayOf(1_000L, 0L)))
-        w.update(10_000L, mapOf(7L to longArrayOf(2_000L, 0L)))
+        w.update(10_000L, mapOf(7L to longArrayOf(6_000L, 0L)))
         assertEquals(false, w.isStalled(7L, 10_000L)) // 才 9 秒
-        w.update(17_000L, mapOf(7L to longArrayOf(3_000L, 0L)))
-        assertEquals(true, w.isStalled(7L, 17_000L))
+        // 补丁 36：15 秒、6KB 都不再算卡住（原来 15 秒/2KB 就报）
+        w.update(16_000L, mapOf(7L to longArrayOf(6_500L, 0L)))
+        assertEquals(false, w.isStalled(7L, 16_000L))
+        // 发够 8KB 且持续 30 秒以上、最近还在发：才判流量异常
+        w.update(31_000L, mapOf(7L to longArrayOf(9_500L, 0L)))
+        assertEquals(true, w.isStalled(7L, 31_000L))
         // 回包了 = 健康
-        w.update(18_000L, mapOf(7L to longArrayOf(3_100L, 500L)))
-        assertEquals(false, w.isStalled(7L, 18_000L))
-        assertEquals(true, w.hadRxWithin(7L, 18_000L, 5_000L))
+        w.update(32_000L, mapOf(7L to longArrayOf(9_600L, 500L)))
+        assertEquals(false, w.isStalled(7L, 32_000L))
+        assertEquals(true, w.hadRxWithin(7L, 32_000L, 5_000L))
+    }
+
+    @Test
+    fun trafficWatch_largeTxUnderThirtySecondsIsNotStalled() {
+        // 大文件上传：8KB 早超过了，但还不到 30 秒，不能当掉线
+        val w = RouteNodeTrafficWatch()
+        w.update(0L, mapOf(9L to longArrayOf(0L, 0L)))
+        w.update(1_000L, mapOf(9L to longArrayOf(50_000L, 0L)))
+        w.update(20_000L, mapOf(9L to longArrayOf(90_000L, 0L)))
+        assertEquals(false, w.isStalled(9L, 20_000L))
+        w.update(31_000L, mapOf(9L to longArrayOf(96_000L, 0L)))
+        assertEquals(true, w.isStalled(9L, 31_000L))
     }
 
     @Test
@@ -277,8 +367,8 @@ class RouteNodeHealthTest {
         val w = RouteNodeTrafficWatch()
         w.update(0L, mapOf(7L to longArrayOf(0L, 0L)))
         w.update(1_000L, mapOf(7L to longArrayOf(100L, 0L)))
-        w.update(20_000L, mapOf(7L to longArrayOf(200L, 0L)))
-        assertEquals(false, w.isStalled(7L, 20_000L)) // 只发了 200 字节
+        w.update(60_000L, mapOf(7L to longArrayOf(200L, 0L)))
+        assertEquals(false, w.isStalled(7L, 60_000L)) // 一分钟才 200 字节
         val w2 = RouteNodeTrafficWatch()
         w2.update(0L, mapOf(8L to longArrayOf(0L, 0L)))
         w2.update(1_000L, mapOf(8L to longArrayOf(5_000L, 0L)))
@@ -287,8 +377,7 @@ class RouteNodeHealthTest {
     }
 
     @Test
-    fun trafficWatch_counterResetOnlyRebaselines_andOtherRx() {
-        val w = RouteNodeTrafficWatch()
+    fun trafficWatch_counterResetOnlyRebaselines_andOtherRx() {        val w = RouteNodeTrafficWatch()
         w.update(0L, mapOf(1L to longArrayOf(5_000L, 5_000L), 2L to longArrayOf(0L, 0L)))
         w.update(1_000L, mapOf(1L to longArrayOf(0L, 0L), 2L to longArrayOf(10L, 900L)))
         assertEquals(false, w.hadRxWithin(1L, 1_000L, 5_000L))
