@@ -1,5 +1,5 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-index 9204eea..302b901 100644
+index f6e951c3..3d68d9fa 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
 @@ -74,6 +74,7 @@ import io.nekohasekai.sagernet.database.ProxyGroup
@@ -10,7 +10,7 @@ index 9204eea..302b901 100644
  import io.nekohasekai.sagernet.utils.Theme
  import io.nekohasekai.sagernet.utils.LandingIpManager
  import io.nekohasekai.sagernet.utils.UiScaleManager
-@@ -1080,6 +1081,8 @@ class MainActivity : ThemedActivity(),
+@@ -1119,6 +1120,8 @@ class MainActivity : ThemedActivity(),
      }
  
      private var lastFabScrollTransY: Float = 0f
@@ -19,9 +19,9 @@ index 9204eea..302b901 100644
  
      private fun applyBottomBarLayoutStyle() {
          // 补丁 22：底部控制栏样式已撤销（设置项已删），写死经典凹槽样式（2）。
-@@ -1143,17 +1146,48 @@ class MainActivity : ThemedActivity(),
-                 rightMargin = 0,
-                 bottomMargin = 0,
+@@ -1184,17 +1187,48 @@ class MainActivity : ThemedActivity(),
+                 // also clamps the hidden-bar position above the navigation inset.
+                 bottomMargin = binding.stats.currentNavBottomInsetPx() + dp(18) - ringHalf,
              )
 -            // 补丁 25：经典样式下 FAB 容器锚定底栏顶部，底栏隐藏（断开/滚动）
 -            // 时容器随底栏 translationY 下沉，只剩上半圆。.85 的 FAB 带
@@ -78,7 +78,7 @@ index 9204eea..302b901 100644
              }
          } else {
              val statsActive = binding.stats.isConnectedAndAllowed()
-@@ -1248,17 +1282,34 @@ class MainActivity : ThemedActivity(),
+@@ -1352,17 +1386,34 @@ class MainActivity : ThemedActivity(),
              animate,
          )
          syncFabPositionForBottomBar()
@@ -120,7 +120,7 @@ index 9204eea..302b901 100644
          }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
 new file mode 100644
-index 0000000..8f92429
+index 00000000..8f924293
 --- /dev/null
 +++ b/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
 @@ -0,0 +1,89 @@
@@ -214,7 +214,7 @@ index 0000000..8f92429
 +    }
 +}
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
-index 6d543b5..9cae5fc 100644
+index 2bedfbe9..7c51633a 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
 @@ -1,5 +1,8 @@
@@ -233,8 +233,8 @@ index 6d543b5..9cae5fc 100644
 +import android.view.animation.PathInterpolator
  import android.widget.ImageView
  import android.widget.TextView
- import androidx.appcompat.widget.TooltipCompat
-@@ -47,8 +51,6 @@ class StatsBar @JvmOverloads constructor(
+ import android.widget.Toast
+@@ -48,8 +52,6 @@ class StatsBar @JvmOverloads constructor(
  ) : BottomAppBar(context, attrs, defStyleAttr) {
      companion object {
          private const val SCROLL_TOGGLE_THRESHOLD_DP = 8f
@@ -243,7 +243,7 @@ index 6d543b5..9cae5fc 100644
          private const val AUTO_LANDING_IP_DEBOUNCE_MS = 350L
          private const val SILENT_TEST_COOLDOWN_MS = 3_000L
          private const val SILENT_TEST_FAILURE_BACKOFF_MS = 10_000L
-@@ -64,13 +66,6 @@ class StatsBar @JvmOverloads constructor(
+@@ -65,13 +67,6 @@ class StatsBar @JvmOverloads constructor(
          }
      }
  
@@ -257,7 +257,7 @@ index 6d543b5..9cae5fc 100644
      private lateinit var statusText: TextView
      private lateinit var statusTitleText: TextView
      private lateinit var statusIpText: TextView
-@@ -110,8 +105,17 @@ class StatsBar @JvmOverloads constructor(
+@@ -111,8 +106,17 @@ class StatsBar @JvmOverloads constructor(
      @Suppress("unused")
      private lateinit var behavior: YourBehavior
      private var currentState = BaseService.State.Idle
@@ -277,7 +277,7 @@ index 6d543b5..9cae5fc 100644
      private var pendingDisconnectedReset = false
      private var landingIpJob: Job? = null
  
-@@ -125,7 +129,6 @@ class StatsBar @JvmOverloads constructor(
+@@ -126,7 +130,6 @@ class StatsBar @JvmOverloads constructor(
          set(value) {
              if (field == value) return
              field = value
@@ -285,7 +285,7 @@ index 6d543b5..9cae5fc 100644
              resetScrollDriverState()
              updateHideOnScroll()
          }
-@@ -146,13 +149,21 @@ class StatsBar @JvmOverloads constructor(
+@@ -147,13 +150,21 @@ class StatsBar @JvmOverloads constructor(
              if (systemNavBottomInset != bars.bottom) {
                  systemNavBottomInset = bars.bottom
                  applyBottomBarMarginsAndPadding()
@@ -309,7 +309,7 @@ index 6d543b5..9cae5fc 100644
  
      fun isConnectedAndAllowed(): Boolean = shouldShow()
  
-@@ -214,6 +225,7 @@ class StatsBar @JvmOverloads constructor(
+@@ -215,6 +226,7 @@ class StatsBar @JvmOverloads constructor(
          applyBottomBarMarginsAndPadding()
          updateThemeColors(force = true)
          updateStatusViews()
@@ -317,7 +317,7 @@ index 6d543b5..9cae5fc 100644
      }
  
      private fun applyBottomBarMarginsAndPadding() {
-@@ -265,45 +277,70 @@ class StatsBar @JvmOverloads constructor(
+@@ -266,45 +278,70 @@ class StatsBar @JvmOverloads constructor(
              type: Int,
          ): Boolean {
              if (useExternalScrollDriver) return false
@@ -417,7 +417,7 @@ index 6d543b5..9cae5fc 100644
      }
  
      private fun applyBottomBarScale() {
-@@ -541,6 +578,16 @@ class StatsBar @JvmOverloads constructor(
+@@ -546,6 +583,16 @@ class StatsBar @JvmOverloads constructor(
          super.onAttachedToWindow()
          initViews()
          updateThemeColors()
@@ -434,7 +434,7 @@ index 6d543b5..9cae5fc 100644
      }
  
      fun onIpDetailClicked() {
-@@ -586,8 +633,9 @@ class StatsBar @JvmOverloads constructor(
+@@ -591,8 +638,9 @@ class StatsBar @JvmOverloads constructor(
      }
  
      private fun updateHideOnScroll() {
@@ -446,7 +446,7 @@ index 6d543b5..9cae5fc 100644
      }
  
      private fun shouldShow(): Boolean {
-@@ -599,13 +647,13 @@ class StatsBar @JvmOverloads constructor(
+@@ -604,13 +652,13 @@ class StatsBar @JvmOverloads constructor(
          scrollAccumulatedDy = 0
      }
  
@@ -465,7 +465,7 @@ index 6d543b5..9cae5fc 100644
  
          val direction = if (dy > 0) 1 else -1
          if (direction != scrollDirection) {
-@@ -625,8 +673,7 @@ class StatsBar @JvmOverloads constructor(
+@@ -630,8 +678,7 @@ class StatsBar @JvmOverloads constructor(
  
          scrollHidden = wantHidden
          scrollAccumulatedDy = 0
@@ -475,7 +475,7 @@ index 6d543b5..9cae5fc 100644
      }
  
      fun syncMainControls(
-@@ -636,157 +683,138 @@ class StatsBar @JvmOverloads constructor(
+@@ -641,157 +688,138 @@ class StatsBar @JvmOverloads constructor(
          animate: Boolean,
      ) {
          runOnUi {
@@ -740,7 +740,7 @@ index 6d543b5..9cae5fc 100644
          animate().setListener(null).withEndAction(null).cancel()
          (getTag(R.id.motion_tag_spring_ty) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
          (getTag(R.id.motion_tag_spring_x) as? androidx.dynamicanimation.animation.SpringAnimation)?.cancel()
-@@ -961,9 +989,8 @@ class StatsBar @JvmOverloads constructor(
+@@ -970,9 +998,8 @@ class StatsBar @JvmOverloads constructor(
                  landingIpJob = null
                  LandingIpManager.clearCache(resetBackoff = true)
                  pendingDisconnectedReset = true
@@ -754,7 +754,7 @@ index 6d543b5..9cae5fc 100644
              }
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt b/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
 new file mode 100644
-index 0000000..3608507
+index 00000000..36085078
 --- /dev/null
 +++ b/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
 @@ -0,0 +1,105 @@

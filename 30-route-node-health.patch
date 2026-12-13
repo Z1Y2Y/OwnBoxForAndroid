@@ -1,5 +1,5 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt b/app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt
-index 2f39453..116bd6a 100644
+index 2f394538..116bd6a6 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt
 @@ -25,6 +25,7 @@ import io.nekohasekai.sagernet.ktx.Logs
@@ -41,10 +41,10 @@ index 2f39453..116bd6a 100644
                  )
              }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
-index cc2e949..1190b22 100644
+index b176b02e..957ad0ae 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
-@@ -21,6 +21,7 @@ import io.nekohasekai.sagernet.database.SagerDatabase
+@@ -22,6 +22,7 @@ import io.nekohasekai.sagernet.database.SagerDatabase
  import io.nekohasekai.sagernet.ktx.*
  import androidx.core.app.NotificationManagerCompat
  import io.nekohasekai.sagernet.plugin.PluginManager
@@ -52,7 +52,7 @@ index cc2e949..1190b22 100644
  import io.nekohasekai.sagernet.utils.DefaultNetworkListener
  import io.nekohasekai.sagernet.utils.LandingIpManager
  import io.nekohasekai.sagernet.utils.NetworkIPv6Detector
-@@ -166,6 +167,13 @@ class BaseService {
+@@ -178,6 +179,13 @@ class BaseService {
                      if (DataStore.wakeResetConnections) {
                          Libcore.resetAllConnections(true)
                      }
@@ -66,7 +66,7 @@ index cc2e949..1190b22 100644
                  }
  
                  Action.CLOSE -> service.stopRunner()
-@@ -173,6 +181,13 @@ class BaseService {
+@@ -185,6 +193,13 @@ class BaseService {
                  else -> service.stopRunner()
              }
          }
@@ -80,7 +80,7 @@ index cc2e949..1190b22 100644
          var closeReceiverRegistered = false
  
          val binder = Binder(this)
-@@ -185,6 +200,15 @@ class BaseService {
+@@ -197,6 +212,15 @@ class BaseService {
              stoppingSinceElapsedMs = if (s == State.Stopping) SystemClock.elapsedRealtime() else 0L
              DataStore.serviceState = s
              runCatching { DataStore.serviceConnectedPersisted = (s == State.Connected) }
@@ -96,7 +96,7 @@ index cc2e949..1190b22 100644
              binder.stateChanged(s, msg)
              runOnDefaultDispatcher {
                  runCatching { io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application) }
-@@ -944,6 +968,10 @@ class BaseService {
+@@ -1211,6 +1235,10 @@ class BaseService {
                              Logs.w(e)
                          }
                          NativeInterface.clearInterfaceCache()
@@ -108,7 +108,7 @@ index cc2e949..1190b22 100644
                              if (data.manualStopRequested || data.isSmartStopped) {
                                  return@start
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt
-index 9c086ae..bcaa222 100644
+index 9c086aea..bcaa2227 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt
 @@ -16,6 +16,7 @@ import io.nekohasekai.sagernet.database.SagerDatabase
@@ -161,10 +161,10 @@ index 9c086ae..bcaa222 100644
              data.notification?.apply {
                  if (listenPostSpeed && isInteractive) {
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-index 4c9bac3..917b401 100644
+index ccdfe704..8455f81f 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-@@ -112,6 +112,18 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+@@ -119,6 +119,18 @@ object DataStore : OnPreferenceDataStoreChangeListener {
      var activeLeafProfileId by configurationStore.long("activeLeafProfileId") { 0L }
      var activeLeafProfileName by configurationStore.string("activeLeafProfileName") { "" }
      var activeBalancerId by configurationStore.long("activeBalancerId") { 0L }
@@ -185,7 +185,7 @@ index 4c9bac3..917b401 100644
      var hapticFeedback by configurationStore.boolean(Key.HAPTIC_FEEDBACK) { true }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt b/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt
 new file mode 100644
-index 0000000..f2441d8
+index 00000000..f2441d8c
 --- /dev/null
 +++ b/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt
 @@ -0,0 +1,821 @@
@@ -1011,7 +1011,7 @@ index 0000000..f2441d8
 +    }
 +}
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-index 31c2528..891ca85 100644
+index 4851d086..74672d95 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
 @@ -71,6 +71,7 @@ import io.nekohasekai.sagernet.database.GroupManager
@@ -1031,7 +1031,7 @@ index 31c2528..891ca85 100644
  import io.nekohasekai.sagernet.group.GroupInterfaceAdapter
  import io.nekohasekai.sagernet.group.GroupUpdater
  import io.nekohasekai.sagernet.ktx.deduplicateProxies
-@@ -280,7 +283,12 @@ class MainActivity : ThemedActivity(),
+@@ -297,7 +300,12 @@ class MainActivity : ThemedActivity(),
          )
  
          if (savedInstanceState == null) {
@@ -1045,7 +1045,7 @@ index 31c2528..891ca85 100644
          } else {
              currentMainFragment =
                  supportFragmentManager.findFragmentById(R.id.fragment_holder) as? ToolbarFragment
-@@ -368,6 +376,7 @@ class MainActivity : ThemedActivity(),
+@@ -385,6 +393,7 @@ class MainActivity : ThemedActivity(),
  
          setContentView(binding.root)
          applyBottomBarLayoutStyle()
@@ -1053,7 +1053,7 @@ index 31c2528..891ca85 100644
          currentMainFragment =
              supportFragmentManager.findFragmentById(R.id.fragment_holder) as? ToolbarFragment
                  ?: currentMainFragment
-@@ -542,6 +551,10 @@ class MainActivity : ThemedActivity(),
+@@ -580,6 +589,10 @@ class MainActivity : ThemedActivity(),
      override fun onNewIntent(intent: Intent) {
          super.onNewIntent(intent)
  
@@ -1064,17 +1064,17 @@ index 31c2528..891ca85 100644
          val uri = intent.data ?: return
  
          runOnDefaultDispatcher {
-@@ -1391,6 +1404,9 @@ class MainActivity : ThemedActivity(),
+@@ -1528,6 +1541,9 @@ class MainActivity : ThemedActivity(),
          val previousState = DataStore.serviceState
          DataStore.serviceState = state
          refreshConfigurationProfileState()
 +        if (state == BaseService.State.Connected && previousState != BaseService.State.Connected) {
 +            scheduleRouteNodeCheckAfterConnect()
 +        }
-         val appContext = applicationContext
-         runOnDefaultDispatcher {
-             runCatching { io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(appContext) }
-@@ -1418,6 +1434,106 @@ class MainActivity : ThemedActivity(),
+ 
+         showServicePhase(state, msg != null)
+         binding.fab.changeState(state, previousState, animate)
+@@ -1552,6 +1568,106 @@ class MainActivity : ThemedActivity(),
          changeState(state, msg, true)
      }
  
@@ -1181,7 +1181,7 @@ index 31c2528..891ca85 100644
      val connection = SagerConnection(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND, true)
      override fun onServiceConnected(service: ISagerNetService) = changeState(
          try {
-@@ -1558,14 +1674,38 @@ class MainActivity : ThemedActivity(),
+@@ -1700,14 +1816,38 @@ class MainActivity : ThemedActivity(),
  
      override fun onStart() {
          connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND)
@@ -1221,7 +1221,7 @@ index 31c2528..891ca85 100644
          super.onDestroy()
          GroupManager.userInterface = null
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt
-index e5c6d24..19bb942 100644
+index e5c6d244..19bb9421 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt
 @@ -5,6 +5,9 @@ import android.os.Bundle
@@ -1590,7 +1590,7 @@ index e5c6d24..19bb942 100644
              }
          }
 diff --git a/app/src/main/res/layout/layout_main.xml b/app/src/main/res/layout/layout_main.xml
-index e47d747..86a2816 100644
+index de18e047..227a80b0 100644
 --- a/app/src/main/res/layout/layout_main.xml
 +++ b/app/src/main/res/layout/layout_main.xml
 @@ -19,6 +19,74 @@
@@ -1669,7 +1669,7 @@ index e47d747..86a2816 100644
              android:id="@+id/stats"
              android:layout_width="match_parent"
 diff --git a/app/src/main/res/layout/layout_route.xml b/app/src/main/res/layout/layout_route.xml
-index 23a2ff4..396093f 100644
+index 7c1da100..5eea3c15 100644
 --- a/app/src/main/res/layout/layout_route.xml
 +++ b/app/src/main/res/layout/layout_route.xml
 @@ -56,6 +56,44 @@
@@ -1714,12 +1714,12 @@ index 23a2ff4..396093f 100644
 +
 +        </com.google.android.material.card.MaterialCardView>
 +
-         <com.simplecityapps.recyclerview_fastscroll.views.FastScrollRecyclerView
+         <io.nekohasekai.sagernet.widget.SmoothFastScrollRecyclerView
              android:id="@+id/route_list"
              android:layout_width="match_parent"
 diff --git a/app/src/main/res/layout/route_health_banner_row.xml b/app/src/main/res/layout/route_health_banner_row.xml
 new file mode 100644
-index 0000000..235c62b
+index 00000000..235c62ba
 --- /dev/null
 +++ b/app/src/main/res/layout/route_health_banner_row.xml
 @@ -0,0 +1,34 @@
@@ -1758,7 +1758,7 @@ index 0000000..235c62b
 +
 +</LinearLayout>
 diff --git a/app/src/main/res/menu/add_route_menu.xml b/app/src/main/res/menu/add_route_menu.xml
-index c59bad7..0923071 100644
+index c59bad71..09230718 100644
 --- a/app/src/main/res/menu/add_route_menu.xml
 +++ b/app/src/main/res/menu/add_route_menu.xml
 @@ -6,6 +6,16 @@
@@ -1786,13 +1786,13 @@ index c59bad7..0923071 100644
 \ No newline at end of file
 +</menu>
 diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
-index f9fa57c..b3f0a81 100644
+index 59721c16..cd68f4fe 100644
 --- a/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -1740,4 +1740,26 @@
-     <string name="strategy_sort_latency_asc">排序：延迟升序</string>
-     <string name="strategy_sort_default">排序：策略顺位</string>
-     <string name="strategy_check_done">检查完成：%1$d 个中 %2$d 个可用</string>
+@@ -2355,4 +2355,26 @@
+     <string name="toolbox_speed_search_web_detail">在浏览器里查看测速网的国内测点</string>
+     <string name="dns_leak_direct_dns">本机 DNS　%1$s</string>
+     <string name="dns_leak_direct_egress">本机出口 IP　%1$s</string>
 +    <string name="route_node_check_menu">检测路由节点</string>
 +    <string name="route_node_checking">正在检测路由节点连通性…</string>
 +    <string name="route_node_details">详情</string>
@@ -1817,7 +1817,7 @@ index f9fa57c..b3f0a81 100644
 +    <string name="route_node_flash_close">关闭</string>
  </resources>
 diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
-index 3d93458..16652c0 100644
+index 3d934583..16652c06 100644
 --- a/app/src/main/res/values-zh-rHK/strings.xml
 +++ b/app/src/main/res/values-zh-rHK/strings.xml
 @@ -334,4 +334,26 @@
@@ -1848,10 +1848,10 @@ index 3d93458..16652c0 100644
 +    <string name="route_node_flash_close">關閉</string>
  </resources>
 diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
-index 0ad2b54..b28157c 100644
+index 6f579c79..4cb90fbf 100644
 --- a/app/src/main/res/values-zh-rTW/strings.xml
 +++ b/app/src/main/res/values-zh-rTW/strings.xml
-@@ -1073,4 +1073,26 @@
+@@ -1082,4 +1082,26 @@
      <string name="strategy_sort_latency_asc">排序：延遲升序</string>
      <string name="strategy_sort_default">排序：策略順位</string>
      <string name="strategy_check_done">檢查完成：%1$d 個中 %2$d 個可用</string>
@@ -1879,13 +1879,13 @@ index 0ad2b54..b28157c 100644
 +    <string name="route_node_flash_close">關閉</string>
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 2cbfb82..69ef869 100644
+index fe3f1e9c..0b2ddc4c 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1820,4 +1820,26 @@
-     <string name="strategy_sort_latency_asc">Sort: Latency ↑</string>
-     <string name="strategy_sort_default">Sort: Default</string>
-     <string name="strategy_check_done">Check finished: %2$d of %1$d available</string>
+@@ -2434,4 +2434,26 @@
+     <string name="toolbox_speed_search_web_detail">Check mainland test servers on SpeedTest.cn in your browser</string>
+     <string name="dns_leak_direct_dns">Local DNS · %1$s</string>
+     <string name="dns_leak_direct_egress">Local public IP · %1$s</string>
 +    <string name="route_node_check_menu">Check route nodes</string>
 +    <string name="route_node_checking">Checking route node connectivity…</string>
 +    <string name="route_node_details">Details</string>
@@ -1911,7 +1911,7 @@ index 2cbfb82..69ef869 100644
  </resources>
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt
 new file mode 100644
-index 0000000..3ecc7d4
+index 00000000..3ecc7d4e
 --- /dev/null
 +++ b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt
 @@ -0,0 +1,200 @@

@@ -1,5 +1,5 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
-index 9135642..2d5047a 100644
+index 796ce982..87bfad91 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
 @@ -96,7 +96,6 @@ object Key {
@@ -11,10 +11,10 @@ index 9135642..2d5047a 100644
      const val GROUP_LAYOUT_MODE = "groupLayoutMode"
      const val PROFILE_CARD_STYLE = "profileCardStyle"
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-index 0e1ae50..4c9bac3 100644
+index fd9498c5..ccdfe704 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-@@ -104,7 +104,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+@@ -110,7 +110,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
      var enableClashAPI by configurationStore.boolean(Key.ENABLE_CLASH_API) { true }
      var enableConnectionsMonitor by configurationStore.boolean(Key.ENABLE_CONNECTIONS_MONITOR) { false }
      var showBottomBar by configurationStore.boolean(Key.SHOW_BOTTOM_BAR)
@@ -23,7 +23,7 @@ index 0e1ae50..4c9bac3 100644
      var groupLayoutMode by configurationStore.stringToInt(Key.GROUP_LAYOUT_MODE) { 0 }
      var profileCardStyle by configurationStore.stringToInt(Key.PROFILE_CARD_STYLE) { 0 }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt
-index b4294a5..6a90abe 100644
+index 7963c913..875d79c8 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt
 @@ -34,7 +34,6 @@ import io.nekohasekai.sagernet.utils.UiScaleManager
@@ -51,7 +51,7 @@ index b4294a5..6a90abe 100644
          findPreference<Preference>("uiScaleSettings")?.apply {
              summary = UiScaleManager.formatSummary()
              setOnPreferenceClickListener {
-@@ -309,8 +298,6 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
+@@ -300,8 +289,6 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
  
      override fun onResume() {
          super.onResume()
@@ -62,7 +62,7 @@ index b4294a5..6a90abe 100644
              notificationPermission.setSummary(
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/motion/MotionIntensityDialog.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/motion/MotionIntensityDialog.kt
 deleted file mode 100644
-index 191fb03..0000000
+index debef7f8..00000000
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/motion/MotionIntensityDialog.kt
 +++ /dev/null
 @@ -1,209 +0,0 @@
@@ -111,7 +111,7 @@ index 191fb03..0000000
 -        anchor: View? = null,
 -        onConfirm: (level: Int) -> Unit,
 -    ) {
--        val primary = context.getColorAttr(R.attr.colorPrimary)
+-        val primary = io.nekohasekai.sagernet.utils.Theme.resolveReadableThemeColor(context, context.getColorAttr(R.attr.colorPrimary), context.getColorAttr(R.attr.popupMenuSurfaceColor))
 -        val textPrimary = context.getColorAttr(android.R.attr.textColorPrimary)
 -        val textSecondary = context.getColorAttr(android.R.attr.textColorSecondary)
 -        val surfaceTray = context.getColorAttr(R.attr.popupMenuSurfaceColor)
@@ -276,7 +276,7 @@ index 191fb03..0000000
 -    }
 -}
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/motion/SmoothMotion.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/motion/SmoothMotion.kt
-index 47fad7d..b6c75ce 100644
+index 47fad7da..b6c75ce2 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/motion/SmoothMotion.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/motion/SmoothMotion.kt
 @@ -1,9 +1,7 @@
@@ -324,7 +324,7 @@ index 47fad7d..b6c75ce 100644
              return this
          }
 diff --git a/app/src/main/java/moe/matsuri/nb4a/ui/SimpleMenuPreference.kt b/app/src/main/java/moe/matsuri/nb4a/ui/SimpleMenuPreference.kt
-index 59f0662..dabebb2 100644
+index 59f0662a..dabebb2f 100644
 --- a/app/src/main/java/moe/matsuri/nb4a/ui/SimpleMenuPreference.kt
 +++ b/app/src/main/java/moe/matsuri/nb4a/ui/SimpleMenuPreference.kt
 @@ -32,6 +32,7 @@ import androidx.preference.PreferenceViewHolder
@@ -348,10 +348,10 @@ index 59f0662..dabebb2 100644
          val entryLabels = entries
          val values = entryValues
 diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
-index 45a53b0..4664c91 100644
+index 23b50b61..59721c16 100644
 --- a/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -1723,20 +1723,6 @@
+@@ -1786,20 +1786,6 @@
      <string name="traffic_stats_action_connections">查看连接</string>
      <string name="traffic_stats_action_per_app">分应用代理</string>
      <string name="traffic_stats_action_clear_node">清除该节点记录</string>
@@ -373,7 +373,7 @@ index 45a53b0..4664c91 100644
      <string name="select_hide_unavailable">隐藏不可用</string>
      <string name="select_matched_count">共 %d 个</string>
 diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
-index f9b27af..3d93458 100644
+index f9b27af2..3d934583 100644
 --- a/app/src/main/res/values-zh-rHK/strings.xml
 +++ b/app/src/main/res/values-zh-rHK/strings.xml
 @@ -331,20 +331,6 @@
@@ -398,10 +398,10 @@ index f9b27af..3d93458 100644
      <string name="strategy_sort_default">排序：策略順位</string>
      <string name="strategy_check_done">檢查完成：%1$d 個中 %2$d 個可用</string>
 diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
-index af7510a..0ad2b54 100644
+index 04ad1af0..6f579c79 100644
 --- a/app/src/main/res/values-zh-rTW/strings.xml
 +++ b/app/src/main/res/values-zh-rTW/strings.xml
-@@ -1070,20 +1070,6 @@
+@@ -1079,20 +1079,6 @@
      <string name="strategy_clear_learned">清除網站選擇記憶</string>
      <string name="strategy_learned_cleared">已清除網站選擇記憶</string>
      <string name="lan_sharing_local_network_permission_denied">Android 17+ 需要授予區域網路權限才能使用區域網路共享。</string>
@@ -423,10 +423,10 @@ index af7510a..0ad2b54 100644
      <string name="strategy_sort_default">排序：策略順位</string>
      <string name="strategy_check_done">檢查完成：%1$d 個中 %2$d 個可用</string>
 diff --git a/app/src/main/res/values/arrays.xml b/app/src/main/res/values/arrays.xml
-index e9b1318..069b55b 100644
+index 5f69ed7a..4dbdf288 100644
 --- a/app/src/main/res/values/arrays.xml
 +++ b/app/src/main/res/values/arrays.xml
-@@ -888,20 +888,5 @@
+@@ -902,20 +902,5 @@
          <item>br</item>
      </string-array>
  
@@ -448,10 +448,10 @@ index e9b1318..069b55b 100644
  
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index c5c9294..c0d51d0 100644
+index ed827875..fe3f1e9c 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1803,20 +1803,6 @@
+@@ -1865,20 +1865,6 @@
      <string name="traffic_stats_action_connections">View Connections</string>
      <string name="traffic_stats_action_per_app">Per-App Proxy</string>
      <string name="traffic_stats_action_clear_node">Clear Node Stats</string>
@@ -473,10 +473,10 @@ index c5c9294..c0d51d0 100644
      <string name="select_hide_unavailable">Hide unavailable</string>
      <string name="select_matched_count">%d nodes</string>
 diff --git a/app/src/main/res/xml/settings_appearance.xml b/app/src/main/res/xml/settings_appearance.xml
-index 38b863d..15fe59c 100644
+index 9823c6f0..2fc6f45b 100644
 --- a/app/src/main/res/xml/settings_appearance.xml
 +++ b/app/src/main/res/xml/settings_appearance.xml
-@@ -196,11 +196,6 @@
+@@ -208,11 +208,6 @@
              app:icon="@drawable/solar_slider_minimalistic_horizontal_linear"
              app:key="showBottomBar"
              app:title="@string/show_bottom_bar" />

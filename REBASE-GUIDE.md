@@ -3,13 +3,17 @@
 本手册讲：上游 OwnBox 出新版时，如何把 MyBox 的 15 项移植改动 + 正式版修复/撤销
 补丁（15–31、33、34、35；无 32 号）贴到新底包上，不用从头重做。
 
-- 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.12.1.27-preview**，
-  commit `3eebbc85`（2026-12-07 由 v26.12.1.25-preview `b4a92bc1` 跟进上游最新
-  release 而来，用户 2026-12-07 提出；SINGBOX_VERSION v1.15.0-alpha.17；旧版记录见
-  本文件 git 历史）
+- 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.12.12**（正式版 tag），
+  commit `2febdba1`（2026-12-13 由 v26.12.1.27-preview `3eebbc85` 跟进；SINGBOX_VERSION
+  **v1.15.0-beta.1**；旧版记录见本文件 git 历史：.27-preview `3eebbc85` / alpha.17）
 - .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
   commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
+- 正式版当前状态：**26.12.12 / 2695**（nb4a VERSION_CODE 保留上游 632，靠
+  `-PoverrideVersionCode=2695`），formal 分支 HEAD `41fc21cb`，CI run 49056568038，APK `MyBox-26.12.12-arm64-v8a`
+  （sha256 daf525d8…）；
+  formal 历史不改写：换底包提交直接叠在 26.12.1.16（`c2302af2`）之上，树 = v26.12.12 +
+  36 块补丁 + 正式版身份（与 26.12.1.3 / 26.12.1.9 两次跟进同一做法）
 - 正式版修复后状态：26.12.1.16 / 2694，formal 分支 HEAD `c2302af2`（代码 `8bdd2c8f`
   + workflow 期望单独提交；26.12.1.15 为 `2670024c`，.14 为 `40aad30b`，.13 为 `27c8e94c`，
   .12 为 `0daaf0d6`，.9 为 `4e9e342b`），CI run（见 README 校验结果），APK
@@ -40,7 +44,7 @@
 | 10 | 06-dead-features.patch | 6 死功能修复 | 6 文件 |
 | 11 | 07-settings-title.patch | 7 标题改名 | 1 文件 |
 | 12 | 08-sticky-switches.patch | 8 粘性开关位置 | 3 文件 |
-| 13 | 09-connection-chain.patch | 9 代理链显示 | 11 文件（版本化 libcore 补丁目录名随 SINGBOX_VERSION：v26.12.1 是 alpha.15，.25-preview 是 alpha.16，.27-preview 是 alpha.17） |
+| 13 | 09-connection-chain.patch | 9 代理链显示 | 11 文件（版本化 libcore 补丁目录名随 SINGBOX_VERSION：v26.12.1 是 alpha.15，.25-preview 是 alpha.16，.27-preview 是 alpha.17，v26.12.12 是 beta.1） |
 | 14 | 10-connection-icons-layout.patch | 10 图标/布局 | 4 文件 |
 | 15 | 11-connection-traffic.patch | 11 流量显示 | 1 文件（仅核心函数，其余行随 10/09，见 README） |
 | 16 | 13-ipv6.patch | 13 IPv6 | 5 文件；AAAA reject 规则不得带 server/disable_cache/rewrite_ttl/rcode（alpha.16 严格解码，26.12.1.4 修复） |
@@ -218,6 +222,34 @@ git status --short | head -30
      只剩 PACKAGE_NAME / VERSION_NAME 两类改动（VERSION_CODE 保留上游值、靠
      `-PoverrideVersionCode` 覆盖）。
 
+- **v26.12.12 换底包（2026-12-13，上游 71 个 preview 汇总成正式版，326 文件 +48k 行）：**
+  1. **`git apply --3way` 基本用不上**：补丁文件的 index 行指向“前一块补丁贴完后”的中间
+     blob，仓库里没有，3-way 直接回退成普通 apply。实际做法：`--check` 失败就
+     `git apply --reject`，只手改 `.rej` 里的 hunk，再 `git show --binary` 重新生成补丁文件。
+  2. **`--reject` 不会为“删除文件”生成 `.rej`**：23 号补丁删 `MotionIntensityDialog.kt`
+     的那一段失败时**静默跳过**（上游改了该文件 2 行），只看 `.rej` 会漏。每块用 reject
+     模式贴完后，必须对比“原补丁的文件清单”与“提交实际改动的文件清单”（`grep '^diff --git'`
+     vs `git show --name-only`），删除/新增文件一个都不能少。
+  3. **重新生成补丁文件要按提交 hash，别用 HEAD**：脚本一口气往后贴时 HEAD 已经是下一块，
+     `git show HEAD` 会把下一块（24）的内容混进 23 号补丁。用
+     `git log --format='%H %s' | grep "apply <补丁名>$"` 取对应提交。
+  4. **上游新代码会引用被我们删掉的符号**：上游新增的 `syncSnackbarAnchorPosition()` 默认参数
+     读 `DataStore.bottomBarStyle`（22 号补丁已删），贴补丁全过但会编译失败。贴完后按补丁
+     删除的 `var/const/fun/string/array` 名逐个 grep 新树里的引用（`DataStore.x`、`Key.X`、
+     `R.string.x`），有就改进对应补丁（这里改成 `style: Int = 2`）。
+  5. **上游自己修了的就别重复改**：06 号 N3（fallback 保持 resolver 顺序）上游已写成
+     `isPriorityMode() || isFallbackMode()`，该 hunk 直接丢弃。
+  6. **路由“同一规则内并列条件按任一命中”**：这是 OwnBox 自己 ConfigBuilder 的
+     `generatedSubRules` 拆分（初始提交就有，formal 早已带着），不是 sing-box beta.1 的语义
+     变化（beta.1 changelog 只有 IKEv2 / MASQUE）。13 号 AAAA reject 是逐条克隆子规则再加
+     `query_type`，14/15/16 的规则都是单字段，均不依赖跨字段 AND，无需改。
+  7. **本地先验仍然有效**：Go 1.26.12（沙箱是 arm64，下 linux-arm64 包）+ 官方 v1.15.0-beta.1
+     clone，`SINGBOX_SOURCE_REPO=<clone> bash buildScript/lib/core/test_patches.sh` 三包全过；
+     `libcore` 里 `go mod tidy && go build ./... && go test ./protocol/{appsticky,autoselect,loadbalance,urltest}`
+     全过（跑完把 go.mod 还原、删掉生成的 go.sum）。
+  8. **workflows 权限这次没拦**：`test1-artifact-only.yml` 的版本号改动随换底包提交一起推上
+     formal 成功；preview.yml / release.yml 仍保留 formal 版本（不跟上游 action 上抬）。
+
 ## 4. 跑验包检查
 
 贴完、提交后，在 rebase 分支上做：
@@ -233,7 +265,9 @@ git status --short | head -30
    因 workflows 权限未进 formal）
    可以不同（见 README“校验结果”），其余文件必须一致。
    **最严的校验**：把 36 块补丁按顺序贴到全新底包副本上，再与 rebase 工作树
-   `diff -r`——应当仅差 9 个正式版身份文件（.27-preview 底包另差 preview.yml /
+   `diff -r`——应当仅差正式版身份文件（v26.12.12 起为 7 个：上游把 OwnBoxWidgets.kt 里的
+   ACTION_TOGGLE 挪走了，OwnBoxWidgetProvider.kt 多了 ACTION_REFRESH 也要改包名）+ 三个 workflow
+   文件；更早为 9 个（.27-preview 底包另差 preview.yml /
    release.yml 两个 workflow，见上）；多出任何差异都说明某块补丁文件
    与实际改动不一致（v26.12.1 这次就是这么验出来的）。
 2. **DEX 检查**：构建出 APK 后跑 `~/workspace/adfinger/verify_dex.py`
@@ -262,7 +296,7 @@ git push origin rebase-<新版本>     # 推送 rebase 分支
   formal-26.11.24 的做法单独做：改 `nb4a.properties`（PACKAGE_NAME /
   VERSION_NAME / VERSION_CODE）、两处 strings 的 MyBoxTest→MyBox、
   broadcast / widget / shortcuts 的 targetPackage → com.ownbox.fork。
-  最新正式版是 26.12.1.13 / 2691（26 项 + 补丁 30 路由规则状态检测 + 补丁 31 IPv6 测速修复全含；包名 com.ownbox.fork、证书 a9094d2f）。
+  最新正式版是 26.12.12 / 2695（v26.12.12 底包 + 36 块补丁全含；包名 com.ownbox.fork、证书 a9094d2f）。
   工作流里的版本期望（`-PoverrideVersionCode`、`EXPECTED_VERSION_NAME/CODE`、
   `FINAL_APK`/artifact 名）必须同步改——注意 GitHub App 没有 `workflows` 权限时改不了
   （见第 3 节 v26.12.1.27-preview 第 2 条）。正式版构建前提醒用户先在

@@ -1,10 +1,10 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-index f9e575c..9204eea 100644
+index b0fec798..f6e951c3 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-@@ -1143,10 +1143,15 @@ class MainActivity : ThemedActivity(),
-                 rightMargin = 0,
-                 bottomMargin = 0,
+@@ -1184,10 +1184,15 @@ class MainActivity : ThemedActivity(),
+                 // also clamps the hidden-bar position above the navigation inset.
+                 bottomMargin = binding.stats.currentNavBottomInsetPx() + dp(18) - ringHalf,
              )
 -            if (lastFabScrollTransY != 0f || binding.fabContainer.translationY != 0f) {
 -                lastFabScrollTransY = 0f
@@ -22,10 +22,10 @@ index f9e575c..9204eea 100644
                  binding.fabProgress.translationY = 0f
              }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
-index db1a2c6..6d543b5 100644
+index 7a07cc94..2bedfbe9 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
-@@ -300,9 +300,10 @@ class StatsBar @JvmOverloads constructor(
+@@ -301,9 +301,10 @@ class StatsBar @JvmOverloads constructor(
              alpha = 1f
              isClickable = true
          }

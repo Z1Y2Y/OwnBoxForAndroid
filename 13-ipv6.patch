@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-index 6b348a9..b3e6b8b 100644
+index b8bd9c82..bd590c51 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-@@ -1439,6 +1439,22 @@ fun buildConfig(
+@@ -1511,6 +1511,22 @@ fun buildConfig(
      // 曾强制 ENABLE——测速拨号的协议族选择与真实路径不同，
      // v6 不通的网络里测速假 err（节点实际可用），反之假成功。
      val ipv6Mode = DataStore.ipv6Mode
@@ -25,7 +25,7 @@ index 6b348a9..b3e6b8b 100644
      val rawDirectDomainStrategy = SingBoxOptionsUtil.domainStrategy("dns-direct")
      if (!forTest && !forExport) {
          runCatching { Libcore.setDirectIPv6Policy(ipv6Mode, rawDirectDomainStrategy) }
-@@ -2504,6 +2520,12 @@ fun buildConfig(
+@@ -2580,6 +2596,12 @@ fun buildConfig(
              else -> "prefer_ipv4"
          }
  
@@ -38,7 +38,7 @@ index 6b348a9..b3e6b8b 100644
          // dns object user rules
          if (enableDnsRouting) {
              userDNSRuleList.forEach {
-@@ -2511,7 +2533,12 @@ fun buildConfig(
+@@ -2587,7 +2609,12 @@ fun buildConfig(
                      it.server = null
                      it.action = "reject"
                  }
@@ -52,8 +52,8 @@ index 6b348a9..b3e6b8b 100644
              }
          }
  
-@@ -2575,6 +2602,12 @@ fun buildConfig(
-                 dns.rules.add(googlePlayDnsRule)
+@@ -2657,6 +2684,12 @@ fun buildConfig(
+                 dns.rules.add(landingProbeDnsRule)
              }
  
 +            // 未开 DNS 路由时，用户直连规则的 AAAA 拒绝也需补上（MyBox 语义；两条分支都 addAll，
@@ -67,7 +67,7 @@ index 6b348a9..b3e6b8b 100644
              if (isSmartRouting) {
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/DirectIpv6DnsPolicy.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/DirectIpv6DnsPolicy.kt
 new file mode 100644
-index 0000000..ef4c85c
+index 00000000..ef4c85c2
 --- /dev/null
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/DirectIpv6DnsPolicy.kt
 @@ -0,0 +1,45 @@
@@ -118,7 +118,7 @@ index 0000000..ef4c85c
 +}
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/DirectIpv6DnsPolicyTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/DirectIpv6DnsPolicyTest.kt
 new file mode 100644
-index 0000000..6983b32
+index 00000000..6983b328
 --- /dev/null
 +++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/DirectIpv6DnsPolicyTest.kt
 @@ -0,0 +1,91 @@
@@ -214,7 +214,7 @@ index 0000000..6983b32
 +    }
 +}
 diff --git a/libcore/protocol/urltest/probe.go b/libcore/protocol/urltest/probe.go
-index e8c206f..b883d4c 100644
+index e4fde348..60d52eab 100644
 --- a/libcore/protocol/urltest/probe.go
 +++ b/libcore/protocol/urltest/probe.go
 @@ -45,20 +45,22 @@ func ProbeOutbound(ctx context.Context, detour adapter.Outbound, link string, ti
@@ -245,7 +245,7 @@ index e8c206f..b883d4c 100644
  		return fbDelay, nil
  	}
 diff --git a/libcore/protocol/urltest/probe_test.go b/libcore/protocol/urltest/probe_test.go
-index d12d360..2a7a9e7 100644
+index d12d360e..2a7a9e74 100644
 --- a/libcore/protocol/urltest/probe_test.go
 +++ b/libcore/protocol/urltest/probe_test.go
 @@ -1,19 +1,185 @@

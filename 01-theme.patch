@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
-index bf713d8..422c030 100644
+index b9edf388..2ae3df27 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
-@@ -1760,36 +1760,6 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -1779,36 +1779,6 @@ class ConfigurationFragment @JvmOverloads constructor(
          )
      }
  
@@ -39,7 +39,7 @@ index bf713d8..422c030 100644
  
      private var tabCapsuleDrawable: SingleFloatingCapsuleDrawable? = null
      private var tabCapsuleStyleKey: String? = null
-@@ -1916,7 +1886,6 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -1935,7 +1905,6 @@ class ConfigurationFragment @JvmOverloads constructor(
              shadowBaseColor = shadowBaseColor,
              isDark = isBlack || isNight,
          )
@@ -47,7 +47,7 @@ index bf713d8..422c030 100644
  
          // 2. Style Inner Active Sliding Pill & Text colors
          val capsuleBg: Int
-@@ -2007,7 +1976,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -2028,7 +1997,7 @@ class ConfigurationFragment @JvmOverloads constructor(
              showSoftKeyboard(editText)
          }
  
@@ -56,7 +56,7 @@ index bf713d8..422c030 100644
          val closeBtn = searchView.findViewById<ImageView>(androidx.appcompat.R.id.search_close_btn)
          closeBtn?.setColorFilter(iconColor)
  
-@@ -2279,7 +2248,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -2300,7 +2269,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                  view.findViewById<View>(R.id.toolbar_title_view)?.visibility = View.GONE
                  toolbar.menu.findItem(R.id.action_add)?.isVisible = false
                  toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = false
@@ -65,7 +65,7 @@ index bf713d8..422c030 100644
                  toolbar.title = null
                  updateSearchMaxWidth(searchView)
                  updateToolbarMenuTitles()
-@@ -2287,7 +2256,12 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -2308,7 +2277,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                  // Show back navigation arrow on the toolbar for clear exit path
                  if (!select) {
                      val searchContext = requireContext()
@@ -79,7 +79,7 @@ index bf713d8..422c030 100644
                      (toolbar as? com.google.android.material.appbar.MaterialToolbar)?.setNavigationIconTint(iconTint)
                      toolbar.setNavigationIcon(R.drawable.baseline_arrow_back_24)
                      toolbar.navigationIcon?.let {
-@@ -2943,7 +2917,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -2980,7 +2954,7 @@ class ConfigurationFragment @JvmOverloads constructor(
          customTitle?.text = getString(R.string.reorder_mode_title)
  
          toolbar.setNavigationIcon(R.drawable.baseline_arrow_back_24)
@@ -88,7 +88,7 @@ index bf713d8..422c030 100644
          toolbar.navigationIcon?.let {
              val tinted = it.mutate()
              androidx.core.graphics.drawable.DrawableCompat.setTint(tinted, iconColor)
-@@ -2956,7 +2930,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -2993,7 +2967,7 @@ class ConfigurationFragment @JvmOverloads constructor(
          toolbar.menu.findItem(R.id.action_search)?.isVisible = false
          toolbar.menu.findItem(R.id.action_add)?.isVisible = false
          toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = false
@@ -97,7 +97,7 @@ index bf713d8..422c030 100644
          toolbar.menu.findItem(R.id.action_misc)?.isVisible = false
  
          toolbar.menu.findItem(R.id.action_reorder_save)?.let {
-@@ -2975,7 +2949,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -3012,7 +2986,7 @@ class ConfigurationFragment @JvmOverloads constructor(
          customTitle?.text = getString(R.string.app_name)
  
          toolbar.setNavigationIcon(R.drawable.ic_navigation_menu)
@@ -106,7 +106,7 @@ index bf713d8..422c030 100644
          toolbar.navigationIcon?.let {
              val tinted = it.mutate()
              androidx.core.graphics.drawable.DrawableCompat.setTint(tinted, iconColor)
-@@ -2988,7 +2962,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -3025,7 +2999,7 @@ class ConfigurationFragment @JvmOverloads constructor(
          toolbar.menu.findItem(R.id.action_search)?.isVisible = true
          toolbar.menu.findItem(R.id.action_add)?.isVisible = true
          toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = true
@@ -115,7 +115,7 @@ index bf713d8..422c030 100644
          toolbar.menu.findItem(R.id.action_misc)?.isVisible = true
  
          toolbar.menu.findItem(R.id.action_reorder_save)?.isVisible = false
-@@ -3171,7 +3145,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -3208,7 +3182,7 @@ class ConfigurationFragment @JvmOverloads constructor(
          customTitle?.text = if (count > 0) getString(R.string.batch_selected_count, count) else getString(R.string.action_batch_multiselect)
  
          toolbar.setNavigationIcon(R.drawable.baseline_arrow_back_24)
@@ -124,7 +124,7 @@ index bf713d8..422c030 100644
          toolbar.navigationIcon?.let {
              val tinted = it.mutate()
              androidx.core.graphics.drawable.DrawableCompat.setTint(tinted, iconColor)
-@@ -3184,7 +3158,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -3221,7 +3195,7 @@ class ConfigurationFragment @JvmOverloads constructor(
          toolbar.menu.findItem(R.id.action_search)?.isVisible = false
          toolbar.menu.findItem(R.id.action_add)?.isVisible = false
          toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = false
@@ -133,7 +133,7 @@ index bf713d8..422c030 100644
          toolbar.menu.findItem(R.id.action_misc)?.isVisible = false
          toolbar.menu.findItem(R.id.action_reorder_save)?.isVisible = false
  
-@@ -3220,7 +3194,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -3257,7 +3231,7 @@ class ConfigurationFragment @JvmOverloads constructor(
          customTitle?.text = getString(R.string.app_name)
  
          toolbar.setNavigationIcon(R.drawable.ic_navigation_menu)
@@ -142,7 +142,7 @@ index bf713d8..422c030 100644
          toolbar.navigationIcon?.let {
              val tinted = it.mutate()
              androidx.core.graphics.drawable.DrawableCompat.setTint(tinted, iconColor)
-@@ -3233,7 +3207,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -3270,7 +3244,7 @@ class ConfigurationFragment @JvmOverloads constructor(
          toolbar.menu.findItem(R.id.action_search)?.isVisible = true
          toolbar.menu.findItem(R.id.action_add)?.isVisible = true
          toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = true
@@ -151,7 +151,7 @@ index bf713d8..422c030 100644
          toolbar.menu.findItem(R.id.action_misc)?.isVisible = true
  
          listOf(
-@@ -3815,10 +3789,6 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -3858,10 +3832,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                  return true
              }
  
@@ -162,7 +162,7 @@ index bf713d8..422c030 100644
  
              R.id.action_speed_test_group -> {
                  confirmSpeedTest()
-@@ -7489,7 +7459,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -8108,7 +8078,7 @@ class ConfigurationFragment @JvmOverloads constructor(
              }
              toolbar.menu.findItem(R.id.action_add)?.isVisible = true
              toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = true
@@ -171,7 +171,7 @@ index bf713d8..422c030 100644
              toolbar.title = null
  
              if (!select) {
-@@ -7499,7 +7469,11 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -8118,7 +8088,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                  }
              }
  
@@ -185,10 +185,10 @@ index bf713d8..422c030 100644
  
              val imm = requireContext().getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-index 9b1208e..bba7f86 100644
+index 4195e1f1..8660aaa8 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-@@ -176,19 +176,11 @@ class MainActivity : ThemedActivity(),
+@@ -193,19 +193,11 @@ class MainActivity : ThemedActivity(),
              binding.drawerLayout.removeView(binding.navView)
          }
          val drawerFactor = UiScaleManager.drawerFactor()
@@ -210,7 +210,7 @@ index 9b1208e..bba7f86 100644
          drawerRoot.elevation = dp(8).toFloat()
          if (drawerFactor != 1.0f) {
              drawerSettingsButton.scaleX = drawerFactor
-@@ -384,7 +376,7 @@ class MainActivity : ThemedActivity(),
+@@ -401,7 +393,7 @@ class MainActivity : ThemedActivity(),
              onNewIntent(intent)
          }
  
@@ -219,7 +219,7 @@ index 9b1208e..bba7f86 100644
  
          // sdk 33 notification
          if (Build.VERSION.SDK_INT >= 33) {
-@@ -422,7 +414,7 @@ class MainActivity : ThemedActivity(),
+@@ -440,7 +432,7 @@ class MainActivity : ThemedActivity(),
          checkClipboardOnResume()
          binding.stats.refreshDisplay()
          applyBottomBarLayoutStyle()
@@ -227,8 +227,8 @@ index 9b1208e..bba7f86 100644
 +        refreshNavMenu(DataStore.enableClashAPI)
          updateProxyModeCard()
          resyncServiceStateAsync()
-     }
-@@ -531,12 +523,8 @@ class MainActivity : ThemedActivity(),
+         syncSnackbarAnchorPosition()
+@@ -569,12 +561,8 @@ class MainActivity : ThemedActivity(),
          }
      }
  
@@ -242,7 +242,7 @@ index 9b1208e..bba7f86 100644
          rebuildDrawerItems()
      }
  
-@@ -801,7 +789,7 @@ class MainActivity : ThemedActivity(),
+@@ -840,7 +828,7 @@ class MainActivity : ThemedActivity(),
              val row = LinearLayout(this).apply {
                  orientation = LinearLayout.HORIZONTAL
                  gravity = Gravity.CENTER_VERTICAL
@@ -251,7 +251,7 @@ index 9b1208e..bba7f86 100644
                  isClickable = true
                  isFocusable = true
                  tag = item.itemId
-@@ -817,13 +805,12 @@ class MainActivity : ThemedActivity(),
+@@ -856,13 +844,12 @@ class MainActivity : ThemedActivity(),
                  bottomMargin = dp(5)
              }
              row.background = drawerRowBackground(selected = item.isChecked)
@@ -266,7 +266,7 @@ index 9b1208e..bba7f86 100644
                  setImageDrawable(iconDrawable)
              }
              row.addView(icon, LinearLayout.LayoutParams(iconSize, iconSize))
-@@ -831,8 +818,8 @@ class MainActivity : ThemedActivity(),
+@@ -870,8 +857,8 @@ class MainActivity : ThemedActivity(),
              val title = TextView(this).apply {
                  text = item.title
                  textSize = 16f * drawerFactor
@@ -277,7 +277,7 @@ index 9b1208e..bba7f86 100644
                  importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                  maxLines = 1
                  ellipsize = android.text.TextUtils.TruncateAt.END
-@@ -849,16 +836,6 @@ class MainActivity : ThemedActivity(),
+@@ -888,16 +875,6 @@ class MainActivity : ThemedActivity(),
          drawerMenuItems.post { drawerMenuScroll.requestLayout() }
      }
  
@@ -294,7 +294,7 @@ index 9b1208e..bba7f86 100644
      private fun updateDrawerItemSelection(selectedId: Int) {
          for (index in 0 until drawerMenuItems.childCount) {
              val row = drawerMenuItems.getChildAt(index) as? LinearLayout ?: continue
-@@ -866,11 +843,9 @@ class MainActivity : ThemedActivity(),
+@@ -905,11 +882,9 @@ class MainActivity : ThemedActivity(),
              val selected = itemId == selectedId
              row.isSelected = selected
              row.background = drawerRowBackground(selected)
@@ -309,7 +309,7 @@ index 9b1208e..bba7f86 100644
          }
          updateProxyModeCard()
      }
-@@ -937,28 +912,6 @@ class MainActivity : ThemedActivity(),
+@@ -976,28 +951,6 @@ class MainActivity : ThemedActivity(),
          drawerMenuItems.addView(proxyModeView)
      }
  
@@ -338,7 +338,7 @@ index 9b1208e..bba7f86 100644
      fun refreshProxyModeCard() {
          updateProxyModeCard()
      }
-@@ -974,24 +927,14 @@ class MainActivity : ThemedActivity(),
+@@ -1013,24 +966,14 @@ class MainActivity : ThemedActivity(),
          val textSmart = view.findViewById<TextView>(R.id.text_mode_smart)
          val textGlobal = view.findViewById<TextView>(R.id.text_mode_global)
  
@@ -367,7 +367,7 @@ index 9b1208e..bba7f86 100644
          } else {
              btnSmart.setBackgroundResource(R.drawable.bg_proxy_mode_btn_inactive)
              iconSmart.drawable?.mutate()?.setTint(onSurfaceVariantColor)
-@@ -999,31 +942,29 @@ class MainActivity : ThemedActivity(),
+@@ -1038,31 +981,29 @@ class MainActivity : ThemedActivity(),
          }
  
          if (isGlobal) {
@@ -406,7 +406,7 @@ index 9b1208e..bba7f86 100644
                  }
              } else {
                  chipAppProxy.setBackgroundResource(R.drawable.bg_chip_status_disconnected)
-@@ -1036,7 +977,7 @@ class MainActivity : ThemedActivity(),
+@@ -1075,7 +1016,7 @@ class MainActivity : ThemedActivity(),
              }
          }
  
@@ -415,7 +415,7 @@ index 9b1208e..bba7f86 100644
          val btnCustomRoute = view.findViewById<LinearLayout>(R.id.btn_custom_route)
          val iconCustomRoute = view.findViewById<ImageView>(R.id.icon_custom_route)
          val chipCustomRoute = view.findViewById<LinearLayout>(R.id.chip_custom_route)
-@@ -1048,12 +989,17 @@ class MainActivity : ThemedActivity(),
+@@ -1087,12 +1028,17 @@ class MainActivity : ThemedActivity(),
                  isSmart -> {
                      btnCustomRoute?.setBackgroundResource(R.drawable.bg_proxy_mode_row)
                      iconCustomRoute?.drawable?.mutate()?.setTint(onSurfaceColor)
@@ -436,7 +436,7 @@ index 9b1208e..bba7f86 100644
                      }
                  }
                  isGlobal -> {
-@@ -1073,21 +1019,19 @@ class MainActivity : ThemedActivity(),
+@@ -1112,21 +1058,19 @@ class MainActivity : ThemedActivity(),
                      }
                  }
                  else -> {
@@ -464,7 +464,7 @@ index 9b1208e..bba7f86 100644
                      }
                  }
              }
-@@ -1095,23 +1039,9 @@ class MainActivity : ThemedActivity(),
+@@ -1134,23 +1078,9 @@ class MainActivity : ThemedActivity(),
      }
  
      private fun drawerRowBackground(selected: Boolean): RippleDrawable {
@@ -489,7 +489,7 @@ index 9b1208e..bba7f86 100644
          }
          val ripple = ColorUtils.setAlphaComponent(getColorAttr(R.attr.colorOnSurface), 20)
          return RippleDrawable(ColorStateList.valueOf(ripple), fill, null)
-@@ -1508,7 +1438,7 @@ class MainActivity : ThemedActivity(),
+@@ -1638,7 +1568,7 @@ class MainActivity : ThemedActivity(),
              when (key) {
                  Key.SERVICE_MODE -> onBinderDied()
                  Key.ENABLE_CLASH_API, Key.ENABLE_CONNECTIONS_MONITOR -> {
@@ -497,9 +497,9 @@ index 9b1208e..bba7f86 100644
 +                    refreshNavMenu(DataStore.enableClashAPI)
                  }
                  Key.PROFILE_ID -> {
-                     LandingIpManager.clearCache(resetBackoff = true)
+                     refreshConfigurationProfileState()
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt
-index d3e3343..ecb809d 100644
+index d3e3343f..ecb809d3 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt
 @@ -35,7 +35,6 @@ class AdvancedSettingsFragment : BaseSettingsPreferenceFragment() {
@@ -2044,7 +2044,7 @@ z5`6s~hmDKN5?X&+V=BNeVCkr%7$$T!fb$C<{BT6b%s?P*z&DLs-({<tF!}TUcI1Bz
 d+WrND1zq16)43B?ds6iQhI*#3irX&H{{z_a{(Arb
 
 diff --git a/app/src/main/res/drawable/baseline_construction_24.xml b/app/src/main/res/drawable/baseline_construction_24.xml
-index 7426125..1828ec8 100644
+index 74261250..1828ec88 100644
 --- a/app/src/main/res/drawable/baseline_construction_24.xml
 +++ b/app/src/main/res/drawable/baseline_construction_24.xml
 @@ -1,14 +1,13 @@
@@ -2071,7 +2071,7 @@ index 7426125..1828ec8 100644
 +      android:pathData="M17.5,10c1.93,0 3.5,-1.57 3.5,-3.5c0,-0.58 -0.16,-1.12 -0.41,-1.6l-2.7,2.7L16.4,6.11l2.7,-2.7C18.62,3.16 18.08,3 17.5,3C15.57,3 14,4.57 14,6.5c0,0.41 0.08,0.8 0.21,1.16l-1.85,1.85l-1.78,-1.78l0.71,-0.71L9.88,5.61L12,3.49c-1.17,-1.17 -3.07,-1.17 -4.24,0L4.22,7.03l1.41,1.41H2.81L2.1,9.15l3.54,3.54l0.71,-0.71V9.15l1.41,1.41l0.71,-0.71l1.78,1.78l-7.41,7.41l2.12,2.12L16.34,9.79C16.7,9.92 17.09,10 17.5,10z"/>
  </vector>
 diff --git a/app/src/main/res/drawable/ic_action_description.xml b/app/src/main/res/drawable/ic_action_description.xml
-index 8c32fe3..98bda1a 100644
+index 8c32fe35..98bda1ab 100644
 --- a/app/src/main/res/drawable/ic_action_description.xml
 +++ b/app/src/main/res/drawable/ic_action_description.xml
 @@ -1,14 +1,10 @@
@@ -2097,7 +2097,7 @@ index 8c32fe3..98bda1a 100644
 +        android:pathData="M14,2L6,2c-1.1,0 -1.99,0.9 -1.99,2L4,20c0,1.1 0.89,2 1.99,2L18,22c1.1,0 2,-0.9 2,-2L20,8l-6,-6zM16,18L8,18v-2h8v2zM16,14L8,14v-2h8v2zM13,9L13,3.5L18.5,9L13,9z"/>
  </vector>
 diff --git a/app/src/main/res/drawable/ic_action_description_outlined.xml b/app/src/main/res/drawable/ic_action_description_outlined.xml
-index 8c32fe3..6726946 100644
+index 8c32fe35..6726946e 100644
 --- a/app/src/main/res/drawable/ic_action_description_outlined.xml
 +++ b/app/src/main/res/drawable/ic_action_description_outlined.xml
 @@ -1,14 +1,10 @@
@@ -2121,7 +2121,7 @@ index 8c32fe3..6726946 100644
 +        android:pathData="M14,2H6c-1.1,0 -2,0.9 -2,2v16c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V8l-6,-6zM6,20V4h7v5h5v11H6zM8,12h8v2H8v-2zM8,16h8v2H8v-2z"/>
  </vector>
 diff --git a/app/src/main/res/drawable/ic_action_note_add.xml b/app/src/main/res/drawable/ic_action_note_add.xml
-index d497b4c..c8ffa88 100644
+index d497b4c1..c8ffa888 100644
 --- a/app/src/main/res/drawable/ic_action_note_add.xml
 +++ b/app/src/main/res/drawable/ic_action_note_add.xml
 @@ -1,10 +1,11 @@
@@ -2144,7 +2144,7 @@ index d497b4c..c8ffa88 100644
 +        android:pathData="M14,2L6,2c-1.1,0 -1.99,0.9 -1.99,2L4,20c0,1.1 0.89,2 1.99,2L18,22c1.1,0 2,-0.9 2,-2L20,8l-6,-6zM16,16h-3v3h-2v-3L8,16v-2h3v-3h2v3h3v2zM13,9L13,3.5L18.5,9L13,9z"/>
  </vector>
 diff --git a/app/src/main/res/drawable/ic_action_settings.xml b/app/src/main/res/drawable/ic_action_settings.xml
-index 97d3706..1f0802a 100644
+index 97d3706f..1f0802aa 100644
 --- a/app/src/main/res/drawable/ic_action_settings.xml
 +++ b/app/src/main/res/drawable/ic_action_settings.xml
 @@ -1,14 +1,10 @@
@@ -2170,7 +2170,7 @@ index 97d3706..1f0802a 100644
 +        android:pathData="M19.43,12.98c0.04,-0.32 0.07,-0.64 0.07,-0.98s-0.03,-0.66 -0.07,-0.98l2.11,-1.65c0.19,-0.15 0.24,-0.42 0.12,-0.64l-2,-3.46c-0.12,-0.22 -0.39,-0.3 -0.61,-0.22l-2.49,1c-0.52,-0.4 -1.08,-0.73 -1.69,-0.98l-0.38,-2.65C14.46,2.18 14.25,2 14,2h-4c-0.25,0 -0.46,0.18 -0.49,0.42l-0.38,2.65c-0.61,0.25 -1.17,0.59 -1.69,0.98l-2.49,-1c-0.23,-0.09 -0.49,0 -0.61,0.22l-2,3.46c-0.13,0.22 -0.07,0.49 0.12,0.64l2.11,1.65c-0.04,0.32 -0.07,0.65 -0.07,0.98s0.03,0.66 0.07,0.98l-2.11,1.65c-0.19,0.15 -0.24,0.42 -0.12,0.64l2,3.46c0.12,0.22 0.39,0.3 0.61,0.22l2.49,-1c0.52,0.4 1.08,0.73 1.69,0.98l0.38,2.65c0.03,0.24 0.24,0.42 0.49,0.42h4c0.25,0 0.46,-0.18 0.49,-0.42l0.38,-2.65c0.61,-0.25 1.17,-0.59 1.69,-0.98l2.49,1c0.23,0.09 0.49,0 0.61,-0.22l2,-3.46c0.12,-0.22 0.07,-0.49 -0.12,-0.64l-2.11,-1.65zM12,15.5c-1.93,0 -3.5,-1.57 -3.5,-3.5s1.57,-3.5 3.5,-3.5 3.5,1.57 3.5,3.5 -1.57,3.5 -3.5,3.5z"/>
  </vector>
 diff --git a/app/src/main/res/drawable/ic_baseline_bug_report_24.xml b/app/src/main/res/drawable/ic_baseline_bug_report_24.xml
-index 235aead..7853f61 100644
+index 235aead7..7853f61c 100644
 --- a/app/src/main/res/drawable/ic_baseline_bug_report_24.xml
 +++ b/app/src/main/res/drawable/ic_baseline_bug_report_24.xml
 @@ -1,14 +1,10 @@
@@ -2194,7 +2194,7 @@ index 235aead..7853f61 100644
 +      android:pathData="M20,8h-2.81c-0.45,-0.78 -1.07,-1.45 -1.82,-1.96L17,4.41 15.59,3l-2.17,2.17C12.96,5.06 12.49,5 12,5c-0.49,0 -0.96,0.06 -1.41,0.17L8.41,3 7,4.41l1.62,1.63C7.88,6.55 7.26,7.22 6.81,8L4,8v2h2.09c-0.05,0.33 -0.09,0.66 -0.09,1v1L4,12v2h2v1c0,0.34 0.04,0.67 0.09,1L4,16v2h2.81c1.04,1.79 2.97,3 5.19,3s4.15,-1.21 5.19,-3L20,18v-2h-2.09c0.05,-0.33 0.09,-0.66 0.09,-1v-1h2v-2h-2v-1c0,-0.34 -0.04,-0.67 -0.09,-1L20,10L20,8zM14,16h-4v-2h4v2zM14,12h-4v-2h4v2z"/>
  </vector>
 diff --git a/app/src/main/res/drawable/ic_baseline_health_and_safety_24.xml b/app/src/main/res/drawable/ic_baseline_health_and_safety_24.xml
-index 6d6cb3f..f4dc2f3 100644
+index 6d6cb3f1..f4dc2f37 100644
 --- a/app/src/main/res/drawable/ic_baseline_health_and_safety_24.xml
 +++ b/app/src/main/res/drawable/ic_baseline_health_and_safety_24.xml
 @@ -1,14 +1,10 @@
@@ -2218,7 +2218,7 @@ index 6d6cb3f..f4dc2f3 100644
 +      android:pathData="M10.5,13H8v-3h2.5V7.5h3V10H16v3h-2.5v2.5h-3V13zM12,2L4,5v6.09c0,5.05 3.41,9.76 8,10.91c4.59,-1.15 8,-5.86 8,-10.91V5L12,2zM18,11.09c0,4 -2.55,7.7 -6,8.83c-3.45,-1.13 -6,-4.82 -6,-8.83v-4.7l6,-2.25l6,2.25V11.09z"/>
  </vector>
 diff --git a/app/src/main/res/drawable/ic_baseline_import_contacts_24.xml b/app/src/main/res/drawable/ic_baseline_import_contacts_24.xml
-index aece4b7..99a23c4 100644
+index aece4b7a..99a23c4d 100644
 --- a/app/src/main/res/drawable/ic_baseline_import_contacts_24.xml
 +++ b/app/src/main/res/drawable/ic_baseline_import_contacts_24.xml
 @@ -1,14 +1,10 @@
@@ -2242,7 +2242,7 @@ index aece4b7..99a23c4 100644
 +      android:pathData="M17.5,4.5c-1.95,0 -4.05,0.4 -5.5,1.5c-1.45,-1.1 -3.55,-1.5 -5.5,-1.5S2.45,4.9 1,6v14.65c0,0.65 0.73,0.45 0.75,0.45C3.1,20.45 5.05,20 6.5,20c1.95,0 4.05,0.4 5.5,1.5c1.35,-0.85 3.8,-1.5 5.5,-1.5c1.65,0 3.35,0.3 4.75,1.05C22.66,21.26 23,20.86 23,20.6V6C21.51,4.88 19.37,4.5 17.5,4.5zM21,18.5c-1.1,-0.35 -2.3,-0.5 -3.5,-0.5c-1.7,0 -4.15,0.65 -5.5,1.5V8c1.35,-0.85 3.8,-1.5 5.5,-1.5c1.2,0 2.4,0.15 3.5,0.5V18.5z"/>
  </vector>
 diff --git a/app/src/main/res/drawable/ic_baseline_info_24.xml b/app/src/main/res/drawable/ic_baseline_info_24.xml
-index 9368cb3..17255b7 100644
+index 9368cb39..17255b7a 100644
 --- a/app/src/main/res/drawable/ic_baseline_info_24.xml
 +++ b/app/src/main/res/drawable/ic_baseline_info_24.xml
 @@ -1,14 +1,10 @@
@@ -2266,7 +2266,7 @@ index 9368cb3..17255b7 100644
 +      android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM13,17h-2v-6h2v6zM13,9h-2L11,7h2v2z"/>
  </vector>
 diff --git a/app/src/main/res/drawable/ic_baseline_more_vert_24.xml b/app/src/main/res/drawable/ic_baseline_more_vert_24.xml
-index d9c6a38..34b93ec 100644
+index d9c6a388..34b93ecd 100644
 --- a/app/src/main/res/drawable/ic_baseline_more_vert_24.xml
 +++ b/app/src/main/res/drawable/ic_baseline_more_vert_24.xml
 @@ -1,10 +1,10 @@
@@ -2286,7 +2286,7 @@ index d9c6a38..34b93ec 100644
 +      android:pathData="M12,8c1.1,0 2,-0.9 2,-2s-0.9,-2 -2,-2 -2,0.9 -2,2 0.9,2 2,2zM12,10c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM12,16c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2z"/>
  </vector>
 diff --git a/app/src/main/res/drawable/ic_baseline_view_list_24.xml b/app/src/main/res/drawable/ic_baseline_view_list_24.xml
-index aca161b..37ffb91 100644
+index aca161b0..37ffb913 100644
 --- a/app/src/main/res/drawable/ic_baseline_view_list_24.xml
 +++ b/app/src/main/res/drawable/ic_baseline_view_list_24.xml
 @@ -1,14 +1,11 @@
@@ -2313,7 +2313,7 @@ index aca161b..37ffb91 100644
  </vector>
 diff --git a/app/src/main/res/drawable/ic_connection_close.xml b/app/src/main/res/drawable/ic_connection_close.xml
 new file mode 100644
-index 0000000..857785c
+index 00000000..857785c6
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_connection_close.xml
 @@ -0,0 +1,10 @@
@@ -2328,7 +2328,7 @@ index 0000000..857785c
 +        android:pathData="M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z" />
 +</vector>
 diff --git a/app/src/main/res/drawable/ic_dashboard.xml b/app/src/main/res/drawable/ic_dashboard.xml
-index 6e2c4f3..f3efcb7 100644
+index 6e2c4f37..f3efcb72 100644
 --- a/app/src/main/res/drawable/ic_dashboard.xml
 +++ b/app/src/main/res/drawable/ic_dashboard.xml
 @@ -1,14 +1,9 @@
@@ -2351,7 +2351,7 @@ index 6e2c4f3..f3efcb7 100644
 +        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,20c-4.41,0 -8,-3.59 -8,-8 0,-1.82 0.62,-3.49 1.64,-4.83l1.45,1.45C6.41,9.59 6,10.74 6,12c0,3.31 2.69,6 6,6s6,-2.69 6,-6c0,-1.26 -0.41,-2.41 -1.09,-3.38l1.45,-1.45C19.38,8.51 20,10.18 20,12c0,4.41 -3.59,8 -8,8zM12.5,8h-1v5.25l4.5,2.67 0.75,-1.23 -3.75,-2.22V8z" />
  </vector>
 diff --git a/app/src/main/res/drawable/ic_electric_bolt_24.xml b/app/src/main/res/drawable/ic_electric_bolt_24.xml
-index 0606907..9049a4a 100644
+index 06069074..9049a4aa 100644
 --- a/app/src/main/res/drawable/ic_electric_bolt_24.xml
 +++ b/app/src/main/res/drawable/ic_electric_bolt_24.xml
 @@ -1,10 +1,10 @@
@@ -2369,7 +2369,7 @@ index 0606907..9049a4a 100644
 +        android:pathData="M14.69,2.21L4.33,11.49c-0.64,0.58 -0.28,1.65 0.58,1.73L13,14l-4.85,6.76c-0.22,0.31 -0.19,0.74 0.08,1.01h0c0.3,0.3 0.77,0.31 1.08,0.02l10.36,-9.28c0.64,-0.58 0.28,-1.65 -0.58,-1.73L11,10l4.85,-6.76c0.22,-0.31 0.19,-0.74 -0.08,-1.01l0,0C15.47,1.93 15,1.92 14.69,2.21z" />
  </vector>
 diff --git a/app/src/main/res/drawable/ic_navigation_menu.xml b/app/src/main/res/drawable/ic_navigation_menu.xml
-index df4ffee..f170e1f 100644
+index df4ffee8..f170e1fa 100644
 --- a/app/src/main/res/drawable/ic_navigation_menu.xml
 +++ b/app/src/main/res/drawable/ic_navigation_menu.xml
 @@ -1,17 +1,10 @@
@@ -2399,7 +2399,7 @@ index df4ffee..f170e1f 100644
  </vector>
 diff --git a/app/src/main/res/drawable/ic_platform_chatgpt.xml b/app/src/main/res/drawable/ic_platform_chatgpt.xml
 new file mode 100644
-index 0000000..75d5c36
+index 00000000..75d5c366
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_platform_chatgpt.xml
 @@ -0,0 +1,9 @@
@@ -2414,7 +2414,7 @@ index 0000000..75d5c36
 +</vector>
 diff --git a/app/src/main/res/drawable/ic_platform_claude.xml b/app/src/main/res/drawable/ic_platform_claude.xml
 new file mode 100644
-index 0000000..1121e1a
+index 00000000..1121e1a9
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_platform_claude.xml
 @@ -0,0 +1,9 @@
@@ -2429,7 +2429,7 @@ index 0000000..1121e1a
 +</vector>
 diff --git a/app/src/main/res/drawable/ic_platform_disney.xml b/app/src/main/res/drawable/ic_platform_disney.xml
 new file mode 100644
-index 0000000..f35598e
+index 00000000..f35598eb
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_platform_disney.xml
 @@ -0,0 +1,9 @@
@@ -2444,7 +2444,7 @@ index 0000000..f35598e
 +</vector>
 diff --git a/app/src/main/res/drawable/ic_platform_gemini.xml b/app/src/main/res/drawable/ic_platform_gemini.xml
 new file mode 100644
-index 0000000..390b346
+index 00000000..390b346e
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_platform_gemini.xml
 @@ -0,0 +1,9 @@
@@ -2459,7 +2459,7 @@ index 0000000..390b346
 +</vector>
 diff --git a/app/src/main/res/drawable/ic_platform_netflix.xml b/app/src/main/res/drawable/ic_platform_netflix.xml
 new file mode 100644
-index 0000000..0cc5d17
+index 00000000..0cc5d17d
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_platform_netflix.xml
 @@ -0,0 +1,9 @@
@@ -2474,7 +2474,7 @@ index 0000000..0cc5d17
 +</vector>
 diff --git a/app/src/main/res/drawable/ic_platform_prime.xml b/app/src/main/res/drawable/ic_platform_prime.xml
 new file mode 100644
-index 0000000..ee0fb56
+index 00000000..ee0fb560
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_platform_prime.xml
 @@ -0,0 +1,9 @@
@@ -2489,7 +2489,7 @@ index 0000000..ee0fb56
 +</vector>
 diff --git a/app/src/main/res/drawable/ic_platform_spotify.xml b/app/src/main/res/drawable/ic_platform_spotify.xml
 new file mode 100644
-index 0000000..17b4519
+index 00000000..17b45190
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_platform_spotify.xml
 @@ -0,0 +1,9 @@
@@ -2504,7 +2504,7 @@ index 0000000..17b4519
 +</vector>
 diff --git a/app/src/main/res/drawable/ic_platform_tiktok.xml b/app/src/main/res/drawable/ic_platform_tiktok.xml
 new file mode 100644
-index 0000000..ebef221
+index 00000000..ebef2216
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_platform_tiktok.xml
 @@ -0,0 +1,9 @@
@@ -2519,7 +2519,7 @@ index 0000000..ebef221
 +</vector>
 diff --git a/app/src/main/res/drawable/ic_platform_wikipedia.xml b/app/src/main/res/drawable/ic_platform_wikipedia.xml
 new file mode 100644
-index 0000000..4607774
+index 00000000..4607774a
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_platform_wikipedia.xml
 @@ -0,0 +1,10 @@
@@ -2535,7 +2535,7 @@ index 0000000..4607774
 +</vector>
 diff --git a/app/src/main/res/drawable/ic_platform_youtube.xml b/app/src/main/res/drawable/ic_platform_youtube.xml
 new file mode 100644
-index 0000000..454e278
+index 00000000..454e2785
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_platform_youtube.xml
 @@ -0,0 +1,9 @@
@@ -2549,10 +2549,10 @@ index 0000000..454e278
 +        android:pathData="M23.498,6.186a3.016,3.016 0,0 0,-2.122 -2.136C19.505,3.545 12,3.545 12,3.545s-7.505,0 -9.377,0.505A3.017,3.017 0,0 0,0.502 6.186C0,8.07 0,12 0,12s0,3.93 0.502,5.814a3.016,3.016 0,0 0,2.122 2.136c1.871,0.505 9.376,0.505 9.376,0.505s7.505,0 9.377,-0.505a3.015,3.015 0,0 0,2.122 -2.136C24,15.93 24,12 24,12s0,-3.93 -0.502,-5.814zM9.545,15.568V8.432L15.818,12l-6.273,3.568z" />
 +</vector>
 diff --git a/app/src/main/res/layout/layout_main.xml b/app/src/main/res/layout/layout_main.xml
-index 6de5cdc..5400e54 100644
+index 36eb7f11..75171539 100644
 --- a/app/src/main/res/layout/layout_main.xml
 +++ b/app/src/main/res/layout/layout_main.xml
-@@ -378,7 +378,7 @@
+@@ -405,7 +405,7 @@
          android:layout_width="wrap_content"
          android:layout_height="match_parent"
          android:layout_gravity="start"
@@ -2561,7 +2561,7 @@ index 6de5cdc..5400e54 100644
          android:orientation="vertical">
  
          <TextView
-@@ -388,7 +388,7 @@
+@@ -415,7 +415,7 @@
              android:gravity="center_vertical"
              android:paddingStart="22dp"
              android:paddingEnd="22dp"
@@ -2570,7 +2570,7 @@ index 6de5cdc..5400e54 100644
              android:textColor="?android:attr/textColorPrimary"
              android:textSize="21sp"
              android:textStyle="bold" />
-@@ -457,7 +457,7 @@
+@@ -484,7 +484,7 @@
                  style="@style/Widget.SagerNet.DrawerSettingsButton"
                  android:layout_width="wrap_content"
                  android:layout_height="48dp"
@@ -2579,7 +2579,7 @@ index 6de5cdc..5400e54 100644
                  android:contentDescription="@string/settings"
                  android:text="@string/settings"
                  app:icon="@drawable/ic_action_settings"
-@@ -475,11 +475,11 @@
+@@ -502,11 +502,11 @@
                  android:layout_height="48dp"
                  android:background="@drawable/bg_drawer_about_button"
                  android:contentDescription="@string/menu_about"
@@ -2595,7 +2595,7 @@ index 6de5cdc..5400e54 100644
          </LinearLayout>
      </LinearLayout>
  
-@@ -488,7 +488,7 @@
+@@ -515,7 +515,7 @@
          android:layout_width="wrap_content"
          android:layout_height="match_parent"
          android:layout_gravity="start"
@@ -2604,7 +2604,7 @@ index 6de5cdc..5400e54 100644
          android:orientation="vertical">
  
          <TextView
-@@ -498,7 +498,7 @@
+@@ -525,7 +525,7 @@
              android:gravity="center_vertical"
              android:paddingStart="22dp"
              android:paddingEnd="22dp"
@@ -2613,7 +2613,7 @@ index 6de5cdc..5400e54 100644
              android:textColor="?android:attr/textColorPrimary"
              android:textSize="21sp"
              android:textStyle="bold" />
-@@ -567,7 +567,7 @@
+@@ -594,7 +594,7 @@
                  style="@style/Widget.SagerNet.DrawerSettingsButton"
                  android:layout_width="wrap_content"
                  android:layout_height="48dp"
@@ -2622,7 +2622,7 @@ index 6de5cdc..5400e54 100644
                  android:contentDescription="@string/settings"
                  android:text="@string/settings"
                  app:icon="@drawable/ic_action_settings"
-@@ -585,11 +585,11 @@
+@@ -612,11 +612,11 @@
                  android:layout_height="48dp"
                  android:background="@drawable/bg_drawer_about_button"
                  android:contentDescription="@string/menu_about"
@@ -2639,7 +2639,7 @@ index 6de5cdc..5400e54 100644
      </LinearLayout>
  
 diff --git a/app/src/main/res/menu/add_profile_menu.xml b/app/src/main/res/menu/add_profile_menu.xml
-index 4ade34e..acfe4c4 100644
+index 4ade34ec..acfe4c4d 100644
 --- a/app/src/main/res/menu/add_profile_menu.xml
 +++ b/app/src/main/res/menu/add_profile_menu.xml
 @@ -102,9 +102,9 @@
@@ -2666,7 +2666,7 @@ index 4ade34e..acfe4c4 100644
                      android:id="@+id/action_connection_test_clear_results"
                      android:title="@string/connection_test_clear_results" />
 diff --git a/app/src/main/res/menu/main_drawer_menu.xml b/app/src/main/res/menu/main_drawer_menu.xml
-index 7b9af4c..a015b1d 100644
+index 7b9af4c9..a015b1d8 100644
 --- a/app/src/main/res/menu/main_drawer_menu.xml
 +++ b/app/src/main/res/menu/main_drawer_menu.xml
 @@ -34,9 +34,8 @@
@@ -2682,7 +2682,7 @@ index 7b9af4c..a015b1d 100644
              android:id="@+id/nav_live_graphs"
              android:icon="@drawable/ic_baseline_show_chart_24"
 diff --git a/app/src/main/res/values/themes.xml b/app/src/main/res/values/themes.xml
-index 6e02f74..fcddf70 100644
+index d5d3fd1b..760b580f 100644
 --- a/app/src/main/res/values/themes.xml
 +++ b/app/src/main/res/values/themes.xml
 @@ -16,10 +16,10 @@
@@ -2752,7 +2752,7 @@ index 6e02f74..fcddf70 100644
  
          <item name="android:dialogCornerRadius">@dimen/dialog_corner_radius</item>
  
-@@ -287,7 +273,7 @@
+@@ -289,7 +275,7 @@
          <item name="actionMenuTextColor">?android:attr/textColorPrimary</item>
          <item name="colorSurface">@color/md3_surface</item>
          <item name="android:colorBackground">@color/md3_surface</item>
@@ -2761,7 +2761,7 @@ index 6e02f74..fcddf70 100644
          <item name="actionButtonStyle">@style/Widget.SagerNet.ActionButton</item>
          <item name="actionOverflowButtonStyle">@style/Widget.SagerNet.ActionOverflowButton</item>
          <item name="toolbarNavigationButtonStyle">@style/Widget.SagerNet.ToolbarNavigationButton</item>
-@@ -309,7 +295,7 @@
+@@ -311,7 +297,7 @@
          <item name="actionMenuTextColor">?android:attr/textColorPrimary</item>
          <item name="colorSurface">@color/md3_surface</item>
          <item name="android:colorBackground">@color/md3_surface</item>
@@ -2770,7 +2770,7 @@ index 6e02f74..fcddf70 100644
          <item name="actionButtonStyle">@style/Widget.SagerNet.ActionButton.Compact</item>
          <item name="actionOverflowButtonStyle">@style/Widget.SagerNet.ActionOverflowButton.Compact</item>
          <item name="toolbarNavigationButtonStyle">@style/Widget.SagerNet.ToolbarNavigationButton</item>
-@@ -391,7 +377,6 @@
+@@ -393,7 +379,6 @@
          <item name="android:letterSpacing">0</item>
          <item name="android:includeFontPadding">false</item>
      </style>
@@ -2778,7 +2778,7 @@ index 6e02f74..fcddf70 100644
      <style name="Widget.SagerNet.TabLayout.TextAppearance.Capsule.Selected" parent="Widget.SagerNet.TabLayout.TextAppearance.Capsule">
          <item name="android:textStyle">bold</item>
      </style>
-@@ -408,42 +393,12 @@
+@@ -410,42 +395,12 @@
      </style>
  
      <!-- Telegram UI Components -->
@@ -2821,7 +2821,7 @@ index 6e02f74..fcddf70 100644
  
      <style name="ShapeAppearanceOverlay.SagerNet.Dialog" parent="">
          <item name="cornerFamily">rounded</item>
-@@ -542,9 +497,9 @@
+@@ -544,9 +499,9 @@
      </style>
      <style name="Widget.SagerNet.DrawerSettingsButton" parent="Widget.MaterialComponents.Button">
          <item name="shapeAppearanceOverlay">@style/ShapeAppearanceOverlay.SagerNet.DrawerButton</item>
@@ -2834,7 +2834,7 @@ index 6e02f74..fcddf70 100644
          <item name="strokeWidth">0dp</item>
          <item name="android:insetTop">0dp</item>
          <item name="android:insetBottom">0dp</item>
-@@ -913,8 +868,8 @@
+@@ -945,8 +900,8 @@
          <item name="android:windowBackground">@color/black</item>
          <item name="colorSurface">@color/black</item>
          <item name="cardElevatedSurfaceColor">@color/color_black_theme_card_elevated</item>
@@ -2845,7 +2845,7 @@ index 6e02f74..fcddf70 100644
          <item name="android:textColorTertiary">@color/color_black_theme_text_tertiary</item>
          <item name="colorOnSurface">@color/white</item>
          <item name="colorOnSurfaceVariant">@color/color_black_theme_text_secondary</item>
-@@ -964,8 +919,8 @@
+@@ -996,8 +951,8 @@
          <item name="colorOnPrimary">@color/white</item>
          <item name="colorOnSurface">@color/color_white_theme_text_primary</item>
          <item name="colorOnSurfaceVariant">@color/color_white_theme_text_secondary</item>
@@ -2856,7 +2856,7 @@ index 6e02f74..fcddf70 100644
          <item name="android:colorBackground">@color/color_white_theme_bg</item>
          <item name="android:windowBackground">@color/color_white_theme_bg</item>
          <item name="actionBarTheme">@style/ThemeOverlay.SagerNet.Toolbar</item>
-@@ -998,8 +953,8 @@
+@@ -1030,8 +985,8 @@
          <item name="colorOnPrimary">@color/white</item>
          <item name="colorOnSurface">@color/color_light_gray_text_primary</item>
          <item name="colorOnSurfaceVariant">@color/color_light_gray_text_secondary</item>
@@ -2867,7 +2867,7 @@ index 6e02f74..fcddf70 100644
          <item name="android:colorBackground">@color/color_light_gray_bg</item>
          <item name="android:windowBackground">@color/color_light_gray_bg</item>
          <item name="actionBarTheme">@style/ThemeOverlay.SagerNet.Toolbar</item>
-@@ -1032,15 +987,13 @@
+@@ -1064,15 +1019,13 @@
          <item name="selectedColorPrimary">@color/white</item>
          <item name="fabColorBackground">@color/black</item>
          <item name="itemShapeFillColor">@color/color_black_theme_item_shape</item>
@@ -2889,7 +2889,7 @@ index 6e02f74..fcddf70 100644
      </style>
  
      <style name="Theme.SagerNet.Dialog.VerdantMint" parent="Theme.SagerNet.Dialog">
-@@ -1065,8 +1018,8 @@
+@@ -1097,8 +1050,8 @@
          <item name="cardElevatedSurfaceColor">@color/color_white_theme_surface</item>
          <item name="colorSurface">@color/color_white_theme_surface</item>
          <item name="colorOnSurface">@color/color_white_theme_text_primary</item>
@@ -2900,7 +2900,7 @@ index 6e02f74..fcddf70 100644
          <item name="fabColorBackground">@color/color_white_theme_accent</item>
          <item name="selectedColorPrimary">@color/color_white_theme_accent</item>
      </style>
-@@ -1084,8 +1037,8 @@
+@@ -1116,8 +1069,8 @@
          <item name="cardElevatedSurfaceColor">@color/color_light_gray_surface</item>
          <item name="colorSurface">@color/color_light_gray_surface</item>
          <item name="colorOnSurface">@color/color_light_gray_text_primary</item>
@@ -2911,7 +2911,7 @@ index 6e02f74..fcddf70 100644
          <item name="fabColorBackground">@color/color_light_gray_primary</item>
          <item name="selectedColorPrimary">@color/color_light_gray_primary</item>
      </style>
-@@ -1112,8 +1065,8 @@
+@@ -1144,8 +1097,8 @@
          <item name="popupMenuSurfaceColor">#202228</item>
          <item name="popupMenuStrokeColor">#363A45</item>
          <item name="actionBarPopupTheme">@style/ThemeOverlay.SagerNet.Toolbar.Popup.Dark</item>

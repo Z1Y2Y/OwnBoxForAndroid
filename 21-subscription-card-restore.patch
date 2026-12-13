@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt
-index f2e05cb..a383262 100644
+index 1b59a4bc..cf41eaa2 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt
-@@ -36,9 +36,7 @@ import kotlinx.coroutines.supervisorScope
+@@ -41,9 +41,7 @@ import kotlinx.coroutines.supervisorScope
  import moe.matsuri.nb4a.utils.Util
  import moe.matsuri.nb4a.utils.toBytesString
  import java.lang.NumberFormatException
@@ -12,7 +12,7 @@ index f2e05cb..a383262 100644
  
  class GroupFragment : ToolbarFragment(R.layout.layout_group),
      Toolbar.OnMenuItemClickListener {
-@@ -423,7 +421,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+@@ -570,7 +568,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
          val groupName = binding.groupName
          val groupStatus = binding.groupStatus
          val groupTraffic = binding.groupTraffic
@@ -20,7 +20,7 @@ index f2e05cb..a383262 100644
          val groupUser = binding.groupUser
          val editButton = binding.edit
          val optionsButton = binding.options
-@@ -503,91 +500,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+@@ -650,91 +647,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
              return true
          }
  
@@ -99,7 +99,7 @@ index f2e05cb..a383262 100644
 -
 -        private fun renderBasicInfo(size: Long) {
 -            val secondaryColor = itemView.context.getColorAttr(android.R.attr.textColorSecondary)
--            groupUser.text = "· 本地配置"
+-            groupUser.setText(R.string.group_local_configuration)
 -            groupUser.setTextColor(secondaryColor)
 -            groupTrafficProgress.isGone = true
 -            groupStatus.text = if (size == 0L) {
@@ -112,7 +112,7 @@ index f2e05cb..a383262 100644
          fun bind(group: ProxyGroup) {
              proxyGroup = group
  
-@@ -633,6 +545,10 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+@@ -780,6 +692,10 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
              }
  
              if (proxyGroup.id in GroupUpdater.updating) {
@@ -123,7 +123,7 @@ index f2e05cb..a383262 100644
                  subscriptionUpdateProgress.isVisible = true
  
                  if (!GroupUpdater.progress.containsKey(proxyGroup.id)) {
-@@ -648,122 +564,115 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+@@ -795,122 +711,115 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                  updateButton.isInvisible = true
                  editButton.isGone = true
              } else {
@@ -150,9 +150,6 @@ index f2e05cb..a383262 100644
 -                        val countStr = getString(R.string.group_status_proxies, size)
 -                        onMainDispatcher {
 -                            groupStatus.text = if (timeStr.isNotEmpty()) "$countStr · $timeStr" else countStr
--                        }
--                    }
--                    return
 +            val subscription = proxyGroup.subscription
 +            if (subscription != null && subscription.bytesUsed > 0L) { // SIP008 & Open Online Config
 +                groupTraffic.isVisible = true
@@ -179,6 +176,39 @@ index f2e05cb..a383262 100644
 +                    return Regex(regex, RegexOption.IGNORE_CASE).findAll(subscription.subscriptionUserinfo).mapNotNull {
 +                        if (it.groupValues.size > 1) it.groupValues[1] else null
 +                    }.firstOrNull()
++                }
++
++                try {
++                    var used: Long = 0
++                    get("upload=([0-9]+)")?.apply {
++                        used += toLong()
++                    }
++                    get("download=([0-9]+)")?.apply {
++                        used += toLong()
++                    }
++                    val total = get("total=([0-9]+)")?.toLong() ?: 0
++                    val remain = total - used
++                    if (used > 0 || total > 0) {
++                        text += if (remain > 0) {
++                            getString(
++                                R.string.subscription_traffic,
++                                used.toBytesString(),
++                                remain.toBytesString()
++                            )
++                        } else {
++                            getString(R.string.subscription_used, used.toBytesString())
+                         }
+                     }
+-                    return
++                    get("expire=([0-9]+)")?.apply {
++                        text += "\n"
++                        text += getString(
++                            R.string.subscription_expire,
++                            Util.timeStamp2Text(this.toLong() * 1000)
++                        )
++                    }
++                } catch (_: NumberFormatException) {
++                    // ignore
                  }
  
 -                val subscription = proxyGroup.subscription
@@ -207,48 +237,20 @@ index f2e05cb..a383262 100644
 -                        if (subscription.expiryDate != null && subscription.expiryDate > 0) {
 -                            val exp = subscription.expiryDate.toLong()
 -                            expireMillis = if (exp > 100_000_000_000L) exp else exp * 1000L
-+                try {
-+                    var used: Long = 0
-+                    get("upload=([0-9]+)")?.apply {
-+                        used += toLong()
-+                    }
-+                    get("download=([0-9]+)")?.apply {
-+                        used += toLong()
-+                    }
-+                    val total = get("total=([0-9]+)")?.toLong() ?: 0
-+                    val remain = total - used
-+                    if (used > 0 || total > 0) {
-+                        text += if (remain > 0) {
-+                            getString(
-+                                R.string.subscription_traffic,
-+                                used.toBytesString(),
-+                                remain.toBytesString()
-+                            )
-+                        } else {
-+                            getString(R.string.subscription_used, used.toBytesString())
-                         }
-                     }
-+                    get("expire=([0-9]+)")?.apply {
-+                        text += "\n"
-+                        text += getString(
-+                            R.string.subscription_expire,
-+                            Util.timeStamp2Text(this.toLong() * 1000)
-+                        )
-+                    }
-+                } catch (_: NumberFormatException) {
-+                    // ignore
-                 }
- 
--                renderSubscriptionInfo(expireMillis, usedBytes, totalBytes, lastUpdatedSec)
+-                        }
+-                    }
 +                if (text.isNotEmpty()) {
 +                    groupTraffic.isVisible = true
 +                    groupTraffic.text = text
 +                    groupStatus.setPadding(0)
-+                }
+                 }
 +            } else {
 +                groupTraffic.isVisible = false
 +                groupStatus.setPadding(0, 0, 0, dp2px(4))
 +            }
+ 
+-                renderSubscriptionInfo(expireMillis, usedBytes, totalBytes, lastUpdatedSec)
++            groupUser.text = subscription?.username ?: ""
  
 -                runOnDefaultDispatcher {
 -                    val size = SagerDatabase.proxyDao.countByGroup(group.id)
@@ -283,8 +285,6 @@ index f2e05cb..a383262 100644
 -                                if (m != null) {
 -                                    fallbackUsedStr = m.groupValues[1].trim()
 -                                }
-+            groupUser.text = subscription?.username ?: ""
-+
 +            runOnDefaultDispatcher {
 +                val size = SagerDatabase.proxyDao.countByGroup(group.id)
 +                onMainDispatcher {
@@ -338,20 +338,20 @@ index f2e05cb..a383262 100644
  
          }
 diff --git a/app/src/main/res/layout/layout_group_item.xml b/app/src/main/res/layout/layout_group_item.xml
-index ff61eb0..7be4db0 100644
+index 23f42548..7be4db08 100644
 --- a/app/src/main/res/layout/layout_group_item.xml
 +++ b/app/src/main/res/layout/layout_group_item.xml
 @@ -6,19 +6,12 @@
      style="@style/Widget.SagerNet.CardView.Elevated"
      android:layout_width="match_parent"
      android:layout_height="wrap_content"
--    android:layout_marginStart="8dp"
--    android:layout_marginEnd="8dp"
+-    android:layout_marginStart="12dp"
+-    android:layout_marginEnd="12dp"
 -    android:layout_marginTop="5dp"
 -    android:layout_marginBottom="5dp"
 -    app:cardCornerRadius="@dimen/profile_card_corner_radius"
 -    app:cardElevation="0dp"
--    app:strokeWidth="@dimen/card_stroke_width"
+-    app:strokeWidth="0.65dp"
 -    app:strokeColor="@color/card_stroke"
 -    app:cardBackgroundColor="?attr/colorSurface">
 +    android:layout_margin="4dp">
@@ -363,7 +363,7 @@ index ff61eb0..7be4db0 100644
          android:orientation="vertical">
  
          <com.google.android.material.progressindicator.LinearProgressIndicator
-@@ -29,130 +22,109 @@
+@@ -29,131 +22,109 @@
              android:visibility="gone"
              app:indicatorColor="?colorPrimary" />
  
@@ -400,8 +400,10 @@ index ff61eb0..7be4db0 100644
                      android:textAppearance="?android:attr/textAppearanceMedium"
                      android:textColor="?android:attr/textColorPrimary"
 -                    android:textSize="15sp"
-                     android:textStyle="bold"
+-                    android:fontFamily="sans-serif-medium"
+-                    android:textStyle="normal"
 -                    tools:text="Kitty Network" />
++                    android:textStyle="bold"
 +                    tools:text="@string/group_name" />
  
                  <TextView

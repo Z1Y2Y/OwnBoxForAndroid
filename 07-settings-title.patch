@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
-index 1382ad4..fe2b293 100644
+index 7d2e2466..9da09e24 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
-@@ -1131,8 +1131,15 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -1416,8 +1416,15 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
  
      override fun onCreate(savedInstanceState: Bundle?) {
          advancedExpanded = savedInstanceState?.getBoolean(STATE_ADVANCED_EXPANDED, false) ?: false
@@ -11,10 +11,10 @@ index 1382ad4..fe2b293 100644
 +        // rotation; a fresh Activity instance starts untouched.
 +        legacyDropdownTouched = savedInstanceState?.getBoolean(STATE_LEGACY_TOUCHED, false) ?: false
          super.onCreate(savedInstanceState)
--        supportActionBar?.setTitle(R.string.balancer_settings_autoselect)
+-        supportActionBar?.setTitle(R.string.balancer)
 +        // test5: title "策略组设置" — same as .85 (BalancerSettingsActivity
-+        // :372 uses R.string.balancer_settings). The .24 "自动选择"
-+        // (balancer_settings_autoselect) string is left defined but unused.
++        // :372 uses R.string.balancer_settings). Upstream v26.12.12 uses
++        // R.string.balancer ("策略组"); MyBox keeps the .85 title.
 +        supportActionBar?.setTitle(R.string.balancer_settings)
      }
  

@@ -1,5 +1,5 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
-index 9af50d6..172eb77 100644
+index b968cdab..796ce982 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
 @@ -96,7 +96,6 @@ object Key {
@@ -11,10 +11,10 @@ index 9af50d6..172eb77 100644
      const val CONFIRM_PROFILE_DELETE = "confirmProfileDelete"
      const val GROUP_LAYOUT_MODE = "groupLayoutMode"
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-index 311a582..261ce2d 100644
+index 1b926876..fd9498c5 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
-@@ -104,7 +104,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+@@ -110,7 +110,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
      var enableClashAPI by configurationStore.boolean(Key.ENABLE_CLASH_API) { true }
      var enableConnectionsMonitor by configurationStore.boolean(Key.ENABLE_CONNECTIONS_MONITOR) { false }
      var showBottomBar by configurationStore.boolean(Key.SHOW_BOTTOM_BAR)
@@ -23,10 +23,10 @@ index 311a582..261ce2d 100644
      var confirmProfileDelete by configurationStore.boolean(Key.CONFIRM_PROFILE_DELETE) { true }
      var groupLayoutMode by configurationStore.stringToInt(Key.GROUP_LAYOUT_MODE) { 0 }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-index e7f93a7..bdcdc6a 100644
+index 000f3833..b0fec798 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-@@ -1058,12 +1058,13 @@ class MainActivity : ThemedActivity(),
+@@ -1121,12 +1121,13 @@ class MainActivity : ThemedActivity(),
      private var lastFabScrollTransY: Float = 0f
  
      private fun applyBottomBarLayoutStyle() {
@@ -42,7 +42,16 @@ index e7f93a7..bdcdc6a 100644
          val fabLp = binding.fabContainer.layoutParams as? CoordinatorLayout.LayoutParams ?: return
          val prevTop = binding.fabContainer.top
          val prevLeft = binding.fabContainer.left
-@@ -1386,9 +1387,6 @@ class MainActivity : ThemedActivity(),
+@@ -1269,7 +1270,7 @@ class MainActivity : ThemedActivity(),
+         syncSnackbarAnchorPosition(style)
+     }
+ 
+-    private fun syncSnackbarAnchorPosition(style: Int = DataStore.bottomBarStyle.coerceIn(0, 2)) {
++    private fun syncSnackbarAnchorPosition(style: Int = 2) { // MyBox patch 22: bottom bar style fixed to 2 (classic notch)
+         if (!this::binding.isInitialized) return
+         val anchorLp = binding.snackbarAnchor.layoutParams as? CoordinatorLayout.LayoutParams ?: return
+         val coordinatorHeight = binding.coordinator.height
+@@ -1590,9 +1591,6 @@ class MainActivity : ThemedActivity(),
                  Key.SHOW_LANDING_IP -> {
                      binding.stats.refreshDisplay()
                  }
@@ -53,10 +62,10 @@ index e7f93a7..bdcdc6a 100644
                      syncMainControls(
                          showWhenConnected = DataStore.showBottomBar,
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
-index d4cdeae..72d9b89 100644
+index 5c7bc065..7a07cc94 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
-@@ -90,7 +90,8 @@ class StatsBar @JvmOverloads constructor(
+@@ -91,7 +91,8 @@ class StatsBar @JvmOverloads constructor(
      private var modernStatusText: TextView? = null
      private var modernBtnRefresh: View? = null
  
@@ -66,7 +75,7 @@ index d4cdeae..72d9b89 100644
      private var appliedStyleMode: Int = -1
      private var lastThemeSignature: String = ""
      private var modernCardDrawable: GradientDrawable? = null
-@@ -421,7 +422,7 @@ class StatsBar @JvmOverloads constructor(
+@@ -426,7 +427,7 @@ class StatsBar @JvmOverloads constructor(
                  v.setOnClickListener(onCardClick)
                  v.setOnLongClickListener(onCardLongClick)
              }
@@ -76,10 +85,10 @@ index d4cdeae..72d9b89 100644
      }
  
 diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
-index bbdbfde..39cef2d 100644
+index 29dba273..23b50b61 100644
 --- a/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -938,10 +938,6 @@
+@@ -981,10 +981,6 @@
      <string name="observatory_settings">连通性检测</string>
      <string name="advanced_settings">进阶设置</string>
      <string name="test_node_latency">测试节点延迟</string>
@@ -91,7 +100,7 @@ index bbdbfde..39cef2d 100644
      <string name="change_icon">修改应用图标</string>
          <string name="app_icon_dynamic">跟随系统 (默认)</string>
 diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
-index 696f5b2..bc83978 100644
+index ba088c1d..f9b27af2 100644
 --- a/app/src/main/res/values-zh-rHK/strings.xml
 +++ b/app/src/main/res/values-zh-rHK/strings.xml
 @@ -214,10 +214,6 @@
@@ -106,10 +115,10 @@ index 696f5b2..bc83978 100644
      <string name="balancer_custom_url_sum">針對此負載均衡節點的獨立探測地址（留空使用全域預設）</string>
      <string name="balancer_interval">觀測間隔 (s)</string>
 diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
-index ee4c763..1a16c7a 100644
+index df141e86..04ad1af0 100644
 --- a/app/src/main/res/values-zh-rTW/strings.xml
 +++ b/app/src/main/res/values-zh-rTW/strings.xml
-@@ -776,10 +776,6 @@
+@@ -792,10 +792,6 @@
      <string name="observatory_settings">連通性檢測</string>
      <string name="advanced_settings">進階設定</string>
      <string name="test_node_latency">測試節點延遲</string>
@@ -121,7 +130,7 @@ index ee4c763..1a16c7a 100644
      <string name="balancer_custom_url_sum">針對此負載均衡節點的獨立探測位址（留空使用全域預設）</string>
      <string name="balancer_interval">觀測間隔 (s)</string>
 diff --git a/app/src/main/res/values/arrays.xml b/app/src/main/res/values/arrays.xml
-index 03a11f1..e9b1318 100644
+index aa4fed59..5f69ed7a 100644
 --- a/app/src/main/res/values/arrays.xml
 +++ b/app/src/main/res/values/arrays.xml
 @@ -40,17 +40,6 @@
@@ -143,10 +152,10 @@ index 03a11f1..e9b1318 100644
          <item>0</item>
          <item>1</item>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index cdff253..cf55730 100644
+index cb1c0530..ed827875 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1032,10 +1032,6 @@
+@@ -1074,10 +1074,6 @@
      <string name="observatory_settings">Connectivity Check</string>
      <string name="advanced_settings">Advanced Settings</string>
      <string name="test_node_latency">Test Node Latency</string>
@@ -158,10 +167,10 @@ index cdff253..cf55730 100644
      <string name="change_icon">Change app icon</string>
          <string name="app_icon_dynamic">Follow System (Default)</string>
 diff --git a/app/src/main/res/xml/settings_appearance.xml b/app/src/main/res/xml/settings_appearance.xml
-index 121a5d4..38b863d 100644
+index 325ff137..9823c6f0 100644
 --- a/app/src/main/res/xml/settings_appearance.xml
 +++ b/app/src/main/res/xml/settings_appearance.xml
-@@ -196,14 +196,6 @@
+@@ -208,14 +208,6 @@
              app:icon="@drawable/solar_slider_minimalistic_horizontal_linear"
              app:key="showBottomBar"
              app:title="@string/show_bottom_bar" />

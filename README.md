@@ -10,6 +10,64 @@
 见 15、16、17、18、19）。
 要求来源：`~/workspace/ownbox/REQUIREMENTS-26.11.24.md`（15 项）。
 
+## v26.12.12 换底包（2026-12-13）
+
+底包换成上游正式版 **v26.12.12**，commit `2febdba1`（汇总 26.12.1.1–.71-preview；相对上一底包
+v26.12.1.27-preview `3eebbc85` 326 文件 +48854/-3693；SINGBOX_VERSION alpha.17 → **v1.15.0-beta.1**）。
+正式版状态：**26.12.12 / 2695**（nb4a VERSION_CODE 保留上游 632，workflow 用
+`-PoverrideVersionCode=2695`；包名 com.ownbox.fork、应用名 MyBox）。formal 历史不改写：
+换底包提交叠在 26.12.1.16 `c2302af2` 之上（树 = 底包 + 36 块补丁 + 身份），CI 结果见
+“校验结果（26.12.12）”。
+
+应用顺序不变：`00a → 00b → 00c → 01 → … → 11 → 13 → 14 → … → 31 → 33 → 34 → 35`（无 12、32；
+00 是测试版身份，正式版不贴）。
+
+改编情况（相对 v26.12.1.27-preview 版补丁文件）：
+
+| 情况 | 补丁 |
+|---|---|
+| 原样贴上（文件未改） | 00b、00c、02、03、05、08、10、11、14、15、17、18、20、24、26、31、33、34（18 块） |
+| 改编后重新生成 | 00a、01、04、06、07、09、13、16、19、21、22、23、25、27、28、29、30、35（18 块） |
+
+改编要点：
+- **00a**：上游 strings.xml 内容变化，按新底包重新生成（仍为两份 strings.xml 整文件 CRLF→LF）。
+- **01**：MainActivity 上游别处改动导致偏移，内容与旧版逐行一致，仅重新生成。
+- **04**：上游重写 `formatPreviewSummary`（去掉 `type` 参数，改显示 `ui_pool_counts` 池计数）；保留上游新文案，
+  混合型策略组的 `balancer_preview_summary_mixed_extra` 追加改用 `DataStore.balancerType` 判断。
+- **06**：N3（fallback 保持 resolver 顺序）上游已修（`isPriorityMode() || isFallbackMode()`），该 hunk 丢弃；其余不变。
+- **07**：上游把标题从 `balancer_settings_autoselect` 改成 `balancer`（“策略组”）；仍按 .85 设为
+  `balancer_settings`（“策略组设置”），N1 的 `legacyDropdownTouched` 恢复行一并落到新位置。
+- **09**：`libcore/box.go` 的 `activeConnectionItem` 上游新增 `StrategyGroup/StrategyMember`，与我们的
+  `ActiveOutbound` 合并，`buildConnectionItem` 照旧改为 `BoxInstance` 方法；版本化 libcore 补丁目录
+  `v1.15.0-alpha.17/` → `v1.15.0-beta.1/`（4 个文件内容不变，beta.1 上 `test_patches.sh` 三包通过）。
+- **13**：AAAA reject `addAll` 块挪到上游新增的 `landingProbeDnsRule` 插入之后。
+- **16**：ConfigBuilder 6 个 hunk 手贴——上游给 QUIC reject 规则加了 `.excludeAwgTransport(...)`，连同后缀整段删；
+  Play DNS 专线改为追加在用户 DNS 规则之后，上游新增的 `landingProbeDnsRule`（落地 IP 探测域名 → dns-remote）
+  保持上游的“插在首条 dns-direct 之前”。
+- **19**：`ListListener` import 挪到上游新增的 `ToolboxUiHelper` import 之后。
+- **21**：上游改了 `renderBasicInfo`（改用字符串资源）与卡片边距/描边/标题字重；仍整段恢复 .85（函数删除、
+  `layout_group_item.xml` 与 26.12.1.16 formal 完全一致）。
+- **22**：上游新增的 `syncSnackbarAnchorPosition(style = DataStore.bottomBarStyle…)` 引用了已删的设置，
+  改为 `style: Int = 2`（否则编译失败）。
+- **23**：`MotionIntensityDialog.kt` 删除段因上游改了 2 行而失败（`--reject` 不报），已补删；其余偏移。
+- **25 / 27 / 29**：上游把经典样式 FAB 的 `bottomMargin` 从 0 改成 `navInset + 18dp - ringHalf`（锚定凹槽），
+  25/27 的补偿块落到该行之后，29 照旧解锚并以 `notchBottomMargin` 取代；29 的 FAB 尺寸监听插在上游新增的
+  snackbar 锚点监听旁边。
+- **28**：节点列表滚动驱动按新位置重写，保留上游新增的快速滚动条拖动时不驱动底栏（`isFastScrolling`）；
+  StatsBar 的 `setStatusIpVisible/setStatusTitleVisible` 替换与切换锁冻结守卫重贴在上游落地 IP 按 profile 校验、
+  文案资源化之后。
+- **30 / 35**：新字符串改为追加到文件末尾（上游在 `strategy_check_done` 后加了大量字符串）；健康告警条插在
+  上游改名的 `SmoothFastScrollRecyclerView` 之前；MainActivity 连接后巡检钩子落到新位置。
+
+与上游新功能的关系（真机验收时留意）：
+- **底栏 / 动效 / 侧栏 / 关于页**：上游 26.12.12 重做了侧栏底部（设置胶囊 + 圆形「关于」）和关于页，这两处
+  补丁未碰，跟上游走；22 的底栏样式写死 2、23 的动效强度恒 0 不变。上游 snackbar 锚点计算对经典样式以
+  “FAB 锚定 stats”为前提取实测位置，29 解锚后走其回退估算（底栏顶 − FAB 高/2），提示条位置可能与上游略有出入。
+- **路由节点健康（30/33/34/35）**：上游没有对应功能，无冲突；上游的「策略组稳定性/检查时机」改动在
+  autoselect/loadbalance 内部，与路由节点探测互不调用。
+- **路由规则 OR 语义**：见 REBASE-GUIDE 第 3 节 v26.12.12 第 6 条——来自 OwnBox 自身的子规则拆分（formal
+  早已包含），sing-box beta.1 未改规则匹配；13/14/15/16 不依赖跨字段 AND。
+
 ## v26.12.1 换底包（2026-12-02）
 
 底包已换成上游 **v26.12.1**，commit `1e1e4731`（tag 对象 `2fff0119`，2026-12-01 发布；
@@ -1620,3 +1678,24 @@ URL 测速却恒「不可用」。
 - 未真机测试，待用户装机验收（重点：截图里 4 条规则共用同一个失效节点时，改完一条
   返回后另外几条仍在告警条里逐行可点、探测期间也不消失；连续改几条不再每次弹模态框；
   改完指向健康节点的那条不再标红）。
+
+## 校验结果（26.12.12，2026-12-13）
+
+- formal HEAD `41fc21cb`（“rebase 26.12.12/2695: follow upstream v26.12.12 (sing-box v1.15.0-beta.1), replay 36 patches”，
+  父提交 26.12.1.16 `c2302af2`，非强推）；`git diff v26.12.12 41fc21cb -- nb4a.properties` 只有
+  `PACKAGE_NAME=com.ownbox.fork` 一行（VERSION_NAME 上游已是 26.12.12，VERSION_CODE 632 保留上游、
+  SINGBOX_VERSION 保留上游 v1.15.0-beta.1）。
+- 规模：底包 → formal 142 文件 +14422 / -6385（含身份文件与 test1 workflow；preview.yml / release.yml 保留
+  formal 版本的 action 版本号）。
+- **最严校验**：全新 v26.12.12 副本按顺序 `git apply` 36 块补丁（不含 00）后与 rebase 树 `diff -r`，仅差 7 个
+  正式版身份文件（Constants.kt、OwnBoxWidgetProvider.kt、values/strings.xml、values-zh-rCN/strings.xml、
+  shortcuts.xml、DashboardManagerTest.kt、nb4a.properties）+ 3 个 workflow 文件（test1-artifact-only.yml、
+  preview.yml、release.yml）。
+- 换底包前核对：旧补丁集贴到 `3eebbc85` 后与 26.12.1.16 formal（`c2302af2`）树对比，仅差身份文件与 workflow，
+  确认 30–35 号（含 35）formal 提交都已在补丁集里。
+- 本地先验：官方 sing-box v1.15.0-beta.1 上 `test_patches.sh`（./adapter ./experimental/clashapi ./route）全过；
+  libcore `go build ./...`、`go test ./protocol/{appsticky,autoselect,loadbalance,urltest}` 全过（Go 1.26.12）。
+- CI：Formal Artifact Only run `49056568038`（一次通过：versioned patch 回归、libcore Go 测试、
+  `app:testPreviewDebugUnitTest`、签名/身份/ABI 自检），artifact `16651748900`
+  `MyBox-26.12.12-arm64-v8a`，APK 26116882 字节，sha256
+  `daf525d8de8107c6b142c7035bb376f9163dae0b472d0af6ff286af0a7210e17`（与 sha256sums.txt 一致）。

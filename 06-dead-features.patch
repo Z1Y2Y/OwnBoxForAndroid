@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-index b6238c2..6b348a9 100644
+index e0a2f109..b8bd9c82 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
-@@ -640,10 +640,28 @@ internal class ChainGraphContext(
+@@ -672,10 +672,28 @@ internal class ChainGraphContext(
              }
  
              val balancerBean = entity.balancerBean ?: (entity.requireBean() as? BalancerBean) ?: BalancerBean()
@@ -33,23 +33,9 @@ index b6238c2..6b348a9 100644
                  getById(balancerBean.landingProxy)
              } else null
  
-@@ -656,7 +674,12 @@ internal class ChainGraphContext(
-                 entitiesByIdsProvider = getEntities,
-                 isGroupDisabled = ::isGroupDisabledCached,
-             )
--            val memberEntities = if (!balancerBean.isPriorityMode()) {
-+            // test5 (N3): fallback members keep resolver order, like priority.
-+            // BalancerMemberResolver already skips sortForColdStart for
-+            // priority/fallback, but this re-sorted every non-priority list —
-+            // so a fallback bean's preview order (resolver order) was rebuilt
-+            // into latency order at build time. Latency mode still sorts.
-+            val memberEntities = if (!balancerBean.isPriorityMode() && !balancerBean.isFallbackMode()) {
-                 BalancerMemberResolver.sortForColdStart(resolvedResult.members)
-             } else {
-                 resolvedResult.members
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatter.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatter.kt
 new file mode 100644
-index 0000000..abb67d1
+index 00000000..abb67d13
 --- /dev/null
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatter.kt
 @@ -0,0 +1,23 @@
@@ -77,10 +63,10 @@ index 0000000..abb67d1
 +        chainList(chains, activeOutbound).joinToString(" → ")
 +}
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-index f340ffc..8f5a2bf 100644
+index 46def51e..000f3833 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-@@ -667,7 +667,10 @@ class MainActivity : ThemedActivity(),
+@@ -705,7 +705,10 @@ class MainActivity : ThemedActivity(),
              .setPositiveButton(R.string.action_download) { _, _ ->
                  showDownloadDialog(pluginEntity)
              }
@@ -93,10 +79,10 @@ index f340ffc..8f5a2bf 100644
                  launchCustomTab("https://t.me/OwnBoxs")
              }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
-index bda2a66..c82896d 100644
+index 09e61680..7d2e2466 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
-@@ -55,6 +55,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -56,6 +56,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
  
      companion object {
          private const val STATE_ADVANCED_EXPANDED = "balancer_advanced_expanded"
@@ -104,7 +90,7 @@ index bda2a66..c82896d 100644
          private const val ORDER_TIER_BASE = 6001
      }
  
-@@ -77,6 +78,11 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -78,6 +79,11 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
      private var rebuildTierPrefsFn: (() -> Unit)? = null
      private var previewSummaryJob: Job? = null
      private var advancedExpanded = false
@@ -116,7 +102,7 @@ index bda2a66..c82896d 100644
  
      override fun onDestroy() {
          previewSummaryJob?.cancel()
-@@ -210,12 +216,60 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -211,12 +217,60 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          }
          strategy = selectionMode
  
@@ -181,7 +167,7 @@ index bda2a66..c82896d 100644
          balanceIntervalSec = DataStore.balancerBalanceIntervalSec
  
          countryFilter = ""
-@@ -249,6 +303,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -250,6 +304,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
      override fun onSaveInstanceState(outState: Bundle) {
          super.onSaveInstanceState(outState)
          outState.putBoolean(STATE_ADVANCED_EXPANDED, advancedExpanded)
@@ -189,7 +175,7 @@ index bda2a66..c82896d 100644
      }
  
      override fun PreferenceFragmentCompat.createPreferences(
-@@ -741,6 +796,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+@@ -740,6 +795,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
          tolerancePref?.summaryProvider = toleranceSummaryProvider
  
          val balanceSwitchPref = findPreference<SwitchPreferenceCompat>("balancerBalanceEnabled")
@@ -198,7 +184,7 @@ index bda2a66..c82896d 100644
          val balanceIntervalPref = bindIntPref("balancerBalanceIntervalSec", 30, 1, R.string.balancer_unit_seconds)
          val selectionModePref = findPreference<SimpleMenuPreference>("balancerSelectionMode")
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
-index cc86514..3acfe50 100644
+index 031de935..50981b26 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
 @@ -467,6 +467,146 @@ class ConfigBuilderAutoSelectTest {
@@ -350,7 +336,7 @@ index cc86514..3acfe50 100644
          val mTier1 = socksEntity(10L, "HK IEPL 01", status = 1, ping = 45).apply { groupId = 100L }
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatterTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatterTest.kt
 new file mode 100644
-index 0000000..b53dcf8
+index 00000000..b53dcf88
 --- /dev/null
 +++ b/app/src/test/java/io/nekohasekai/sagernet/ui/ConnectionChainFormatterTest.kt
 @@ -0,0 +1,46 @@

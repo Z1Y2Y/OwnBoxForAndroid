@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
-index 422c030..b61b110 100644
+index 2ae3df27..25828a8e 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
-@@ -5724,28 +5724,65 @@ class ConfigurationFragment @JvmOverloads constructor(
+@@ -5922,30 +5922,67 @@ class ConfigurationFragment @JvmOverloads constructor(
  
          private fun setupBottomBarScrollDriver() {
              val mainActivity = activity as? MainActivity ?: return
@@ -26,11 +26,15 @@ index 422c030..b61b110 100644
 +                }
 +
                  override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
--                    if (dy != 0) mainActivity.driveBottomBar(dy)
-+                    if (dy != 0) notifyListState(dy, touch = dragging)
-+                }
-+            })
-+
+                     if (dy != 0 && !(recyclerView as? SmoothFastScrollRecyclerView)?.isFastScrolling.let { it == true }) {
+-                        mainActivity.driveBottomBar(dy)
++                        notifyListState(dy, touch = dragging)
+                     }
+                 }
+             })
+ 
+-            val touchSlop = ViewConfiguration.get(requireContext()).scaledTouchSlop
+-            var lastRawY = 0f
 +            // Data changes can shrink a long list into a short one (group
 +            // switch, search, deletions): re-evaluate after layout so the
 +            // bar comes back immediately instead of waiting for a scroll
@@ -54,12 +58,10 @@ index 422c030..b61b110 100644
 +
 +                private fun scheduleListStateNotify() {
 +                    configurationListView.post { notifyListState(dy = 0, touch = true) }
-                 }
-             })
++                }
++            })
 +            configurationListView.post { notifyListState(dy = 0, touch = true) }
- 
--            val touchSlop = ViewConfiguration.get(requireContext()).scaledTouchSlop
--            var lastRawY = 0f
++
 +            // Short-list touch fallback, repurposed: touching a list that
 +            // cannot scroll only re-asserts the force-show, it no longer
 +            // drives hide/show by finger distance.
@@ -85,10 +87,10 @@ index 422c030..b61b110 100644
                  false
              }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-index 302b901..2febecf 100644
+index 3d68d9fa..b907eb30 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
-@@ -335,10 +335,13 @@ class MainActivity : ThemedActivity(),
+@@ -352,10 +352,13 @@ class MainActivity : ThemedActivity(),
                      }
                  }
                  state == BaseService.State.Stopping -> {
@@ -102,7 +104,7 @@ index 302b901..2febecf 100644
                      SagerNet.stopService()
                      if (connection.service == null) {
                          changeState(BaseService.State.Stopped, animate = true)
-@@ -1321,8 +1324,8 @@ class MainActivity : ThemedActivity(),
+@@ -1426,8 +1429,8 @@ class MainActivity : ThemedActivity(),
          (fragment as? ConfigurationFragment)?.refreshProfileState()
      }
  
@@ -114,7 +116,7 @@ index 302b901..2febecf 100644
  
      fun openConnectionsWithSearch(query: String) {
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
-index 8f92429..4f7c34e 100644
+index 8f924293..4f7c34e8 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/widget/BottomBarMotion.kt
 @@ -18,6 +18,113 @@ internal object BottomBarMotion {
@@ -253,10 +255,10 @@ index 8f92429..4f7c34e 100644
          }
      }
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
-index 9cae5fc..4b54680 100644
+index 7c51633a..94269fd6 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
-@@ -35,7 +35,6 @@ import io.nekohasekai.sagernet.ui.MainActivity
+@@ -36,7 +36,6 @@ import io.nekohasekai.sagernet.ui.MainActivity
  import io.nekohasekai.sagernet.utils.LandingIpManager
  import io.nekohasekai.sagernet.utils.Theme
  import io.nekohasekai.sagernet.utils.UiScaleManager
@@ -264,7 +266,7 @@ index 9cae5fc..4b54680 100644
  import kotlinx.coroutines.CancellationException
  import kotlinx.coroutines.CoroutineScope
  import kotlinx.coroutines.Dispatchers
-@@ -50,7 +49,6 @@ class StatsBar @JvmOverloads constructor(
+@@ -51,7 +50,6 @@ class StatsBar @JvmOverloads constructor(
      defStyleAttr: Int = R.attr.bottomAppBarStyle,
  ) : BottomAppBar(context, attrs, defStyleAttr) {
      companion object {
@@ -272,7 +274,7 @@ index 9cae5fc..4b54680 100644
          private const val AUTO_LANDING_IP_DEBOUNCE_MS = 350L
          private const val SILENT_TEST_COOLDOWN_MS = 3_000L
          private const val SILENT_TEST_FAILURE_BACKOFF_MS = 10_000L
-@@ -119,11 +117,91 @@ class StatsBar @JvmOverloads constructor(
+@@ -120,11 +118,91 @@ class StatsBar @JvmOverloads constructor(
      private var pendingDisconnectedReset = false
      private var landingIpJob: Job? = null
  
@@ -369,7 +371,7 @@ index 9cae5fc..4b54680 100644
  
      var useExternalScrollDriver = false
          set(value) {
-@@ -295,7 +373,17 @@ class StatsBar @JvmOverloads constructor(
+@@ -296,7 +374,17 @@ class StatsBar @JvmOverloads constructor(
              // Patch 27: do not let HideBottomViewOnScrollBehavior move the
              // bar directly. Feed the same threshold/animator used by the
              // configuration list so every scroll source behaves identically.
@@ -388,7 +390,7 @@ index 9cae5fc..4b54680 100644
          }
  
          override fun onStopNestedScroll(
-@@ -390,6 +478,9 @@ class StatsBar @JvmOverloads constructor(
+@@ -391,6 +479,9 @@ class StatsBar @JvmOverloads constructor(
              baseTxTextSizePx = txText.textSize
              baseRxTextSizePx = rxText.textSize
              applyBottomBarScale()
@@ -398,7 +400,7 @@ index 9cae5fc..4b54680 100644
  
              val onCardClick = View.OnClickListener { v ->
                  if (DataStore.hapticFeedback) {
-@@ -604,7 +695,7 @@ class StatsBar @JvmOverloads constructor(
+@@ -609,7 +700,7 @@ class StatsBar @JvmOverloads constructor(
                  animate().rotationBy(360f).setDuration(400).start()
              }
              statusIpText.text = context.getString(R.string.landing_ip_querying)
@@ -407,7 +409,7 @@ index 9cae5fc..4b54680 100644
              modernIpText?.text = context.getString(R.string.landing_ip_querying)
              refreshLandingIp(forceRefresh = true)
          } else {
-@@ -612,7 +703,7 @@ class StatsBar @JvmOverloads constructor(
+@@ -617,7 +708,7 @@ class StatsBar @JvmOverloads constructor(
                  animate().rotationBy(360f).setDuration(400).start()
              }
              btnIpDetail?.visibility = View.GONE
@@ -416,7 +418,7 @@ index 9cae5fc..4b54680 100644
          }
          retestLatencyInPlace()
      }
-@@ -632,6 +723,24 @@ class StatsBar @JvmOverloads constructor(
+@@ -637,6 +728,24 @@ class StatsBar @JvmOverloads constructor(
          TooltipCompat.setTooltipText(this, text)
      }
  
@@ -441,7 +443,7 @@ index 9cae5fc..4b54680 100644
      private fun updateHideOnScroll() {
          // Patch 27: BottomAppBar's own hide-on-scroll translation is always
          // disabled. Scroll input is routed to handleScrollDy instead.
-@@ -643,37 +752,36 @@ class StatsBar @JvmOverloads constructor(
+@@ -648,37 +757,36 @@ class StatsBar @JvmOverloads constructor(
      }
  
      private fun resetScrollDriverState() {
@@ -503,7 +505,7 @@ index 9cae5fc..4b54680 100644
      }
  
      fun syncMainControls(
-@@ -683,25 +791,31 @@ class StatsBar @JvmOverloads constructor(
+@@ -688,25 +796,31 @@ class StatsBar @JvmOverloads constructor(
          animate: Boolean,
      ) {
          runOnUi {
@@ -541,7 +543,7 @@ index 9cae5fc..4b54680 100644
                  // hold the current target. An already-running animation
                  // continues to that same target; no hide/show cycle starts.
                  refreshVisibilityPosition()
-@@ -830,7 +944,10 @@ class StatsBar @JvmOverloads constructor(
+@@ -835,7 +949,10 @@ class StatsBar @JvmOverloads constructor(
      private var latencyTestSeq: Int = 0
  
      fun resetAutoTestBackoff() {
@@ -553,7 +555,7 @@ index 9cae5fc..4b54680 100644
          lastSilentTestFailTime = 0L
      }
  
-@@ -853,20 +970,26 @@ class StatsBar @JvmOverloads constructor(
+@@ -862,20 +979,26 @@ class StatsBar @JvmOverloads constructor(
  
      private fun updateStatusViews(latency: Int = lastMeasuredLatency, customStatus: CharSequence? = null) {
          runOnUi {
@@ -565,7 +567,7 @@ index 9cae5fc..4b54680 100644
 +            }
              initViews()
              if (currentState == BaseService.State.Connected || DataStore.serviceState.connected) {
-                 val cached = LandingIpManager.getCachedInfo()
+                 val cached = cachedActiveLandingIp()
                  if (DataStore.showLandingIp && cached != null && cached.ip.isNotBlank()) {
                      statusIpText.text = "${cached.countryFlag} ${cached.countryCode} ${cached.ip}"
 -                    statusIpText.visibility = View.VISIBLE
@@ -584,20 +586,20 @@ index 9cae5fc..4b54680 100644
                  }
  
                  val isHttps = DataStore.connectionTestURL.startsWith("https://", ignoreCase = true)
-@@ -874,23 +997,23 @@ class StatsBar @JvmOverloads constructor(
+@@ -883,23 +1006,23 @@ class StatsBar @JvmOverloads constructor(
  
                  if (customStatus != null) {
-                     statusTitleText.text = "$handshakeType 握手延迟"
+                     statusTitleText.text = app.getString(R.string.status_handshake_latency, handshakeType)
 -                    statusTitleText.visibility = View.VISIBLE
 +                    setStatusTitleVisible(true)
                      statusText.text = customStatus
                  } else if (isTestingRealLatency) {
-                     statusTitleText.text = "$handshakeType 握手延迟"
+                     statusTitleText.text = app.getString(R.string.status_handshake_latency, handshakeType)
 -                    statusTitleText.visibility = View.VISIBLE
 +                    setStatusTitleVisible(true)
                      statusText.text = context.getString(R.string.connection_test_testing)
                  } else if (latency > 0) {
-                     statusTitleText.text = "$handshakeType 握手延迟"
+                     statusTitleText.text = app.getString(R.string.status_handshake_latency, handshakeType)
 -                    statusTitleText.visibility = View.VISIBLE
 +                    setStatusTitleVisible(true)
                      statusText.text = "${latency}ms"
@@ -614,7 +616,7 @@ index 9cae5fc..4b54680 100644
                  statusText.text = customStatus ?: context.getText(
                      when (currentState) {
                          BaseService.State.Connecting -> R.string.connecting
-@@ -936,9 +1059,12 @@ class StatsBar @JvmOverloads constructor(
+@@ -945,9 +1068,12 @@ class StatsBar @JvmOverloads constructor(
  
      fun resetForPendingSwitch() {
          runOnUi {
@@ -628,7 +630,7 @@ index 9cae5fc..4b54680 100644
          }
      }
  
-@@ -963,6 +1089,8 @@ class StatsBar @JvmOverloads constructor(
+@@ -972,6 +1098,8 @@ class StatsBar @JvmOverloads constructor(
  
      private fun resetDisconnectedViews() {
          if (!pendingDisconnectedReset) return
@@ -637,7 +639,7 @@ index 9cae5fc..4b54680 100644
          pendingDisconnectedReset = false
          if (currentState != BaseService.State.Connected && !DataStore.serviceState.connected) {
              btnIpDetail?.visibility = View.GONE
-@@ -973,6 +1101,7 @@ class StatsBar @JvmOverloads constructor(
+@@ -982,6 +1110,7 @@ class StatsBar @JvmOverloads constructor(
  
      fun changeState(state: BaseService.State) {
          runOnUi {
@@ -645,7 +647,7 @@ index 9cae5fc..4b54680 100644
              currentState = state
              updateHideOnScroll()
              if (state == BaseService.State.Connected) {
-@@ -983,6 +1112,11 @@ class StatsBar @JvmOverloads constructor(
+@@ -992,6 +1121,11 @@ class StatsBar @JvmOverloads constructor(
                      refreshLandingIp(forceRefresh = false, isAutoRefresh = true)
                  }
                  testConnection(silent = true)
@@ -657,7 +659,7 @@ index 9cae5fc..4b54680 100644
              } else {
                  resetLatencyState()
                  landingIpJob?.cancel()
-@@ -999,12 +1133,19 @@ class StatsBar @JvmOverloads constructor(
+@@ -1008,12 +1142,19 @@ class StatsBar @JvmOverloads constructor(
  
      fun refreshLandingIp(forceRefresh: Boolean = false, isAutoRefresh: Boolean = false) {
          runOnUi {
@@ -678,7 +680,7 @@ index 9cae5fc..4b54680 100644
                  updateStatusViews()
                  return@runOnUi
              }
-@@ -1026,7 +1167,7 @@ class StatsBar @JvmOverloads constructor(
+@@ -1035,7 +1176,7 @@ class StatsBar @JvmOverloads constructor(
              if (forceRefresh || cached == null) {
                  val queryingText = context.getString(R.string.landing_ip_querying)
                  statusIpText.text = queryingText
@@ -687,8 +689,8 @@ index 9cae5fc..4b54680 100644
                  modernIpText?.text = queryingText
              }
  
-@@ -1049,7 +1190,7 @@ class StatsBar @JvmOverloads constructor(
-                         if ((currentState == BaseService.State.Connected || DataStore.serviceState.connected) && DataStore.showLandingIp) {
+@@ -1061,7 +1202,7 @@ class StatsBar @JvmOverloads constructor(
+                         ) {
                              val display = "${intermediateInfo.countryFlag} ${intermediateInfo.countryCode} ${intermediateInfo.ip}"
                              statusIpText.text = display
 -                            statusIpText.visibility = View.VISIBLE
@@ -696,8 +698,8 @@ index 9cae5fc..4b54680 100644
                              modernIpText?.text = display
                          }
                      }
-@@ -1057,7 +1198,7 @@ class StatsBar @JvmOverloads constructor(
-                 if (currentState != BaseService.State.Connected && !DataStore.serviceState.connected) return@launch
+@@ -1071,7 +1212,7 @@ class StatsBar @JvmOverloads constructor(
+                 ) return@launch
                  if (!DataStore.showLandingIp) {
                      btnIpDetail?.visibility = View.GONE
 -                    statusIpText.visibility = View.GONE
@@ -705,7 +707,7 @@ index 9cae5fc..4b54680 100644
                      updateStatusViews()
                      return@launch
                  }
-@@ -1118,7 +1259,13 @@ class StatsBar @JvmOverloads constructor(
+@@ -1132,7 +1273,13 @@ class StatsBar @JvmOverloads constructor(
                  if (lastSilentTestFailTime > 0L && now - lastSilentTestFailTime < SILENT_TEST_FAILURE_BACKOFF_MS) {
                      return@runOnUi
                  }
@@ -721,7 +723,7 @@ index 9cae5fc..4b54680 100644
                  }
                  lastSilentTestStartTime = now
 diff --git a/app/src/main/res/layout/layout_main.xml b/app/src/main/res/layout/layout_main.xml
-index 5400e54..3426b0d 100644
+index 75171539..322c1830 100644
 --- a/app/src/main/res/layout/layout_main.xml
 +++ b/app/src/main/res/layout/layout_main.xml
 @@ -115,8 +115,9 @@
@@ -744,7 +746,7 @@ index 5400e54..3426b0d 100644
                      android:textStyle="bold"
                      android:visibility="gone"
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt b/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
-index 3608507..64f19b4 100644
+index 36085078..64f19b4b 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
 +++ b/app/src/test/java/io/nekohasekai/sagernet/widget/BottomBarMotionTest.kt
 @@ -2,7 +2,9 @@ package io.nekohasekai.sagernet.widget
