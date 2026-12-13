@@ -33,7 +33,8 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
 3. 流量异常门槛 15 秒/2KB → 30 秒/8KB，后台探测单次超时保底 8 秒，确认失败先等 30 秒观望再发通知；
 4. 主代理是策略组时，对照探测改用组里当前选中的出站节点（原先直接跳过对照）。
 
-代码提交 `a62bb361`（workflow 期望由 `184a840a` 另提交）。CI 与 APK 校验结果见
+代码提交 `a62bb361` + `09484c01`（后者并入 `RouteSettingsActivity` 已有的 `onResume` 覆写，
+修掉重复覆写），workflow 期望由 `184a840a` 另提交。CI 与 APK 校验结果见
 “校验结果（26.12.12.1）”。
 
 改编情况（相对 v26.12.1.27-preview 版补丁文件）：
@@ -1197,9 +1198,10 @@ URL 测速却恒「不可用」。
 
 ## 36-route-node-quiet-and-grace.patch（正式版修复 26.12.12.1：改规则不作废结果、编辑时静默、30 秒观望、策略组对照）
 
-8 个文件，+501 / -98（另有 `nb4a.properties` 版本升 26.12.12.1 / 633、workflow
+8 个文件，+497 / -98（另有 `nb4a.properties` 版本升 26.12.12.1 / 633、workflow
 期望升 26.12.12.1 / 2696 两个身份文件不进补丁）。来源：formal 提交 `a62bb361`
-（workflow 期望由 `184a840a` 另提交）。用户这轮的痛点：改完一条失效规则返回，
++ `09484c01`（workflow 期望由 `184a840a` 另提交；`09484c01` 把静默窗口并进
+`RouteSettingsActivity` 已有的 `onResume` 覆写，修掉重复覆写）。用户这轮的痛点：改完一条失效规则返回，
 剩下的失效规则整片消失、得重新等探测；改的时候还会弹框/弹通知。
 
 根因与改法：
@@ -1240,7 +1242,7 @@ URL 测速却恒「不可用」。
 | app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | +42 / -0 | 跨进程 `routeNodeRuleReloadAtMs` / `routeNodeQuietUntilMs` 及读写函数 |
 | app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt | +17 / -6 | Connected 时按规则重载标记跳过作废/清提醒/换 epoch；真断开与真换网时清标记 |
 | app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | +4 / -1 | 规则重载后不再调度“连接后补测” |
-| app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt | +15 / -0 | 保存/删除规则打重载标记；onResume/onPause 续静默窗口 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt | +11 / -0 | 保存/删除规则打重载标记；onResume/onPause 续静默窗口 |
 | app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt | +100 / -11 | 新门槛用例（30s/16s、大上传、8KB 边界）、规则重载窗口/静默窗口/8 秒保底/策略组对照纯函数用例 |
 | app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeQuietWiringTest.kt | +118 / -0 | 新增源码契约测试：服务 Connected 分支、路由页无弹框与静默、MainActivity 不补测、通知观望与 8 秒保底接线 |
 

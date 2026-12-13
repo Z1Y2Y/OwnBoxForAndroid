@@ -612,10 +612,24 @@ index 2c1a2d63..874a4ffc 100644
          snackbar(R.string.route_node_checking).show()
          RouteNodeHealth.check(context = context?.applicationContext, force = true)
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt
-index 4fad0b96..beb9efa1 100644
+index 4fad0b96..c9211e4b 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt
-@@ -245,6 +245,8 @@ class RouteSettingsActivity(
+@@ -146,6 +146,13 @@ class RouteSettingsActivity(
+             editConfigPreference.notifyChanged()
+             rulePreferences?.refresh()
+         }
++        // 补丁 36：正在编辑路由规则：只静默更新，不弹模态告警框、不发系统通知
++        DataStore.beginRouteNodeQuiet()
++    }
++
++    override fun onPause() {
++        DataStore.endRouteNodeQuiet()
++        super.onPause()
+     }
+ 
+     val selectProfileForAdd = registerForActivityResult(
+@@ -245,6 +252,8 @@ class RouteSettingsActivity(
                  runOnDefaultDispatcher {
                      ProfileManager.deleteRule(arg.ruleId)
                      if (DataStore.serviceState.started) {
@@ -624,7 +638,7 @@ index 4fad0b96..beb9efa1 100644
                          runCatching { SagerNet.reloadService() }
                      }
                  }
-@@ -398,6 +400,8 @@ class RouteSettingsActivity(
+@@ -398,6 +407,8 @@ class RouteSettingsActivity(
                  ProfileManager.updateRule(candidate)
              }
              if (DataStore.serviceState.started) {
@@ -633,24 +647,6 @@ index 4fad0b96..beb9efa1 100644
                  runCatching { SagerNet.reloadService() }.onFailure {
                      onMainDispatcher { Toast.makeText(this@RouteSettingsActivity, R.string.rr_reload_error, Toast.LENGTH_LONG).show() }
                  }
-@@ -434,6 +438,17 @@ class RouteSettingsActivity(
-         super.onDestroy()
-     }
- 
-+    override fun onResume() {
-+        super.onResume()
-+        // 补丁 36：正在编辑路由规则：只静默更新，不弹模态告警框、不发系统通知
-+        DataStore.beginRouteNodeQuiet()
-+    }
-+
-+    override fun onPause() {
-+        DataStore.endRouteNodeQuiet()
-+        super.onPause()
-+    }
-+
-     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
-         if (key != Key.PROFILE_DIRTY) {
-             DataStore.dirty = true
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt
 index 267978c7..7d9b810d 100644
 --- a/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt
