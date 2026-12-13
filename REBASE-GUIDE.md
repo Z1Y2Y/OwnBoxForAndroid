@@ -28,7 +28,7 @@
 ## 0. 补丁一览与顺序
 
 按顺序贴（文件名即顺序）。00a 必须最先；00 是测试版身份，正式版见第 5 节；
-15、16、17、18、19、20、21、22、23、24、25、26、27、28、29、30、31、33、34、35 是正式版修复/撤销/新增（无 32 号），必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29 → 30 → 31 → 33 → 34 → 35 的顺序贴。
+15、16、17、18、19、20、21、22、23、24、25、26、27、28、29、30、31、33、34、35、36 是正式版修复/撤销/新增（无 32 号），必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29 → 30 → 31 → 33 → 34 → 35 → 36 的顺序贴。
 
 | 顺序 | 补丁 | 对应要求 | 说明 |
 |---|---|---|---|
@@ -68,6 +68,8 @@
 | 34 | 31-fix-ipv6-urltest-policy.patch | 正式版修复 26.12.1.13 | 4 文件：顶部闪电测速对 IPv6 节点恒「不可用」的修复——`buildConfig` 的 `Libcore.setDirectIPv6Policy` / `NetworkIPv6Detector.syncToCore()` 不再跳过 `forTest`（`:main` 进程 Go 侧 `policyIPv6Mode` 原本一直是零值 Disable，guard 把 dns-direct 的 AAAA 全压掉）；`inspectDefaultPhysicalNetwork()` 在 underlying 缺失/是 VPN 时回退扫描 `cm.allNetworks` 物理网并优先带公网 IPv6 的候选；新增 `DirectIpv6PolicyWiringTest` 与 `choosePhysicalCapabilities` 单测 |
 | 35 | 33-route-node-alert-confirm.patch | 正式版修复 26.12.1.14 | 2 文件：路由节点告警防误报——单次失败只算疑似，后台 8s/20s、前台/手动 3s 复测确认全失败才记 FAILED；标记新失败前要求底层网络已验证 + 当前主节点对照探测通过，否则按本机网络问题不标红不通知；熄屏完全不探测，亮屏巡检 10 分钟一轮、亮屏补测；过期（>3 分钟）FAILED 打开 App 先复核。无 32 号补丁，编号按 formal 提交 40aad30b 的标注 |
 | 36 | 34-route-node-in-use-probe.patch | 正式版修复 26.12.1.15 | 5 文件：路由节点取消定时巡检，只在在用流量异常时探测——TrafficLooper 喂 per-node tx/rx 记账，rx 在涨零探测判恢复；有 tx 没 rx 15 秒/≥2KB、近期用过节点静默 10 分钟、切网络 epoch 后 15 秒三触发；确认 15s+45s 复测连败 3 次、退避 10/20/40 分钟；本机断网判定对照优先于 VALIDATED；系统通知只发在用节点，备用路由只标红 |
+| 37 | 35-route-node-edit-keep-rows.patch | 正式版修复 26.12.1.16 | 7 文件：改完一条返回保留未改的失败行——探测中不再清空失败规则行（新文案 `route_node_checking_keep_rows` 四份 strings）；已定结论在复测期间不翻成「检测中」（`keepDecidedResultDuringProbe`）；返回只重测新节点（`routeNodeEditRetestIds` 取代 `routeNodeOutboundIds`） |
+| 38 | 36-route-node-quiet-and-grace.patch | 正式版修复 26.12.12.1 | 8 文件：改规则时不再打断——规则变更重载通过跨进程标记跳过 epoch 作废/清提醒/全量重测；路由页与编辑页 10 分钟静默窗口，删模态详情框、不发系统通知；流量异常门槛 30 秒/8KB、后台探测超时保底 8 秒、确认失败先等 30 秒观望（真实 rx 回来即判恢复）；策略组主代理的对照探测改用组内当前选中的出站节点 |
 
 无 32 号补丁：26.12.1.14 的 formal 提交直接标注 patch 33，编号照此走。
 无 12 号补丁：要求 12（连接时间）底包→test6 净 diff 为 0（.24 自带，test6 恢复），

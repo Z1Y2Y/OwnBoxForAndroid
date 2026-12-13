@@ -1,0 +1,922 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
+index 0c0f6538..119daf52 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
+@@ -207,12 +207,19 @@ class BaseService {
+             DataStore.serviceState = s
+             runCatching { DataStore.serviceConnectedPersisted = (s == State.Connected) }
+             if (s == State.Connected) {
+-                // 新的连接会话：旧的路由节点探测结果一律作废，连上后测一次。
+-                runCatching { DataStore.beginRouteNodeEpoch() }
+-                // 新连接算新的一轮：同样的节点再失败，可以重新提醒
+-                runCatching { RouteNodeHealth.clearAlerted() }
+-                // 补丁 34：不再连上就全量测；只记下新一轮起点，之后由流量循环按“在用且异常”触发
+-                RouteNodeHealth.onNetworkEpoch()
++                // 补丁 36：路由规则变更（RouteFragment / RouteSettingsActivity 保存规则）也会
++                // reloadService() 回到 Connected。连接号和网络其实没变，旧的探测结论仍然有效：
++                // 不作废、不清已提醒、不全量重测，改完一条返回就能接着改下一条失败规则。
++                if (DataStore.isRouteNodeRuleReloadRecent()) {
++                    Logs.d("BaseService: Connected after route-rule reload, keep route node results")
++                } else {
++                    // 新的连接会话：旧的路由节点探测结果一律作废，连上后测一次。
++                    runCatching { DataStore.beginRouteNodeEpoch() }
++                    // 新连接算新的一轮：同样的节点再失败，可以重新提醒
++                    runCatching { RouteNodeHealth.clearAlerted() }
++                    // 补丁 34：不再连上就全量测；只记下新一轮起点，之后由流量循环按“在用且异常”触发
++                    RouteNodeHealth.onNetworkEpoch()
++                }
+             }
+             binder.stateChanged(s, msg)
+             runOnDefaultDispatcher {
+@@ -221,6 +228,8 @@ class BaseService {
+             if (s == State.Stopping || s == State.Stopped || s == State.Idle) {
+                 notification?.listenPostSpeed = false
+                 if (s == State.Stopped || s == State.Idle) {
++                    // 用户真的断开了（不是规则变更的重启）：规则重载标记作废，下次连上算新会话
++                    if (!isRestarting) runCatching { DataStore.clearRouteNodeRuleReload() }
+                     NotificationManagerCompat.from(SagerNet.application).cancel(ServiceNotification.notificationId)
+                     SagerNet.notification.cancel(ServiceNotification.notificationId)
+                 }
+@@ -1231,6 +1240,8 @@ class BaseService {
+                         // 网络换了：之前测过的节点结论不再可信，稍后重测一次
+                         runCatching { DataStore.beginRouteNodeEpoch() }
+                         runCatching { RouteNodeHealth.clearAlerted() }
++                        // 换了网就是新会话：规则重载标记作废
++                        runCatching { DataStore.clearRouteNodeRuleReload() }
+                         // 补丁 34：只在 15 秒后测 30 分钟内用过的路由节点
+                         RouteNodeHealth.onNetworkEpoch()
+                         if (data.state == State.Connecting) {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+index 8455f81f..7e13a294 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+@@ -28,6 +28,9 @@ import io.nekohasekai.sagernet.BuildConfig
+ import io.nekohasekai.sagernet.fmt.shadowsocks.ShadowsocksBean
+ import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
+ import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
++import io.nekohasekai.sagernet.route.ROUTE_NODE_QUIET_LINGER_MS
++import io.nekohasekai.sagernet.route.ROUTE_NODE_QUIET_WINDOW_MS
++import io.nekohasekai.sagernet.route.isRouteNodeRuleReloadWindow
+ import io.nekohasekai.sagernet.utils.Theme
+ import moe.matsuri.nb4a.TempDatabase
+ import java.util.concurrent.ConcurrentHashMap
+@@ -131,6 +134,45 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+         runCatching { routeNodeEpochStartMs = nowMs }
+     }
+ 
++    // 补丁 36：路由规则变更（保存/切换/增删/排序）触发的服务重载。连接号与网络其实没变，
++    // 回到 Connected 时不能作废旧探测结果，否则用户改完一条返回、其余失败规则整片消失，
++    // 得干等下一轮探测。主进程写、:bg 的服务读（同一个 PublicDatabase KV）。
++    var routeNodeRuleReloadAtMs by configurationStore.long("routeNodeRuleReloadAtMs") { 0L }
++
++    fun markRouteNodeRuleReload(nowMs: Long = System.currentTimeMillis()) {
++        runCatching { routeNodeRuleReloadAtMs = nowMs }
++    }
++
++    fun clearRouteNodeRuleReload() {
++        runCatching { if (routeNodeRuleReloadAtMs != 0L) routeNodeRuleReloadAtMs = 0L }
++    }
++
++    /** 刚才是规则变更触发的重载：这次回到 Connected 不算“新连接/换网”。 */
++    fun isRouteNodeRuleReloadRecent(nowMs: Long = System.currentTimeMillis()): Boolean =
++        runCatching {
++            isRouteNodeRuleReloadWindow(nowMs, routeNodeRuleReloadAtMs)
++        }.getOrDefault(false)
++
++    // 补丁 36：用户正停在路由页 / 正在编辑路由规则。这段时间 App 内只静默更新顶部告警条与
++    // 列表红字，不弹模态框、不发系统通知（:bg 的服务也读这个标记，跨进程有效）。
++    var routeNodeQuietUntilMs by configurationStore.long("routeNodeQuietUntilMs") { 0L }
++
++    /** 路由页/编辑页可见：开始（或续上）静默窗口。 */
++    fun beginRouteNodeQuiet(nowMs: Long = System.currentTimeMillis()) {
++        runCatching { routeNodeQuietUntilMs = nowMs + ROUTE_NODE_QUIET_WINDOW_MS }
++    }
++
++    /** 路由页/编辑页离开：只留几秒余量给页面切换，避免返回途中跳出通知。 */
++    fun endRouteNodeQuiet(nowMs: Long = System.currentTimeMillis()) {
++        runCatching {
++            val lingerUntil = nowMs + ROUTE_NODE_QUIET_LINGER_MS
++            if (routeNodeQuietUntilMs > lingerUntil) routeNodeQuietUntilMs = lingerUntil
++        }
++    }
++
++    fun isRouteNodeQuiet(nowMs: Long = System.currentTimeMillis()): Boolean =
++        runCatching { routeNodeQuietUntilMs > nowMs }.getOrDefault(false)
++
+     var showSubscriptionInfoCard by configurationStore.boolean(Key.SHOW_SUBSCRIPTION_INFO_CARD) { true }
+     var customThemeColor by configurationStore.int("custom_theme_color") { 0x00E676 }
+     var hapticFeedback by configurationStore.boolean(Key.HAPTIC_FEEDBACK) { true }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt b/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt
+index 419eb6a4..78263232 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt
+@@ -19,6 +19,8 @@ import io.nekohasekai.sagernet.database.DataStore
+ import io.nekohasekai.sagernet.database.ProfileManager
+ import io.nekohasekai.sagernet.database.ProxyEntity
+ import io.nekohasekai.sagernet.database.RuleEntity
++import io.nekohasekai.sagernet.fmt.internal.BalancerBean
++import io.nekohasekai.sagernet.fmt.internal.BalancerMemberResolver
+ import io.nekohasekai.sagernet.ktx.Logs
+ import io.nekohasekai.sagernet.ktx.readableMessage
+ import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
+@@ -34,6 +36,7 @@ import kotlinx.coroutines.withTimeoutOrNull
+ import java.util.concurrent.ConcurrentHashMap
+ import java.util.concurrent.CopyOnWriteArrayList
+ import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicLong
+ 
+ /**
+  * 路由单节点失效探测。
+@@ -53,22 +56,28 @@ import java.util.concurrent.atomic.AtomicBoolean
+  *  - 没有任何定时巡检。:bg 进程复用已有的流量循环（[io.nekohasekai.sagernet.bg.proto.TrafficLooper]），
+  *    每次 tick 只做纯内存的收发字节账（[RouteNodeTrafficWatch]）：
+  *    · 节点有正常回包（rx 在涨）= 健康，零探测，失败过的也直接判恢复并撤通知；
+- *    · “有 tx 没 rx”持续 15 秒且发出 ≥2KB = 真卡住了，只测这一个节点；
++ *    · “有 tx 没 rx”持续 30 秒且发出 ≥8KB = 真卡住了，只测这一个节点（补丁 36 从 15 秒/2KB 放宽）；
+  *    · 节点被 IP 封死时连接根本建不起来、tx 也是 0，所以再补一条：30 分钟内用过的节点
+  *      突然 10 分钟一点流量都没有、而别的节点照常回包（用户在上网）时，测它一次；
+  *    · 切网络/重连 VPN 后 15 秒，只测 30 分钟内用过的节点；从没用过的路由永远不在后台测。
+  *  - 确认：第一次失败只算疑似，后台 15 秒、45 秒后各复测（跨约 1 分钟），连续 3 次都失败才算失败；
+- *  - 排除本机断网：别的节点刚有回包 → 网络正常；否则测当前主节点做对照；只有两者都拿不到时
+- *    才看系统的 VALIDATED（国内很多机型这个标志常年 false，不能让它挡住真故障）；
++ *  - 排除本机断网：别的节点刚有回包 → 网络正常；否则测当前主节点做对照（主节点是策略组时
++ *    先解析组里当前选中的出站节点）；只有两者都拿不到时才看系统的 VALIDATED（国内很多机型
++ *    这个标志常年 false，不能让它挡住真故障）；
+  *  - 系统通知只发给“正在用”的节点（上面几种触发），没在用的备用路由挂了只在路由页标红；
+  *  - 确认失败后退避：10 → 20 → 40 分钟才再测一次，期间有回包就立即判恢复。
+  *
++ * 不打断编辑（补丁 36）：
++ *  - 路由规则变更触发的服务重载不作废已有结论、不触发全量重测，改完一条可以立刻接着改下一条；
++ *  - 用户停在路由页/编辑路由期间只静默更新顶部告警条与列表红字，不弹模态框、不发系统通知；
++ *  - 确认失败后先等 30 秒：这 30 秒内真实流量回来了（或在路由页改规则）就不发通知，仍然失败才响。
++ *
+  * 时效：
+  *  - 自己探测通过的节点 5 分钟、失败 3 分钟内复用；配置页（节点列表）的结果只信 2 分钟；
+  *  - 换了网络或重新连上 VPN 时 [DataStore.routeNodeEpochStartMs] 前进，之前的任何结果
+  *    一律作废，重新测（避免拿旧连接/旧网络的结论冒充实时状态）；
+- *  - 同一批失败只提醒一次（弹窗/顶部闪现/通知共用同一个已提醒签名），失败消失后自动撤掉通知；
+- *    手动测试、改过规则、换了网络或重连 VPN 后才会重新允许提醒；
++ *  - 同一批失败只提醒一次（顶部闪现与系统通知共用同一个已提醒签名），失败消失后自动撤掉通知；
++ *    手动测试、改过规则、换了网络或重连 VPN 后才会重新允许提醒（路由页只静态标红，不弹框）；
+  *  - 回到前台/重新打开路由页时从 DataStore 把上次结论放回界面（[restore]），不重测、不重复提醒。
+  *
+  * 策略组（TYPE_BALANCER）不在此探测：组内成员健康由组的自动测速/切换负责。
+@@ -93,6 +102,56 @@ internal const val ROUTE_NODE_FAILED_FRESH_MS = 3 * 60_000L
+ /** 配置页测速结果最多只能信 2 分钟：再久就不算实时了。 */
+ internal const val ROUTE_NODE_CONFIG_FRESH_MS = 2 * 60_000L
+ 
++/**
++ * 补丁 36：路由规则变更触发的服务重载，在这个窗口内回到 Connected 都算“同一次连接”。
++ *
++ * 保存/切换/增删/排序规则都会 `reloadService()` 重启一次代理服务。它的 Connected 不是
++ * “新连接”也不是“换网”：不作废旧探测结果、不清已提醒、不重测，用户改完一条返回就能
++ * 接着点下一条失败规则。窗口给得比一次重启宽松，避免慢机型上被当成真重连。
++ */
++internal const val ROUTE_NODE_RULE_RELOAD_WINDOW_MS = 3 * 60_000L
++
++/** 补丁 36：路由页/编辑页可见时，静默窗口每次续期的长度。 */
++internal const val ROUTE_NODE_QUIET_WINDOW_MS = 10 * 60_000L
++
++/** 补丁 36：离开路由页/编辑页后只留几秒余量，避免页面切换（选节点、返回）途中跳出通知。 */
++internal const val ROUTE_NODE_QUIET_LINGER_MS = 15_000L
++
++/** 补丁 36：确认失败后先等这么久（看真实流量是否恢复、用户是否在改规则）再发通知。 */
++internal const val ROUTE_NODE_NOTIFY_GRACE_MS = 30_000L
++
++/** 补丁 36：用户在改规则时，延迟通知最多再等这么久（到点就不再等，页面自己已标红）。 */
++internal const val ROUTE_NODE_NOTIFY_QUIET_RECHECK_MAX_MS = 5 * 60_000L
++
++internal const val ROUTE_NODE_NOTIFY_QUIET_RECHECK_STEP_MS = 15_000L
++
++/** 补丁 36：后台（会发通知的）探测单次超时下限：8 秒。前台手动测试不受影响。 */
++internal const val ROUTE_NODE_BACKGROUND_MIN_TIMEOUT_MS = 8_000
++
++/** 规则变更重载后的静默窗口：这段时间内回到 Connected 不算新连接/换网。纯函数，便于单元测试。 */
++internal fun isRouteNodeRuleReloadWindow(now: Long, markedAt: Long): Boolean =
++    markedAt > 0L && now - markedAt in 0..ROUTE_NODE_RULE_RELOAD_WINDOW_MS
++
++/** 用户是否正停在路由页/编辑页（静默窗口内）。纯函数，便于单元测试。 */
++internal fun isRouteNodeQuietWindow(now: Long, quietUntil: Long): Boolean = quietUntil > now
++
++/**
++ * 后台探测该用多长的单次超时（补丁 36）。
++ *
++ * 后台/流量异常探测发生在用户看不见的时候，8 秒下限给慢节点、慢基站足够的握手时间，
++ * 宁可晚一点也不要误报；前台手动测试保持 1 秒下限，不让用户干等。
++ */
++internal fun routeNodeProbeTimeoutMs(configuredMs: Int, background: Boolean): Int =
++    configuredMs.coerceIn(if (background) ROUTE_NODE_BACKGROUND_MIN_TIMEOUT_MS else 1_000, 15_000)
++
++/**
++ * 流量异常的判定门槛（补丁 36 从 15 秒/2KB 放宽）：
++ *  - 有 tx 没 rx 要持续 30 秒，且发出 ≥ 8KB，且最近 30 秒还在发（说明还在被用、还在等回包）。
++ */
++internal const val ROUTE_NODE_STALL_MS = 30_000L
++
++internal const val ROUTE_NODE_STALL_TX_BYTES = 8_192L
++
+ /**
+  * 只取“启用的、指向具体节点”的路由目标节点，按节点去重。
+  * 纯函数，便于单元测试。
+@@ -222,8 +281,8 @@ internal fun routeNodeBackoffMs(consecutiveFailures: Int): Long = when {
+  * 输入是各节点的累计 tx/rx，内部自己算增量；累计值变小（重载配置后计数归零）时只重新对齐基线。
+  */
+ internal class RouteNodeTrafficWatch(
+-    private val stallMs: Long = 15_000L,
+-    private val stallTxBytes: Long = 2_048L,
++    private val stallMs: Long = ROUTE_NODE_STALL_MS,
++    private val stallTxBytes: Long = ROUTE_NODE_STALL_TX_BYTES,
+ ) {
+     private class Entry(
+         var tx: Long,
+@@ -271,7 +330,7 @@ internal class RouteNodeTrafficWatch(
+         }
+     }
+ 
+-    /** 有 tx 没 rx：持续 ≥15 秒、发出 ≥2KB，且最近 15 秒还在发（说明还在被用、还在等回包）。 */
++    /** 有 tx 没 rx：持续 ≥30 秒、发出 ≥8KB，且最近 30 秒还在发（说明还在被用、还在等回包）。 */
+     @Synchronized
+     fun isStalled(id: Long, now: Long): Boolean {
+         val e = entries[id] ?: return false
+@@ -365,6 +424,37 @@ internal fun routeNodeEditRetestIds(
+     else -> emptySet()
+ }
+ 
++/**
++ * 主代理做对照探测时该用哪个节点（补丁 36）。纯函数，便于单元测试。
++ *
++ * 以前主代理是策略组（自动选择/urltest/故障转移…）就直接放弃对照，只看系统的 VALIDATED。
++ * 国内很多机型 VALIDATED 常年 false，于是“策略组主代理 + 路由指向的单节点挂了”时，
++ * 真故障被当成网络问题吞掉。现在：
++ *  - 普通节点：就用它（它自己也是被测节点时不做对照）；
++ *  - 策略组：先用组里当前实际选中的出站节点（[DataStore.activeLeafProfileId]）；
++ *    拿不到（刚重启、还没上报）时退一步用组内第一个可用的成员节点。
++ *
++ * @return 对照节点 id；null = 没有可用的对照
++ */
++internal fun routeNodeControlProfileId(
++    selectedProfileId: Long,
++    selectedIsGroup: Boolean,
++    activeLeafProfileId: Long,
++    groupMemberIds: List<Long>,
++    targetIds: Set<Long>,
++): Long? {
++    if (selectedProfileId <= 0L) return null
++    if (!selectedIsGroup) return selectedProfileId.takeIf { it !in targetIds }
++    if (activeLeafProfileId > 0L && activeLeafProfileId != selectedProfileId &&
++        activeLeafProfileId !in targetIds
++    ) {
++        return activeLeafProfileId
++    }
++    return groupMemberIds.firstOrNull {
++        it > 0L && it != selectedProfileId && it !in targetIds
++    }
++}
++
+ object RouteNodeHealth {
+ 
+     /**
+@@ -441,6 +531,9 @@ object RouteNodeHealth {
+     /** 各节点连续确认失败的次数（决定退避长度）。 */
+     private val consecutiveFailures = ConcurrentHashMap<Long, Int>()
+ 
++    /** 补丁 36：延迟通知的序号，后一轮探测会作废前一轮的待发通知。 */
++    private val notifyGraceToken = AtomicLong(0L)
++
+     /** 切网络/重连后待测的“在用”节点，和这一轮的起点。 */
+     private val epochPending = ConcurrentHashMap.newKeySet<Long>()
+ 
+@@ -659,7 +752,12 @@ object RouteNodeHealth {
+                 notifyListeners()
+ 
+                 if (pending.isNotEmpty()) {
+-                    val timeout = DataStore.connectionTestTimeout.coerceIn(1000, 15000)
++                    // 补丁 36：会发通知的后台/流量异常探测保底 8 秒，别把慢握手当成掉线；
++                    // 前台手动测试保持 1 秒下限，不让用户干等。
++                    val timeout = routeNodeProbeTimeoutMs(
++                        DataStore.connectionTestTimeout,
++                        background = notifyWhenFailing,
++                    )
+                     val semaphore = Semaphore(PROBE_CONCURRENCY)
+                     val outcomes = coroutineScope {
+                         pending.map { target ->
+@@ -766,7 +864,8 @@ object RouteNodeHealth {
+                     // 补丁 34：只为“正在用”的节点发系统通知；没在用的只在路由页标红
+                     val toNotify = if (notifyOnlyIds == null) failures
+                     else failures.filter { it.outbound in notifyOnlyIds }
+-                    if (toNotify.isNotEmpty()) maybeNotify(appContext, toNotify)
++                    // 补丁 36：确认失败不立即响，先等 30 秒观察（见 scheduleFailureNotification）
++                    if (toNotify.isNotEmpty()) scheduleFailureNotification(appContext, toNotify)
+                 }
+             } catch (e: CancellationException) {
+                 throw e
+@@ -1047,17 +1146,37 @@ object RouteNodeHealth {
+     }.getOrDefault(true)
+ 
+     /**
+-     * 对照探测：用当前选中的主节点测一次。主节点也不通 = 大概率是本机网络问题。
+-     * 主节点是策略组/就是被测节点之一/取不到时返回 null（不做对照，只看系统网络验证）。
++     * 对照探测：用当前主代理实际在用的节点测一次。它也不通 = 大概率是本机网络问题。
++     *
++     * 补丁 36：主代理是策略组（自动选择/urltest/故障转移…）时，先解析组里当前实际选中的
++     * 出站节点（[DataStore.activeLeafProfileId]），解析不到再用组内第一个可用成员；原先直接
++     * 返回 null，主代理用策略组的用户就失去了这层“排除本机网络波动”的对照保护。
+      */
+     private suspend fun controlProbe(targetIds: Set<Long>, timeoutMs: Int): Boolean? {
+         val id = runCatching { DataStore.selectedProxy }.getOrDefault(0L)
+-        if (id <= 0L || id in targetIds) return null
++        if (id <= 0L) return null
+         val profile = runCatching { ProfileManager.getProfile(id) }.getOrNull() ?: return null
+-        if (profile.type == ProxyEntity.TYPE_BALANCER) return null
+-        return probeOne(profile, timeoutMs).state == RouteNodeState.AVAILABLE
++        val isGroup = profile.type == ProxyEntity.TYPE_BALANCER
++        val controlId = routeNodeControlProfileId(
++            selectedProfileId = id,
++            selectedIsGroup = isGroup,
++            activeLeafProfileId = if (isGroup) {
++                runCatching { DataStore.activeLeafProfileId }.getOrDefault(0L)
++            } else 0L,
++            groupMemberIds = if (isGroup) groupMemberProfileIds(profile) else emptyList(),
++            targetIds = targetIds,
++        ) ?: return null
++        val control = runCatching { ProfileManager.getProfile(controlId) }.getOrNull() ?: return null
++        if (control.type == ProxyEntity.TYPE_BALANCER) return null
++        return probeOne(control, timeoutMs).state == RouteNodeState.AVAILABLE
+     }
+ 
++    /** 策略组成员节点（已按组的筛选规则过滤，顺序即组的默认优先顺序）。 */
++    private fun groupMemberProfileIds(group: ProxyEntity): List<Long> = runCatching {
++        val bean = group.requireBean() as? BalancerBean ?: return@runCatching emptyList<Long>()
++        BalancerMemberResolver.resolve(bean, selfId = group.id).members.map { it.id }
++    }.getOrDefault(emptyList())
++
+     private fun appErrorText(resId: Int): String =
+         runCatching { SagerNet.application.getString(resId) }.getOrDefault("timeout")
+ 
+@@ -1123,9 +1242,57 @@ object RouteNodeHealth {
+         return raw.substring(0, index) to at
+     }
+ 
++    /**
++     * 补丁 36：确认失败先不急着响。等 [ROUTE_NODE_NOTIFY_GRACE_MS] 看两件事：
++     *  - 这期间有真实 rx 流量回来（用户已经能上网）= 刚才是假死，判恢复、不发通知；
++     *  - 用户正停在路由页/编辑规则（[DataStore.isRouteNodeQuiet]）= 不打断，页面自己已标红。
++     * 30 秒后仍然失败、而且用户没在改规则，才发系统通知。
++     *
++     * 失败结论已经先写进 [results] 了：这段时间路由页照样立即标红、告警条照样列行。
++     */
++    private fun scheduleFailureNotification(context: Context, failures: List<RuleEntity>) {
++        val ids = failures.map { it.outbound }.filter { it > 0L }.toSet()
++        if (ids.isEmpty()) return
++        val token = notifyGraceToken.incrementAndGet()
++        runOnDefaultDispatcher {
++            delay(ROUTE_NODE_NOTIFY_GRACE_MS)
++            if (token != notifyGraceToken.get()) return@runOnDefaultDispatcher
++            // 用户在改规则：再等等（最多再等 5 分钟），期间一律不弹通知
++            var waited = 0L
++            while (DataStore.isRouteNodeQuiet() && waited < ROUTE_NODE_NOTIFY_QUIET_RECHECK_MAX_MS) {
++                delay(ROUTE_NODE_NOTIFY_QUIET_RECHECK_STEP_MS)
++                waited += ROUTE_NODE_NOTIFY_QUIET_RECHECK_STEP_MS
++                if (token != notifyGraceToken.get()) return@runOnDefaultDispatcher
++            }
++            if (token != notifyGraceToken.get()) return@runOnDefaultDispatcher
++            runCatching {
++                if (DataStore.serviceState != BaseService.State.Connected) return@runCatching
++                val now = System.currentTimeMillis()
++                // 真实流量在观望期里回来了：假死，撤掉失败结论，不打扰
++                val recovered = ids.filter {
++                    trafficWatch.hadRxWithin(it, now, ROUTE_NODE_NOTIFY_GRACE_MS)
++                }
++                if (recovered.isNotEmpty()) markRecoveredByTraffic(recovered, now)
++                if (DataStore.isRouteNodeQuiet()) return@runCatching
++                val failing = currentFailures(ProfileManager.getRules())
++                    .filter { it.outbound in ids }
++                if (failing.isEmpty()) {
++                    cancelNotification(context)
++                } else {
++                    maybeNotify(context, failing)
++                }
++            }.onFailure { Logs.w("RouteNodeHealth: delayed notify failed", it) }
++        }
++    }
++
+     private fun maybeNotify(context: Context, failures: List<RuleEntity>, force: Boolean = false) {
+         // 路由规则只在 VPN 连上时才生效，没连上就不打扰
+         if (DataStore.serviceState != BaseService.State.Connected) return
++        // 补丁 36：用户正停在路由页/编辑规则：页面自己会标红，不在旁边弹系统通知打断
++        if (DataStore.isRouteNodeQuiet()) {
++            Logs.d("RouteNodeHealth: route page is open, keep notification quiet")
++            return
++        }
+         // 没有通知权限时不要占掉“已提醒”：回到 App 里还要能弹窗/标红
+         if (!canPostNotifications(context)) {
+             Logs.w("RouteNodeHealth: POST_NOTIFICATIONS not granted, keep silent and leave alert state open")
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+index 7012a6a4..1ee6cba9 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+@@ -1542,7 +1542,10 @@ class MainActivity : ThemedActivity(),
+         DataStore.serviceState = state
+         refreshConfigurationProfileState()
+         if (state == BaseService.State.Connected && previousState != BaseService.State.Connected) {
+-            scheduleRouteNodeCheckAfterConnect()
++            // 补丁 36：路由规则变更触发的重载不是新连接：结果照样有效，不要重置闪现、也不要补测
++            if (!DataStore.isRouteNodeRuleReloadRecent()) {
++                scheduleRouteNodeCheckAfterConnect()
++            }
+         }
+ 
+         showServicePhase(state, msg != null)
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt
+index 2c1a2d63..874a4ffc 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt
+@@ -27,7 +27,6 @@ import io.nekohasekai.sagernet.databinding.LayoutRouteItemBinding
+ import io.nekohasekai.sagernet.ktx.*
+ import io.nekohasekai.sagernet.route.RouteNodeHealth
+ import io.nekohasekai.sagernet.route.RouteNodeState
+-import io.nekohasekai.sagernet.route.routeNodeAlertSignature
+ import io.nekohasekai.sagernet.route.routeNodeEditRetestIds
+ import io.nekohasekai.sagernet.widget.ListListener
+ import io.nekohasekai.sagernet.widget.UndoSnackbarManager
+@@ -106,14 +105,10 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
+     private var healthBannerText: TextView? = null
+     private var healthBannerRows: LinearLayout? = null
+     private var healthRowsSignature: String? = null
+-    private var lastAlertSignature: String? = null
+ 
+     // 从失败详情里点规则去改：回来只重测这条规则改后需要重测的那一个节点
+     private var editingRuleId = 0L
+     private var editingOutboundBefore = 0L
+-    // 刚改完一条规则返回：顶部告警条已列出剩下的未改失败规则，这一轮不再弹模态框
+-    // 打断用户继续点下一条
+-    private var suppressHealthDialogOnce = false
+     private val ruleEditLauncher = registerForActivityResult(
+         ActivityResultContracts.StartActivityForResult()
+     ) { result ->
+@@ -125,10 +120,9 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
+         // 没保存就退出：不重测
+         if (result.resultCode != android.app.Activity.RESULT_OK) return@registerForActivityResult
+         val appContext = context?.applicationContext ?: return@registerForActivityResult
+-        // 规则改过了：算新的一轮，改完仍失败可以再提醒一次
+-        RouteNodeHealth.clearAlerted()
+-        lastAlertSignature = null
+-        suppressHealthDialogOnce = true
++        // 规则改过了：算新的一轮，改完仍失败可以再在页面里提醒一次；
++        // 但同一批失败不再响一声通知（用户在页面上已经看得到）
++        RouteNodeHealth.clearAlerted(includeNotify = false)
+         updateHealthBanner()
+         runOnDefaultDispatcher {
+             val rule = runCatching { SagerDatabase.rulesDao.getById(ruleId) }.getOrNull()
+@@ -142,7 +136,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
+                     RouteNodeHealth.resultOf(newOutbound)?.state != RouteNodeState.AVAILABLE,
+             )
+             if (affected.isEmpty()) {
+-                onMainDispatcher { suppressHealthDialogOnce = false }
+                 return@runOnDefaultDispatcher
+             }
+             // 只重测这一个节点；其他节点（包括旧节点）的结果不动
+@@ -158,12 +151,14 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
+         override fun onRouteNodeHealthChanged() {
+             val root = view ?: return
+             root.post {
+-                if (!isAdded) return@post
++                if (!isAdded || !isResumed) return@post
++                // 补丁 36：用户正看着路由页：续上静默窗口，只静默更新告警条和列表红字，
++                // 不弹模态框，也不让 :bg 在这时发系统通知。
++                DataStore.beginRouteNodeQuiet()
+                 updateHealthBanner()
+                 if (::ruleAdapter.isInitialized) {
+                     ruleAdapter.notifyItemRangeChanged(1, ruleAdapter.ruleList.size)
+                 }
+-                maybeShowHealthDialog()
+             }
+         }
+     }
+@@ -172,6 +167,9 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
+         if (DataStore.serviceState.started) {
+             runOnDefaultDispatcher {
+                 try {
++                    // 补丁 36：这是路由规则变更引起的重载（不是重连/换网）：打标记，让服务回到
++                    // Connected 时保留现有探测结论，用户改完一条可以立刻接着改下一条。
++                    DataStore.markRouteNodeRuleReload()
+                     SagerNet.reloadService()
+                 } catch (e: Exception) {
+                     Logs.w(e)
+@@ -200,6 +198,8 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
+ 
+     override fun onResume() {
+         super.onResume()
++        // 补丁 36：停在路由页期间只静默更新（告警条/红字），不弹模态框、不发系统通知
++        DataStore.beginRouteNodeQuiet()
+         updateModeBanner()
+         updateHealthMenu()
+         updateHealthBanner()
+@@ -209,6 +209,12 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
+         RouteNodeHealth.restore(context = context?.applicationContext)
+     }
+ 
++    override fun onPause() {
++        // 离开路由页（进编辑页时由编辑页马上续上，中间留几秒余量）就不再静默
++        DataStore.endRouteNodeQuiet()
++        super.onPause()
++    }
++
+     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+         super.onViewCreated(view, savedInstanceState)
+ 
+@@ -319,6 +325,10 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
+     /**
+      * 顶部告警条：探测中显示进度；有失败节点时，每个失败规则占一行、自己可点，
+      * 点哪一行就直接进哪条规则的编辑页（不再经过中间对话框）。
++     *
++     * 补丁 36：路由页不再弹模态告警框（原 maybeShowHealthDialog / showHealthDialog 已移除）。
++     * 用户改规则时，每弹一次框都要先关掉才能接着改下一条；而告警条已经把失败规则逐行列好、
++     * 点哪行就进哪条编辑，所以页面只保留静默更新。“已提醒”签名留给顶部闪现与系统通知。
+      */
+     private fun updateHealthBanner() {
+         val banner = healthBanner ?: return
+@@ -381,56 +391,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
+         }
+     }
+ 
+-    /**
+-     * 同一批失败只弹一次详情；已经提醒过（上次弹过、或顶部已经闪现过）的不再重复提醒。
+-     * 手动测试、改过规则、或换了网络/重连 VPN 后才会重新允许提醒。
+-     */
+-    private fun maybeShowHealthDialog() {
+-        if (!RouteNodeHealth.isEnabled()) return
+-        if (RouteNodeHealth.checking) return
+-        val failing = currentFailingRules()
+-        if (failing.isEmpty()) {
+-            lastAlertSignature = null
+-            return
+-        }
+-        val signature = routeNodeAlertSignature(failing)
+-        if (suppressHealthDialogOnce) {
+-            // 刚改完一条规则返回：告警条已经在列剩下的未改失败规则，别再弹模态框打断
+-            suppressHealthDialogOnce = false
+-            lastAlertSignature = signature
+-            RouteNodeHealth.markAlerted(signature)
+-            return
+-        }
+-        if (signature == lastAlertSignature) return
+-        lastAlertSignature = signature
+-        if (signature == RouteNodeHealth.alertedSignature()) return
+-        RouteNodeHealth.markAlerted(signature)
+-        showHealthDialog(failing)
+-    }
+-
+-    /** 失败详情：每条规则可直接点进去修改，改完回来只重测它涉及的节点。 */
+-    private fun showHealthDialog(failing: List<RuleEntity> = currentFailingRules()) {
+-        if (failing.isEmpty() || !isAdded) return
+-        val items = failing.map { rule ->
+-            getString(
+-                R.string.route_node_failed_item,
+-                rule.displayName(),
+-                rule.displayOutbound(),
+-            )
+-        }.toTypedArray()
+-        MaterialAlertDialogBuilder(requireContext())
+-            .setTitle(R.string.route_node_failed_dialog_title)
+-            .setMessage(R.string.route_node_failed_dialog_hint)
+-            .setItems(items) { _, which ->
+-                failing.getOrNull(which)?.let { openRuleEditor(it) }
+-            }
+-            .setPositiveButton(R.string.route_node_check_again) { _, _ ->
+-                RouteNodeHealth.check(context = context?.applicationContext, force = true)
+-            }
+-            .setNegativeButton(android.R.string.cancel, null)
+-            .show()
+-    }
+-
+     /** 进编辑页并记住这条规则原来的出站，回来时只测改前/改后的节点。 */
+     private fun openRuleEditor(rule: RuleEntity) {
+         editingRuleId = rule.id
+@@ -467,7 +427,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
+     private fun hideHealthUi() {
+         healthBanner?.visibility = View.GONE
+         healthBannerRows?.let { clearHealthRows(it) }
+-        lastAlertSignature = null
+         if (::ruleAdapter.isInitialized) {
+             ruleAdapter.notifyItemRangeChanged(1, ruleAdapter.ruleList.size)
+         }
+@@ -480,8 +439,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
+             return
+         }
+         if (RouteNodeHealth.checking) return
+-        // 手动测试算新的一轮：已经提醒过的同一批失败也可以再提醒一次
+-        lastAlertSignature = null
++        // 手动测试算新的一轮：已经提醒过的同一批失败可以在页面里再提醒一次（不重复响铃）
+         RouteNodeHealth.clearAlerted(includeNotify = false)
+         snackbar(R.string.route_node_checking).show()
+         RouteNodeHealth.check(context = context?.applicationContext, force = true)
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt
+index 4fad0b96..beb9efa1 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt
+@@ -245,6 +245,8 @@ class RouteSettingsActivity(
+                 runOnDefaultDispatcher {
+                     ProfileManager.deleteRule(arg.ruleId)
+                     if (DataStore.serviceState.started) {
++                        // 补丁 36：规则变更引起的重载，不作废现有探测结论
++                        DataStore.markRouteNodeRuleReload()
+                         runCatching { SagerNet.reloadService() }
+                     }
+                 }
+@@ -398,6 +400,8 @@ class RouteSettingsActivity(
+                 ProfileManager.updateRule(candidate)
+             }
+             if (DataStore.serviceState.started) {
++                // 补丁 36：规则变更引起的重载，不作废现有探测结论（用户可能接着改下一条）
++                DataStore.markRouteNodeRuleReload()
+                 runCatching { SagerNet.reloadService() }.onFailure {
+                     onMainDispatcher { Toast.makeText(this@RouteSettingsActivity, R.string.rr_reload_error, Toast.LENGTH_LONG).show() }
+                 }
+@@ -434,6 +438,17 @@ class RouteSettingsActivity(
+         super.onDestroy()
+     }
+ 
++    override fun onResume() {
++        super.onResume()
++        // 补丁 36：正在编辑路由规则：只静默更新，不弹模态告警框、不发系统通知
++        DataStore.beginRouteNodeQuiet()
++    }
++
++    override fun onPause() {
++        DataStore.endRouteNodeQuiet()
++        super.onPause()
++    }
++
+     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
+         if (key != Key.PROFILE_DIRTY) {
+             DataStore.dirty = true
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt
+index 267978c7..7d9b810d 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt
+@@ -231,7 +231,81 @@ class RouteNodeHealthTest {
+         )
+     }
+ 
+-    // 补丁 34：确认失败 + 排除本机网络问题 + 流量异常判断
++    // 补丁 36：规则变更重载不作废结果、路由页/编辑页静默、30 秒观望、8 秒超时保底
++    @Test
++    fun ruleReloadWindow_keepsResultsForAFewMinutesAndExpires() {
++        val now = 10_000_000L
++        assertTrue(isRouteNodeRuleReloadWindow(now, now - 5_000L))
++        assertTrue(isRouteNodeRuleReloadWindow(now, now - 60_000L))
++        assertFalse(isRouteNodeRuleReloadWindow(now, 0L)) // 没标记过
++        assertFalse(isRouteNodeRuleReloadWindow(now, now - 5 * 60_000L)) // 早就过了窗口，算新连接
++        // 时钟异常（标记在未来）也不能永久生效
++        assertFalse(isRouteNodeRuleReloadWindow(now, now + 5_000L))
++    }
++
++    @Test
++    fun quietWindow_coversRoutePageAndExpires() {
++        val now = 10_000_000L
++        assertTrue(isRouteNodeQuietWindow(now, now + 1L))
++        assertTrue(isRouteNodeQuietWindow(now, now + ROUTE_NODE_QUIET_WINDOW_MS))
++        assertFalse(isRouteNodeQuietWindow(now, now))
++        assertFalse(isRouteNodeQuietWindow(now, 0L))
++    }
++
++    @Test
++    fun probeTimeout_backgroundHasEightSecondFloor() {
++        // 后台/流量异常探测：哪怕设置里是 1 秒，也保底 8 秒
++        assertEquals(8_000, routeNodeProbeTimeoutMs(1_000, background = true))
++        assertEquals(8_000, routeNodeProbeTimeoutMs(3_000, background = true))
++        assertEquals(10_000, routeNodeProbeTimeoutMs(10_000, background = true))
++        assertEquals(15_000, routeNodeProbeTimeoutMs(60_000, background = true))
++        // 前台手动测试保持原来的 1 秒下限
++        assertEquals(1_000, routeNodeProbeTimeoutMs(1_000, background = false))
++        assertEquals(15_000, routeNodeProbeTimeoutMs(60_000, background = false))
++    }
++
++    @Test
++    fun controlProbe_usesGroupCurrentLeafOrFallbackMember() {
++        val targets = setOf(40L, 41L)
++        // 主代理是普通节点：直接用它
++        assertEquals(
++            30L,
++            routeNodeControlProfileId(30L, false, 0L, emptyList(), targets)
++        )
++        // 策略组：优先用组里当前实际选中的出站节点
++        assertEquals(
++            31L,
++            routeNodeControlProfileId(20L, true, 31L, listOf(31L, 32L), targets)
++        )
++        // 当前选中的出站节点本身就是被测节点：退到组内下一个成员
++        assertEquals(
++            32L,
++            routeNodeControlProfileId(20L, true, 40L, listOf(40L, 32L), targets)
++        )
++        // 还没上报当前节点（刚重启）：用组内第一个可用成员
++        assertEquals(
++            32L,
++            routeNodeControlProfileId(20L, true, 0L, listOf(32L, 33L), targets)
++        )
++        // 普通主节点自己就是被测节点：没有对照
++        assertNull(routeNodeControlProfileId(40L, false, 0L, emptyList(), targets))
++        // 组里全是被测节点 / 没成员 / 没选主代理：没有对照
++        assertNull(routeNodeControlProfileId(20L, true, 0L, listOf(40L, 41L), targets))
++        assertNull(routeNodeControlProfileId(20L, true, 0L, emptyList(), targets))
++        assertNull(routeNodeControlProfileId(0L, false, 0L, emptyList(), targets))
++        // 组的 id 自己不能当对照节点
++        assertNull(routeNodeControlProfileId(20L, true, 20L, listOf(20L), targets))
++    }
++
++    @Test
++    fun stallThresholds_areThirtySecondsAndEightKilobytes() {
++        assertEquals(30_000L, ROUTE_NODE_STALL_MS)
++        assertEquals(8_192L, ROUTE_NODE_STALL_TX_BYTES)
++        assertEquals(30_000L, ROUTE_NODE_NOTIFY_GRACE_MS)
++        assertEquals(8_000, ROUTE_NODE_BACKGROUND_MIN_TIMEOUT_MS)
++    }
++
++    // 补丁 36：确认失败 + 排除本机网络问题 + 流量异常判断
+     @Test
+     fun confirmRetry_backgroundSpansAboutOneMinute() {
+         assertEquals(listOf(15_000L, 45_000L), routeNodeConfirmRetryDelays(background = true, previouslyFailed = false))
+@@ -262,14 +336,30 @@ class RouteNodeHealthTest {
+         val w = RouteNodeTrafficWatch()
+         w.update(0L, mapOf(7L to longArrayOf(0L, 0L)))
+         w.update(1_000L, mapOf(7L to longArrayOf(1_000L, 0L)))
+-        w.update(10_000L, mapOf(7L to longArrayOf(2_000L, 0L)))
++        w.update(10_000L, mapOf(7L to longArrayOf(6_000L, 0L)))
+         assertEquals(false, w.isStalled(7L, 10_000L)) // 才 9 秒
+-        w.update(17_000L, mapOf(7L to longArrayOf(3_000L, 0L)))
+-        assertEquals(true, w.isStalled(7L, 17_000L))
++        // 补丁 36：15 秒、6KB 都不再算卡住（原来 15 秒/2KB 就报）
++        w.update(16_000L, mapOf(7L to longArrayOf(6_500L, 0L)))
++        assertEquals(false, w.isStalled(7L, 16_000L))
++        // 发够 8KB 且持续 30 秒以上、最近还在发：才判流量异常
++        w.update(31_000L, mapOf(7L to longArrayOf(9_500L, 0L)))
++        assertEquals(true, w.isStalled(7L, 31_000L))
+         // 回包了 = 健康
+-        w.update(18_000L, mapOf(7L to longArrayOf(3_100L, 500L)))
+-        assertEquals(false, w.isStalled(7L, 18_000L))
+-        assertEquals(true, w.hadRxWithin(7L, 18_000L, 5_000L))
++        w.update(32_000L, mapOf(7L to longArrayOf(9_600L, 500L)))
++        assertEquals(false, w.isStalled(7L, 32_000L))
++        assertEquals(true, w.hadRxWithin(7L, 32_000L, 5_000L))
++    }
++
++    @Test
++    fun trafficWatch_largeTxUnderThirtySecondsIsNotStalled() {
++        // 大文件上传：8KB 早超过了，但还不到 30 秒，不能当掉线
++        val w = RouteNodeTrafficWatch()
++        w.update(0L, mapOf(9L to longArrayOf(0L, 0L)))
++        w.update(1_000L, mapOf(9L to longArrayOf(50_000L, 0L)))
++        w.update(20_000L, mapOf(9L to longArrayOf(90_000L, 0L)))
++        assertEquals(false, w.isStalled(9L, 20_000L))
++        w.update(31_000L, mapOf(9L to longArrayOf(96_000L, 0L)))
++        assertEquals(true, w.isStalled(9L, 31_000L))
+     }
+ 
+     @Test
+@@ -277,8 +367,8 @@ class RouteNodeHealthTest {
+         val w = RouteNodeTrafficWatch()
+         w.update(0L, mapOf(7L to longArrayOf(0L, 0L)))
+         w.update(1_000L, mapOf(7L to longArrayOf(100L, 0L)))
+-        w.update(20_000L, mapOf(7L to longArrayOf(200L, 0L)))
+-        assertEquals(false, w.isStalled(7L, 20_000L)) // 只发了 200 字节
++        w.update(60_000L, mapOf(7L to longArrayOf(200L, 0L)))
++        assertEquals(false, w.isStalled(7L, 60_000L)) // 一分钟才 200 字节
+         val w2 = RouteNodeTrafficWatch()
+         w2.update(0L, mapOf(8L to longArrayOf(0L, 0L)))
+         w2.update(1_000L, mapOf(8L to longArrayOf(5_000L, 0L)))
+@@ -287,8 +377,7 @@ class RouteNodeHealthTest {
+     }
+ 
+     @Test
+-    fun trafficWatch_counterResetOnlyRebaselines_andOtherRx() {
+-        val w = RouteNodeTrafficWatch()
++    fun trafficWatch_counterResetOnlyRebaselines_andOtherRx() {        val w = RouteNodeTrafficWatch()
+         w.update(0L, mapOf(1L to longArrayOf(5_000L, 5_000L), 2L to longArrayOf(0L, 0L)))
+         w.update(1_000L, mapOf(1L to longArrayOf(0L, 0L), 2L to longArrayOf(10L, 900L)))
+         assertEquals(false, w.hadRxWithin(1L, 1_000L, 5_000L))
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeQuietWiringTest.kt b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeQuietWiringTest.kt
+new file mode 100644
+index 00000000..76597b84
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeQuietWiringTest.kt
+@@ -0,0 +1,118 @@
++package io.nekohasekai.sagernet.route
++
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import java.io.File
++
++/**
++ * Regression guard for 26.12.12.1 (补丁 36) — “改规则时别打断我”。
++ *
++ * 用户的原话：点开失效规则改一条、返回后又重新测了一遍，没改好的那些失败行消失了，想改就得等
++ * 它再测完。根因有三处纯装配问题，逻辑本身在 [RouteNodeHealthTest] 里单测：
++ *  - 保存/删除规则都会 `reloadService()`，服务回到 `Connected` 时被当成“新连接”：作废全部
++ *    结果、清掉提醒、重新测一遍；
++ *  - 路由页/编辑页里还会弹模态详情框、后台还会发系统通知；
++ *  - 后台探测单次超时仍取设置里的 1 秒下限，流量异常门槛仍是 15 秒/2KB。
++ *
++ * 这些都在 Android 生命周期与跨进程 KV 里，JVM 单测跑不到，所以用源码契约钉住。
++ */
++class RouteNodeQuietWiringTest {
++
++    private fun resolveSourceFile(relativeFromApp: String): File {
++        val direct = File(relativeFromApp)
++        if (direct.isFile) return direct
++        val fromRoot = File("app", relativeFromApp)
++        if (fromRoot.isFile) return fromRoot
++        error("Unable to locate source file: $relativeFromApp (cwd=${File(".").absolutePath})")
++    }
++
++    private fun source(relativeFromApp: String): String =
++        resolveSourceFile(relativeFromApp).readText()
++
++    @Test
++    fun serviceConnectedKeepsResultsForRuleReloads() {
++        val text = source("src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt")
++
++        val guard = text.indexOf("DataStore.isRouteNodeRuleReloadRecent()")
++        assertTrue("BaseService must check the rule-reload marker on Connected", guard >= 0)
++        val epoch = text.indexOf("DataStore.beginRouteNodeEpoch()", guard)
++        assertTrue("Expected beginRouteNodeEpoch after the guard", epoch > guard)
++        val between = text.substring(guard, epoch)
++        assertTrue(
++            "beginRouteNodeEpoch must sit in the else branch (rule reload keeps the epoch): $between",
++            between.contains("else {")
++        )
++        // 失败状态还要原样保留：清提醒、换网络起点也只能在 else 里
++        val clear = text.indexOf("RouteNodeHealth.clearAlerted()", guard)
++        assertTrue(clear in (epoch + 1)..(epoch + 400))
++        val epochAdvance = text.indexOf("RouteNodeHealth.onNetworkEpoch()", guard)
++        assertTrue(epochAdvance in (clear + 1)..(clear + 400))
++        // 用户真的断开时标记作废，别让标记跨到下一次手动连接
++        assertTrue(
++            "BaseService must drop the marker when the user really disconnects",
++            text.contains("DataStore.clearRouteNodeRuleReload()")
++        )
++    }
++
++    @Test
++    fun routePageStaysSilentWhileEditing() {
++        val fragment = source("src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt")
++
++        assertFalse(
++            "RouteFragment must not show the modal health dialog any more",
++            fragment.contains("showHealthDialog(") || fragment.contains("suppressHealthDialogOnce")
++        )
++        assertTrue(fragment.contains("DataStore.beginRouteNodeQuiet()"))
++        assertTrue(fragment.contains("DataStore.endRouteNodeQuiet()"))
++        // 规则变更引起的重载要打标记
++        assertTrue(fragment.contains("DataStore.markRouteNodeRuleReload()"))
++
++        val editor = source("src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt")
++        assertTrue(editor.contains("DataStore.beginRouteNodeQuiet()"))
++        assertTrue(editor.contains("DataStore.endRouteNodeQuiet()"))
++        assertTrue(editor.contains("DataStore.markRouteNodeRuleReload()"))
++    }
++
++    @Test
++    fun mainActivityDoesNotRetestOnRuleReload() {
++        val text = source("src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt")
++
++        val call = text.indexOf("scheduleRouteNodeCheckAfterConnect()")
++        assertTrue(call >= 0)
++        val guard = text.lastIndexOf("DataStore.isRouteNodeRuleReloadRecent()", call)
++        assertTrue("scheduleRouteNodeCheckAfterConnect must be gated by the rule-reload marker", guard >= 0)
++        assertTrue(text.substring(guard, call).contains("if (!DataStore.isRouteNodeRuleReloadRecent())"))
++    }
++
++    @Test
++    fun healthProbeUsesQuietGateGraceAndEightSecondFloor() {
++        val text = source("src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt")
++
++        // 通知前先看“用户是不是正停在路由页/编辑页”
++        val notify = text.indexOf("private fun maybeNotify(")
++        assertTrue(notify >= 0)
++        val quiet = text.indexOf("DataStore.isRouteNodeQuiet()", notify)
++        assertTrue("maybeNotify must honour the quiet marker", quiet in (notify + 1)..(notify + 600))
++
++        // 确认失败后先等 30 秒，并给真实流量恢复一次机会
++        val grace = text.indexOf("private fun scheduleFailureNotification(")
++        assertTrue(grace >= 0)
++        val body = text.substring(grace, minOf(text.length, grace + 2_000))
++        assertTrue(body.contains("ROUTE_NODE_NOTIFY_GRACE_MS"))
++        assertTrue(body.contains("trafficWatch.hadRxWithin"))
++        assertTrue(body.contains("DataStore.isRouteNodeQuiet()"))
++        assertTrue(
++            "check() must schedule the delayed notification instead of notifying at once",
++            text.contains("scheduleFailureNotification(appContext, toNotify)")
++        )
++
++        // 后台探测超时下限 8 秒
++        assertTrue(text.contains("routeNodeProbeTimeoutMs("))
++        assertTrue(text.contains("background = notifyWhenFailing"))
++
++        // 主代理是策略组时也要有对照
++        assertTrue(text.contains("routeNodeControlProfileId("))
++        assertTrue(text.contains("DataStore.activeLeafProfileId"))
++    }
++}

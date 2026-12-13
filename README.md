@@ -19,8 +19,22 @@ v26.12.1.27-preview `3eebbc85` 326 文件 +48854/-3693；SINGBOX_VERSION alpha.1
 换底包提交叠在 26.12.1.16 `c2302af2` 之上（树 = 底包 + 36 块补丁 + 身份），CI 结果见
 “校验结果（26.12.12）”。
 
-应用顺序不变：`00a → 00b → 00c → 01 → … → 11 → 13 → 14 → … → 31 → 33 → 34 → 35`（无 12、32；
+应用顺序不变：`00a → 00b → 00c → 01 → … → 11 → 13 → 14 → … → 31 → 33 → 34 → 35 → 36`（无 12、32；
 00 是测试版身份，正式版不贴）。
+
+## v26.12.12.1（2026-12-13）
+
+在 26.12.12 基础上出 **26.12.12.1 / 2696**（nb4a VERSION_NAME 26.12.12.1、VERSION_CODE 633；
+workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a–35 + 本轮新增 36）。
+本轮四项改动全部围绕“改路由规则时别打断我”，详见下面 36 号补丁小节：
+
+1. 规则变更触发的服务重载不再作废旧探测结果、不清已提醒、不全量重测；
+2. 路由页/编辑页期间不弹模态告警框、不发系统通知（跨进程静默标记）；
+3. 流量异常门槛 15 秒/2KB → 30 秒/8KB，后台探测单次超时保底 8 秒，确认失败先等 30 秒观望再发通知；
+4. 主代理是策略组时，对照探测改用组里当前选中的出站节点（原先直接跳过对照）。
+
+代码提交 `a62bb361`（workflow 期望由 `184a840a` 另提交）。CI 与 APK 校验结果见
+“校验结果（26.12.12.1）”。
 
 改编情况（相对 v26.12.1.27-preview 版补丁文件）：
 
@@ -63,7 +77,7 @@ v26.12.1.27-preview `3eebbc85` 326 文件 +48854/-3693；SINGBOX_VERSION alpha.1
 - **底栏 / 动效 / 侧栏 / 关于页**：上游 26.12.12 重做了侧栏底部（设置胶囊 + 圆形「关于」）和关于页，这两处
   补丁未碰，跟上游走；22 的底栏样式写死 2、23 的动效强度恒 0 不变。上游 snackbar 锚点计算对经典样式以
   “FAB 锚定 stats”为前提取实测位置，29 解锚后走其回退估算（底栏顶 − FAB 高/2），提示条位置可能与上游略有出入。
-- **路由节点健康（30/33/34/35）**：上游没有对应功能，无冲突；上游的「策略组稳定性/检查时机」改动在
+- **路由节点健康（30/33/34/35/36）**：上游没有对应功能，无冲突；上游的「策略组稳定性/检查时机」改动在
   autoselect/loadbalance 内部，与路由节点探测互不调用。
 - **路由规则 OR 语义**：见 REBASE-GUIDE 第 3 节 v26.12.12 第 6 条——来自 OwnBox 自身的子规则拆分（formal
   早已包含），sing-box beta.1 未改规则匹配；13/14/15/16 不依赖跨字段 AND。
@@ -1178,6 +1192,57 @@ URL 测速却恒「不可用」。
 | app/src/main/res/values-zh-rTW/strings.xml | +1 / -0 | 同上（CRLF 行尾） |
 | app/src/main/res/values-zh-rHK/strings.xml | +1 / -0 | 同上 |
 | app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt | +40 / -7 | 换掉旧 `routeNodeOutboundIds` 用例，新增 `editedRule_retestsOnlyTheNodeThatChangedOrIsStillFailing`、`decidedResults_stayVisibleWhileProbing` |
+
+---
+
+## 36-route-node-quiet-and-grace.patch（正式版修复 26.12.12.1：改规则不作废结果、编辑时静默、30 秒观望、策略组对照）
+
+8 个文件，+501 / -98（另有 `nb4a.properties` 版本升 26.12.12.1 / 633、workflow
+期望升 26.12.12.1 / 2696 两个身份文件不进补丁）。来源：formal 提交 `a62bb361`
+（workflow 期望由 `184a840a` 另提交）。用户这轮的痛点：改完一条失效规则返回，
+剩下的失效规则整片消失、得重新等探测；改的时候还会弹框/弹通知。
+
+根因与改法：
+
+1. **区分「规则变更重载」与「真重连/换网」**：保存/切换/增删/排序规则都会
+   `reloadService()`，服务回到 `Connected` 时原来一律 `beginRouteNodeEpoch()` +
+   `clearAlerted()` + `onNetworkEpoch()`，于是全部结论作废、重新测。新增跨进程 KV
+   `DataStore.routeNodeRuleReloadAtMs`（`markRouteNodeRuleReload` /
+   `isRouteNodeRuleReloadRecent` / `clearRouteNodeRuleReload`，窗口 3 分钟，纯函数
+   `isRouteNodeRuleReloadWindow`）：`RouteFragment.autoReloadServiceIfStarted()` 与
+   `RouteSettingsActivity` 保存/删除规则时打标记；`BaseService.changeState(Connected)`
+   命中标记就跳过三个调用，未改规则指向的 FAILED 结论原样保留；`MainActivity` 也不再
+   4 秒后补测、不重置顶部闪现。用户真断开（Stopped/Idle 且非重启）或真换网时清标记。
+2. **路由页/编辑页静默**：新增跨进程 KV `DataStore.routeNodeQuietUntilMs`
+   （`beginRouteNodeQuiet` 续 10 分钟 / `endRouteNodeQuiet` 只留 15 秒余量 /
+   `isRouteNodeQuiet`）。`RouteFragment`、`RouteSettingsActivity` 的 onResume 续期、
+   onPause 收尾；`RouteNodeHealth.maybeNotify()` 命中静默窗口直接返回（不占已提醒签名）。
+   同时**彻底删除路由页的模态详情框**：`maybeShowHealthDialog()` / `showHealthDialog()`
+   及 `suppressHealthDialogOnce` / `lastAlertSignature` 一并移除，只剩顶部 `healthBanner`
+   逐行标红 + 列表红字；`ruleEditLauncher` 返回时改为 `clearAlerted(includeNotify = false)`
+   （可以再在页面里提醒，但同一批失败不再响一声）。
+3. **降误报 + 30 秒恢复缓冲**：`RouteNodeTrafficWatch` 默认门槛 15 秒/2KB →
+   `ROUTE_NODE_STALL_MS` 30 秒 / `ROUTE_NODE_STALL_TX_BYTES` 8KB；新增
+   `routeNodeProbeTimeoutMs(configuredMs, background)`，会发通知的后台探测单次超时保底
+   8000ms（前台手动保持 1 秒下限）；`check()` 确认失败后不再直接 `maybeNotify`，改走
+   新增的 `scheduleFailureNotification()`：先等 `ROUTE_NODE_NOTIFY_GRACE_MS` 30 秒，期间
+   真实 rx 回来就 `markRecoveredByTraffic` 判恢复、不发通知；用户仍在路由页/编辑页就继续
+   等（最多 5 分钟，15 秒一查）；仍失败且没在改才按签名去重发通知。
+4. **策略组主代理也有对照探测**：新增纯函数 `routeNodeControlProfileId()`；
+   `controlProbe()` 在主代理是 `TYPE_BALANCER` 时先取 `DataStore.activeLeafProfileId`
+   （组里当前实际选中的出站节点），拿不到再用 `BalancerMemberResolver.resolve()` 的
+   第一个可用成员；对照组节点本身也是被测节点时不重复测。
+
+| 文件 | + / - | 说明 |
+|---|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt | +182 / -15 | 规则重载窗口/静默窗口/8 秒超时/流量门槛常量与纯函数；`scheduleFailureNotification` 30 秒观望；`maybeNotify` 静默判断；`controlProbe` 支持策略组；`RouteNodeTrafficWatch` 默认 30s/8KB |
+| app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt | +23 / -65 | 删除模态详情框与抑制标记；onResume/onPause 续静默窗口；规则变更重载打标记；返回时 `clearAlerted(includeNotify = false)` |
+| app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | +42 / -0 | 跨进程 `routeNodeRuleReloadAtMs` / `routeNodeQuietUntilMs` 及读写函数 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt | +17 / -6 | Connected 时按规则重载标记跳过作废/清提醒/换 epoch；真断开与真换网时清标记 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | +4 / -1 | 规则重载后不再调度“连接后补测” |
+| app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt | +15 / -0 | 保存/删除规则打重载标记；onResume/onPause 续静默窗口 |
+| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt | +100 / -11 | 新门槛用例（30s/16s、大上传、8KB 边界）、规则重载窗口/静默窗口/8 秒保底/策略组对照纯函数用例 |
+| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeQuietWiringTest.kt | +118 / -0 | 新增源码契约测试：服务 Connected 分支、路由页无弹框与静默、MainActivity 不补测、通知观望与 8 秒保底接线 |
 
 ---
 
