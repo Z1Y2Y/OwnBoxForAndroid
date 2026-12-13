@@ -18,6 +18,8 @@ class RouteRulePreferences(private val fragment: PreferenceFragmentCompat) {
     private fun pref(key: String) = fragment.findPreference<Preference>(key)!!
 
     companion object {
+        /** 规则 JSON 字段对应的界面控件前缀；这些控件只显示回填值，不写缓存库。 */
+        const val KEY_PREFIX = "rr_"
         val NETWORK_TYPES = listOf("wifi", "cellular", "ethernet", "other")
         private val ADVANCED_JSON_FIELDS = setOf(
             "domain_keyword", "domain_regex", "domain", "ip_is_private", "source_ip_is_private",
@@ -39,7 +41,7 @@ class RouteRulePreferences(private val fragment: PreferenceFragmentCompat) {
             }
         }
         for (field in RouteRuleEditor.fields) {
-            val preference = fragment.findPreference<Preference>("rr_$field") ?: continue
+            val preference = fragment.findPreference<Preference>("$KEY_PREFIX$field") ?: continue
             preference.isPersistent = false
             if (preference is EditTextPreference) preference.setOnBindEditTextListener { edit ->
                 edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -89,7 +91,7 @@ class RouteRulePreferences(private val fragment: PreferenceFragmentCompat) {
     fun refresh() {
         val obj = runCatching { RouteRuleEditor.json(DataStore.serverConfig) }.getOrNull() ?: return
         for (field in RouteRuleEditor.fields) {
-            val preference = fragment.findPreference<Preference>("rr_$field") ?: continue
+            val preference = fragment.findPreference<Preference>("$KEY_PREFIX$field") ?: continue
             when (preference) {
                 is SwitchPreferenceCompat -> preference.isChecked = obj.optBoolean(field)
                 is ListPreference -> preference.value = RouteRuleEditor.text(DataStore.serverConfig, field)

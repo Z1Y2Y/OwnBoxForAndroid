@@ -45,6 +45,7 @@ import io.nekohasekai.sagernet.widget.OutboundPreference
 import kotlinx.parcelize.Parcelize
 import moe.matsuri.nb4a.ui.EditConfigPreference
 import io.nekohasekai.sagernet.route.RouteRuleEditor
+import io.nekohasekai.sagernet.ui.route.RouteDraft
 import io.nekohasekai.sagernet.ui.route.RouteRulePreferences
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -124,8 +125,21 @@ class RouteSettingsActivity(
     private var rulePreferences: RouteRulePreferences? = null
     private val saving = AtomicBoolean(false)
 
+    /** 打开编辑页时的规则快照：只有会被保存的字段变了才算“已修改”。 */
+    private var draftBaseline: String? = null
+
+    /** 新建规则时带进来的预填条件（来自连接页/域名）：直接退出也要确认一次。 */
+    private var prefillPending = false
+
+    private fun currentDraftSignature(): String =
+        RouteDraft.signature(RuleEntity().also { it.serialize() })
+
     fun needSave(): Boolean {
-        return DataStore.dirty
+        // 界面回填（rr_* 控件显示当前规则、下拉框/开关初始化）即使写了缓存库也不算修改，
+        // 所以以“会被保存的字段是否变化”为准，不单独依赖共享的 DataStore.dirty。
+        if (prefillPending) return true
+        val baseline = draftBaseline ?: return DataStore.dirty
+        return baseline != currentDraftSignature()
     }
 
     fun PreferenceFragmentCompat.createPreferences(
@@ -137,6 +151,9 @@ class RouteSettingsActivity(
         editConfigPreference = findPreference(Key.SERVER_CONFIG)!!
         editConfigPreference.intent?.putExtra(ConfigEditActivity.EXTRA_ROUTE_EDITOR, true)
         rulePreferences = RouteRulePreferences(this).also { it.bind() }
+        // 控件已按当前规则回填完毕：此刻的规则状态才是“未修改”的基线。
+        // 恢复页面（旋转/重建）时沿用保存下来的基线，别把用户还没保存的改动当成基线。
+        if (draftBaseline == null) draftBaseline = currentDraftSignature()
     }
 
     override fun onResume() {
@@ -268,6 +285,8 @@ class RouteSettingsActivity(
         const val EXTRA_PACKAGE_NAME = "pkg"
         const val EXTRA_DOMAIN = "domain"
         const val EXTRA_IP = "ip"
+        private const val STATE_DRAFT_BASELINE = "draftBaseline"
+        private const val STATE_PREFILL_PENDING = "prefillPending"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -316,15 +335,24 @@ class RouteSettingsActivity(
                         .commit()
 
                     DataStore.dirty = hasPrefill
+                    prefillPending = hasPrefill
                     DataStore.profileCacheStore.registerChangeListener(this@RouteSettingsActivity)
                 }
             }
 
 
         } else {
+            prefillPending = savedInstanceState.getBoolean(STATE_PREFILL_PENDING, false)
+            draftBaseline = savedInstanceState.getString(STATE_DRAFT_BASELINE)
             DataStore.profileCacheStore.registerChangeListener(this)
         }
 
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_DRAFT_BASELINE, draftBaseline)
+        outState.putBoolean(STATE_PREFILL_PENDING, prefillPending)
     }
 
     suspend fun saveAndExit(allowCatchAll: Boolean = false) {
@@ -446,11 +474,12 @@ class RouteSettingsActivity(
     }
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
-        if (key != Key.PROFILE_DIRTY) {
-            DataStore.dirty = true
-            runOnUiThread {
-                rulePreferences?.refresh()
-            }
+        // rr_* 是规则 JSON 字段的界面映射控件：回填显示值时不该算作用户修改（防御性兜底，
+        // 这些控件在 route_preferences.xml 里也已标成 persistent=false）。
+        if (key == Key.PROFILE_DIRTY || key.startsWith(RouteRulePreferences.KEY_PREFIX)) return
+        DataStore.dirty = true
+        runOnUiThread {
+            rulePreferences?.refresh()
         }
     }
 
