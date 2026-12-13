@@ -146,6 +146,13 @@ class RouteSettingsActivity(
             editConfigPreference.notifyChanged()
             rulePreferences?.refresh()
         }
+        // 补丁 36：正在编辑路由规则：只静默更新，不弹模态告警框、不发系统通知
+        DataStore.beginRouteNodeQuiet()
+    }
+
+    override fun onPause() {
+        DataStore.endRouteNodeQuiet()
+        super.onPause()
     }
 
     val selectProfileForAdd = registerForActivityResult(
@@ -436,17 +443,6 @@ class RouteSettingsActivity(
     override fun onDestroy() {
         DataStore.profileCacheStore.unregisterChangeListener(this)
         super.onDestroy()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        // 补丁 36：正在编辑路由规则：只静默更新，不弹模态告警框、不发系统通知
-        DataStore.beginRouteNodeQuiet()
-    }
-
-    override fun onPause() {
-        DataStore.endRouteNodeQuiet()
-        super.onPause()
     }
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
