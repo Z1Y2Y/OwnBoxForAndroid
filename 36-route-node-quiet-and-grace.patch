@@ -794,10 +794,10 @@ index 267978c7..7d9b810d 100644
          assertEquals(false, w.hadRxWithin(1L, 1_000L, 5_000L))
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeQuietWiringTest.kt b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeQuietWiringTest.kt
 new file mode 100644
-index 00000000..76597b84
+index 00000000..23625416
 --- /dev/null
 +++ b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeQuietWiringTest.kt
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,120 @@
 +package io.nekohasekai.sagernet.route
 +
 +import org.junit.Assert.assertFalse
@@ -880,9 +880,11 @@ index 00000000..76597b84
 +
 +        val call = text.indexOf("scheduleRouteNodeCheckAfterConnect()")
 +        assertTrue(call >= 0)
-+        val guard = text.lastIndexOf("DataStore.isRouteNodeRuleReloadRecent()", call)
-+        assertTrue("scheduleRouteNodeCheckAfterConnect must be gated by the rule-reload marker", guard >= 0)
-+        assertTrue(text.substring(guard, call).contains("if (!DataStore.isRouteNodeRuleReloadRecent())"))
++        val guard = text.lastIndexOf("if (!DataStore.isRouteNodeRuleReloadRecent())", call)
++        assertTrue(
++            "scheduleRouteNodeCheckAfterConnect must be gated by the rule-reload marker",
++            guard >= 0 && call - guard < 300
++        )
 +    }
 +
 +    @Test
