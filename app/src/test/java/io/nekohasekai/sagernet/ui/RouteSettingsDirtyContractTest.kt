@@ -101,7 +101,11 @@ class RouteSettingsDirtyContractTest {
             .substringBefore("fun PreferenceFragmentCompat.createPreferences")
         assertTrue(needSave.contains("prefillPending"))
         assertTrue(needSave.contains("draftBaseline"))
-        assertTrue(needSave.contains("RouteDraft.signature("))
+        assertTrue(needSave.contains("currentDraftSignature()"))
+        assertTrue(
+            "快照要基于会被保存的字段",
+            source.contains("RouteDraft.signature(RuleEntity().also { it.serialize() })"),
+        )
 
         val createPreferences = source
             .substringAfter("fun PreferenceFragmentCompat.createPreferences")
