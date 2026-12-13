@@ -33,6 +33,9 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import io.nekohasekai.sagernet.ktx.runOnMainDispatcher
+import io.nekohasekai.sagernet.utils.IpRiskParser
+import io.nekohasekai.sagernet.widget.OwnBoxWidgetHelper
+import kotlinx.coroutines.channels.Channel
 import io.nekohasekai.sagernet.ui.SwitchActivity
 import io.nekohasekai.sagernet.utils.LandingIpManager
 import io.nekohasekai.sagernet.utils.Theme
@@ -92,12 +95,17 @@ class ServiceNotification(
 
     private val connectStartTime = System.currentTimeMillis()
     private var lastStats: SpeedDisplayData = SpeedDisplayData()
+    private data class ToolboxSpeed(val requestId: String, val direct: Boolean, val tx: Long, val rx: Long)
+    private var toolboxSpeed: ToolboxSpeed? = null
+    private var toolboxSpeedExpiry: Job? = null
     @Volatile
     private var currentTitle: String = title
     @Volatile
     private var currentEgressIp: String? = null
     @Volatile
     private var currentEgressCountry: String? = null
+    @Volatile
+    private var currentEgressCountryCode: String? = null
     @Volatile
     private var lastCollapsedText: String? = null
     @Volatile
@@ -288,10 +296,11 @@ class ServiceNotification(
         return LiveUpdateFormatter.buildInfo(
             service as Context,
             profile,
-            stats,
+            withToolboxSpeed(stats),
             connectStartTime,
             currentEgressIp,
-            currentEgressCountry
+            currentEgressCountry,
+            currentEgressCountryCode,
         )
     }
 
@@ -373,26 +382,93 @@ class ServiceNotification(
         }
     }
 
+    // Toolbox dials do not pass through the router's counters. Add their rate for display only.
+    private fun withToolboxSpeed(stats: SpeedDisplayData): SpeedDisplayData {
+        val sample = toolboxSpeed ?: return stats
+        if (DataStore.speedInterval <= 0) return stats
+        return if (sample.direct) stats.copy(
+            txRateDirect = stats.txRateDirect + sample.tx,
+            rxRateDirect = stats.rxRateDirect + sample.rx,
+        ) else stats.copy(
+            txRateProxy = stats.txRateProxy + sample.tx,
+            rxRateProxy = stats.rxRateProxy + sample.rx,
+        )
+    }
+
+    internal suspend fun updateToolboxSpeed(requestId: String, direct: Boolean, txRate: Long, rxRate: Long) {
+        buildLock.withLock {
+            val interval = DataStore.speedInterval
+            if (interval <= 0 || !canRenderToolboxSpeed()) return
+            val sample = ToolboxSpeed(requestId, direct, txRate, rxRate)
+            toolboxSpeed = sample
+            toolboxSpeedExpiry?.cancel()
+            // Restore ordinary rates even if the activity process disappears without clearing its sample.
+            toolboxSpeedExpiry = runOnDefaultDispatcher {
+                delay(maxOf(interval * 3L, 3000L))
+                buildLock.withLock {
+                    if (toolboxSpeed === sample) clearToolboxSpeedLocked()
+                }
+            }
+            if (listenPostSpeed) renderSpeedLocked(lastStats)
+        }
+    }
+
+    internal suspend fun clearToolboxSpeed(requestId: String) {
+        buildLock.withLock {
+            if (toolboxSpeed?.requestId == requestId) clearToolboxSpeedLocked()
+        }
+    }
+
+    private fun clearToolboxSpeedLocked() {
+        toolboxSpeed = null
+        toolboxSpeedExpiry?.cancel()
+        toolboxSpeedExpiry = null
+        if (canRenderToolboxSpeed() && listenPostSpeed) renderSpeedLocked(lastStats)
+    }
+
+    private fun canRenderToolboxSpeed(): Boolean =
+        service.data.notification === this && service.data.state == BaseService.State.Connected &&
+            !service.data.isSmartStopped
+
     suspend fun postNotificationSpeedUpdate(stats: SpeedDisplayData) {
         if (service.data.state == BaseService.State.Suspended || service.data.isSmartStopped) return
-        lastStats = stats
         buildLock.withLock {
-            if (DataStore.liveUpdateEnabled) {
-                val showCapsule = DataStore.liveUpdateShowCapsule
-                val info = buildLiveUpdateInfo(stats)
-                val tpls = LiveUpdateFormatter.getTemplates()
-                val formattedCollapsed = LiveUpdateFormatter.format(tpls.collapsed, info).ifEmpty { currentTitle }
-                val target = if (formattedCollapsed != lastCollapsedText || lastShowCapsule != showCapsule) {
-                    rebuildBuilderLocked(currentTitle)
-                } else {
-                    builder
-                }
-                applyFormattedLiveUpdate(target, info, tpls, showCapsule, formattedCollapsed, currentTitle)
-            } else {
-                applyStandardSpeedContent(builder, stats)
-            }
-            NotificationManagerCompat.from(service as Service).notify(notificationId, builder.build())
+            lastStats = stats
+            renderSpeedLocked(stats)
         }
+    }
+
+    // Coalesce bursts without dropping the final zero when a speed test ends.
+    private val widgetSamples = Channel<Pair<Long, SpeedDisplayData>>(Channel.CONFLATED)
+    private var widgetJob: Job? = null
+
+    private fun renderSpeedLocked(stats: SpeedDisplayData) {
+        if (OwnBoxWidgetHelper.hasSpeedWidgets && canRenderToolboxSpeed() && listenPostSpeed) {
+            service.data.proxy?.profile?.id?.let { id ->
+                if (widgetJob == null) widgetJob = runOnDefaultDispatcher {
+                    for ((profileId, speed) in widgetSamples) {
+                        runCatching { OwnBoxWidgetHelper.updateSpeed(this@ServiceNotification, profileId, speed) }
+                        delay(1000L)
+                    }
+                }
+                widgetSamples.trySend(id to withToolboxSpeed(stats).copy())
+            }
+        }
+        if (DataStore.liveUpdateEnabled) {
+            val showCapsule = DataStore.liveUpdateShowCapsule
+            val info = buildLiveUpdateInfo(stats)
+            val tpls = LiveUpdateFormatter.getTemplates()
+            val formattedCollapsed = LiveUpdateFormatter.format(tpls.collapsed, info).ifEmpty { currentTitle }
+            val target = if (formattedCollapsed != lastCollapsedText || lastShowCapsule != showCapsule) {
+                rebuildBuilderLocked(currentTitle)
+            } else {
+                builder
+            }
+            applyFormattedLiveUpdate(target, info, tpls, showCapsule, formattedCollapsed, currentTitle)
+        } else {
+            applyStandardSpeedContent(builder, withToolboxSpeed(stats))
+        }
+        NotificationManagerCompat.from(service as Service).notify(notificationId, builder.build())
     }
 
     suspend fun postNotificationTitle(newTitle: String) {
@@ -411,6 +487,7 @@ class ServiceNotification(
         currentTitle = newTitle
         currentEgressIp = null
         currentEgressCountry = null
+        currentEgressCountryCode = null
         lastCollapsedText = null
         lastShowCapsule = null
         egressProbeGeneration.incrementAndGet()
@@ -443,6 +520,43 @@ class ServiceNotification(
             rebuildBuilderLocked(currentTitle)
         }
         postNotificationSpeedUpdate(lastStats)
+    }
+
+    suspend fun applyExternalEgressUpdate(
+        ip: String?,
+        country: String?,
+        profileId: Long = -1L,
+        countryCode: String? = null,
+    ) {
+        if (!DataStore.liveUpdateEnabled || service.data.state != BaseService.State.Connected) return
+        if (profileId > 0L) {
+            val activeProfile = service.data.proxy?.profile
+                ?: runCatching { SagerDatabase.proxyDao.getById(DataStore.selectedProxy) }.getOrNull()
+            val effectiveId = LiveUpdateFormatter.resolveEffectiveProfileId(activeProfile, DataStore.selectedProxy)
+            val activeRawId = activeProfile?.id ?: -1L
+            if (profileId != activeRawId && profileId != effectiveId && profileId != DataStore.selectedProxy) {
+                return
+            }
+        }
+        var changed = false
+        val cleanIp = ip?.trim().orEmpty()
+        if (cleanIp.isNotEmpty() && cleanIp != currentEgressIp) {
+            currentEgressIp = cleanIp
+            changed = true
+        }
+        val cleanCountry = country?.let { LiveUpdateFormatter.cleanCountryName(it) }.orEmpty()
+        if (cleanCountry.isNotEmpty() && cleanCountry != currentEgressCountry) {
+            currentEgressCountry = cleanCountry
+            changed = true
+        }
+        val cleanCode = IpRiskParser.normalizeCountryCode(countryCode)
+        if (cleanCode.isNotEmpty() && cleanCode != currentEgressCountryCode) {
+            currentEgressCountryCode = cleanCode
+            changed = true
+        }
+        if (changed) {
+            postNotificationSpeedUpdate(lastStats)
+        }
     }
 
     suspend fun postConnected() {
@@ -490,6 +604,10 @@ class ServiceNotification(
                 if (cached.country.isNotEmpty()) {
                     currentEgressCountry = LiveUpdateFormatter.cleanCountryName(cached.country)
                 }
+                val cachedCode = IpRiskParser.normalizeCountryCode(cached.countryCode)
+                if (cachedCode.isNotEmpty()) {
+                    currentEgressCountryCode = cachedCode
+                }
                 postNotificationSpeedUpdate(lastStats)
             } else if (service.data.state == BaseService.State.Connected) {
                 LandingIpManager.queryLandingIp(
@@ -511,6 +629,11 @@ class ServiceNotification(
                     val c = LiveUpdateFormatter.cleanCountryName(info.country)
                     if (c.isNotEmpty() && c != currentEgressCountry) {
                         currentEgressCountry = c
+                        changed = true
+                    }
+                    val cc = IpRiskParser.normalizeCountryCode(info.countryCode)
+                    if (cc.isNotEmpty() && cc != currentEgressCountryCode) {
+                        currentEgressCountryCode = cc
                         changed = true
                     }
                     if (changed) {
@@ -713,6 +836,8 @@ class ServiceNotification(
     }
 
     fun destroy() {
+        widgetSamples.close()
+        widgetJob?.cancel()
         listenPostSpeed = false
         egressProbeGeneration.incrementAndGet()
         egressProbeJob?.cancel()

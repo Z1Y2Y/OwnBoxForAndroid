@@ -3,6 +3,7 @@ package io.nekohasekai.sagernet.ui
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -12,6 +13,14 @@ import java.io.StringReader
 import java.util.Properties
 
 class AboutUpdateCheckTest {
+
+    @Test
+    fun formalBuildSupersedesAllDecemberFirstPreviews() {
+        assertTrue(AboutFragment.AboutContent.compareVersionNames("v26.12.12", "26.12.1.71-preview") > 0)
+        assertTrue(AboutFragment.AboutContent.compareVersionNames("v26.12.1.71-preview", "26.12.12") < 0)
+        assertTrue(AboutFragment.AboutContent.compareVersionNames("v26.12.12.1-preview", "26.12.12") > 0)
+    }
+
 
     @Test
     fun compareVersionNames_ordersFormalAndPreviewReliably() {
@@ -66,11 +75,22 @@ class AboutUpdateCheckTest {
         val bestPreview = AboutFragment.AboutContent.selectBestRelease(releases, targetIsPreview = true)
         assertNotNull(bestPreview)
         assertEquals("v26.11.24.29-preview", bestPreview!!.tag)
+        assertEquals(
+            "https://github.com/Own716/OwnBoxForAndroid/releases/tag/v26.11.24.29-preview",
+            bestPreview.htmlUrl,
+        )
 
         val bestFormal = AboutFragment.AboutContent.selectBestRelease(releases, targetIsPreview = false)
         assertNotNull(bestFormal)
         assertEquals("v26.12.1", bestFormal!!.tag)
         assertEquals("OwnBox v26.12.1 正式版 (Build 2)", bestFormal.displayName)
+        assertEquals(
+            "https://github.com/Own716/OwnBoxForAndroid/releases/tag/v26.12.1",
+            bestFormal.htmlUrl,
+        )
+        assertTrue(AboutFragment.AboutContent.isTrustedReleaseUrl(bestFormal.htmlUrl))
+        assertFalse(AboutFragment.AboutContent.isTrustedReleaseUrl("https://evil.example/Own716/OwnBoxForAndroid/releases/tag/v1"))
+        assertFalse(AboutFragment.AboutContent.isTrustedReleaseUrl("http://github.com/Own716/OwnBoxForAndroid/releases/tag/v1"))
         // Comparing strictly by tag ensures display suffixes like "(Build 2)" never skew semver.
         assertEquals(0, AboutFragment.AboutContent.compareVersionNames(bestFormal.tag, "26.12.1"))
     }

@@ -1,13 +1,64 @@
 package io.nekohasekai.sagernet.utils
 
 import io.nekohasekai.sagernet.Key
+import io.nekohasekai.sagernet.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.w3c.dom.Element
+import java.io.File
+import java.util.Locale
+import javax.xml.parsers.DocumentBuilderFactory
 
 class DnsLeakTesterTest {
+
+    @Test
+    fun localizedReportFormatsActualResourcesInEnglishAndChinese() {
+        val report = DnsLeakReport(
+            serviceRunning = true,
+            serviceMode = Key.MODE_VPN,
+            fakeIp = FakeIpProbeResult(true, true, true, listOf("198.18.0.42")),
+            egressIp = "203.0.113.22",
+            egressLoc = "JP",
+            proxyDns = DnsResolverInfo("203.0.113.53", "JP"),
+            systemDns = DnsResolverInfo("192.0.2.53", "CN"),
+            verdict = LeakVerdict.LEAK_RISK,
+        )
+        val resourceNames = R.string::class.java.fields
+            .filter { it.name.startsWith("dns_leak_") }
+            .associate { it.getInt(null) to it.name }
+        for ((directory, locale) in listOf("values" to Locale.US, "values-zh-rCN" to Locale.SIMPLIFIED_CHINESE)) {
+            val relative = "src/main/res/$directory/strings.xml"
+            val file = listOf(File(relative), File("app", relative)).first(File::isFile)
+            val elements = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+                .getElementsByTagName("string")
+            val strings = (0 until elements.length).map { elements.item(it) as Element }
+                .associate { it.getAttribute("name") to it.textContent }
+            fun format(value: DnsLeakReport) = DnsLeakTester.formatLocalizedReport(value) { id, args ->
+                String.format(locale, strings.getValue(resourceNames.getValue(id)), *args)
+            }
+
+            val enabled = format(report)
+            for (detail in listOf("198.18.0.42", "203.0.113.22 (JP)", "203.0.113.53 (JP)", "192.0.2.53 (CN)")) {
+                assertTrue("$directory missing $detail", enabled.contains(detail))
+            }
+            val unverified = format(report.copy(fakeIp = report.fakeIp.copy(active = false, resolvedIps = emptyList())))
+            assertTrue(unverified.contains(strings.getValue("dns_leak_no_result")))
+            val stopped = format(report.copy(
+                serviceRunning = false, egressIp = null, proxyDns = null, systemDns = null,
+                verdict = LeakVerdict.DIRECT_NOT_RUNNING,
+            ))
+            assertTrue(stopped.contains(strings.getValue("dns_leak_verdict_not_running")))
+            assertFalse(Regex("%[0-9]+").containsMatchIn(stopped))
+            for (name in listOf("dns_leak_direct_egress", "dns_leak_direct_dns")) {
+                val label = strings.getValue(name).substringBefore('%').trim()
+                assertTrue(stopped.contains(label))
+                assertFalse(enabled.contains(label))
+            }
+        }
+    }
 
     @Test
     fun isFakeIpAddress_validatesExactV4AndV6Cidrs() {
@@ -102,6 +153,16 @@ class DnsLeakTesterTest {
     }
 
     @Test
+    fun evaluateLeakVerdict_requiresClassifiableSamples() {
+        val singapore = DnsResolverInfo("172.217.32.158", "Singapore - Google LLC")
+        val unknown = DnsResolverInfo("172.217.32.159", "Unknown")
+        assertEquals(LeakVerdict.INCONCLUSIVE, DnsLeakTester.evaluateLeakVerdict(true, null, singapore, null))
+        assertEquals(LeakVerdict.INCONCLUSIVE, DnsLeakTester.evaluateLeakVerdict(true, "SG", null, singapore))
+        assertEquals(LeakVerdict.INCONCLUSIVE, DnsLeakTester.evaluateLeakVerdict(true, "SG", singapore, unknown, true))
+        assertEquals(LeakVerdict.SAFE, DnsLeakTester.evaluateLeakVerdict(true, "SG", singapore, null, false))
+    }
+
+    @Test
     fun formatReport_explainsModesClearlyWithoutEmojis() {
         val proxyReportText = DnsLeakTester.formatReport(
             DnsLeakReport(
@@ -118,7 +179,7 @@ class DnsLeakTesterTest {
         assertTrue(proxyReportText.contains("仅代理模式无 TUN 虚拟网卡，不使用 Fake-IP"))
         assertTrue(proxyReportText.contains("18.138.184.7 (SG)"))
         assertTrue(proxyReportText.contains("172.217.32.158 (Singapore - Google LLC)"))
-        assertTrue(proxyReportText.contains("未发现 DNS 泄漏"))
+        assertTrue(proxyReportText.contains("在取得的样本中未发现明显 DNS 泄漏"))
         assertFalse("Diagnostic output must contain no surrogate emojis", proxyReportText.any { Character.isSurrogate(it) })
     }
 }

@@ -49,6 +49,7 @@ import io.nekohasekai.sagernet.widget.OutboundPreference
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import moe.matsuri.nb4a.ui.SimpleMenuPreference
+import moe.matsuri.nb4a.ui.TelegramGroupedPreferenceDecoration
 import java.util.Locale
 
 class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.layout_balancer_settings) {
@@ -682,7 +683,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
                 )
                 val res = BalancerMemberResolver.resolve(filterSpec)
                 ensureActive()
-                val summaryText = formatPreviewSummary(res, type)
+                val summaryText = formatPreviewSummary(res)
                 ensureActive()
                 onMainDispatcher {
                     lastTierCounts = res.tierCounts
@@ -716,7 +717,9 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
             } else {
                 localNodeListPref?.setTitle(R.string.balancer_node_order_title)
             }
-            localNodeListPref?.summary = formatNodeOrderSummary()
+            localNodeListPref?.summary = if (isFallback && proxyList.isNotEmpty()) {
+                getString(R.string.ui_primary_node, proxyList.first().displayName(), proxyList.size - 1)
+            } else formatNodeOrderSummary()
         }
         refreshNodeListFn = { syncNodeListUi() }
 
@@ -864,6 +867,11 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
             val mode = selectionOverride ?: DataStore.balancerSelectionMode
             val isFallback = mode == BalancerBean.SELECTION_FALLBACK
             val isPriority = mode == BalancerBean.SELECTION_PRIORITY
+            this@BalancerSettingsActivity.supportActionBar?.subtitle = getString(when {
+                isFallback -> R.string.balancer_selection_fallback
+                isPriority -> R.string.balancer_selection_priority
+                else -> R.string.balancer_selection_latency
+            })
             selectionModePref?.value = mode
             selectionModePref?.setSummary(
                 when {
@@ -1078,23 +1086,14 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
 
     private fun formatPreviewSummary(
         res: BalancerMemberResolver.ResolutionResult,
-        type: Int = DataStore.balancerType,
     ): String {
-        val resId = when (type) {
-            BalancerBean.TYPE_LIST -> R.string.balancer_preview_summary_list
-            BalancerBean.TYPE_MIXED -> R.string.balancer_preview_summary_mixed
-            else -> R.string.balancer_preview_summary
-        }
+        val passed = res.members.count { it.status == 1 && it.ping > 0 }
+        val failed = res.members.count { it.status == 2 || it.status == 3 }
         val base = if (res.matchedCandidateCount <= 0) {
             getString(R.string.balancer_match_summary_empty)
         } else {
-            val text = getString(
-                resId,
-                res.matchedCandidateCount,
-                res.availableCount,
-                res.totalCount,
-            )
-            if (type == BalancerBean.TYPE_MIXED) {
+            val text = getString(R.string.ui_pool_counts, res.totalCount, passed, res.totalCount - passed - failed, failed)
+            if (DataStore.balancerType == BalancerBean.TYPE_MIXED) {
                 text + getString(
                     R.string.balancer_preview_summary_mixed_extra,
                     res.groupMatchedCount,
@@ -1120,6 +1119,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
                 putExtra(BalancerNodeOrderActivity.EXTRA_TIERS_JSON, BalancerBean.tiersToJson(tiersList))
                 putExtra(BalancerNodeOrderActivity.EXTRA_EDITING_ID, DataStore.editingId)
                 putExtra(BalancerNodeOrderActivity.EXTRA_ALLOW_REORDER, allowReorder)
+                putExtra("showPrimaryNode", DataStore.balancerSelectionMode == BalancerBean.SELECTION_FALLBACK)
                 if (excludeIds.isNotEmpty()) {
                     putExtra(BalancerNodeOrderActivity.EXTRA_EXCLUDE_IDS, excludeIds)
                 }
@@ -1422,12 +1422,15 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
         legacyDropdownTouched = savedInstanceState?.getBoolean(STATE_LEGACY_TOUCHED, false) ?: false
         super.onCreate(savedInstanceState)
         // test5: title "策略组设置" — same as .85 (BalancerSettingsActivity
-        // :372 uses R.string.balancer_settings). The .24 "自动选择"
-        // (balancer_settings_autoselect) string is left defined but unused.
+        // :372 uses R.string.balancer_settings). Upstream v26.12.12 uses
+        // R.string.balancer ("策略组"); MyBox keeps the .85 title.
         supportActionBar?.setTitle(R.string.balancer_settings)
     }
 
     override fun PreferenceFragmentCompat.viewCreated(view: View, savedInstanceState: Bundle?) {
+        listView.addItemDecoration(
+            TelegramGroupedPreferenceDecoration(requireContext(), styleFormText = true)
+        )
         runOnDefaultDispatcher {
             reloadExplicitNodes()
         }

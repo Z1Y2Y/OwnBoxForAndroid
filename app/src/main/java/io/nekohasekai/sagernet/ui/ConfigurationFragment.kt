@@ -34,6 +34,7 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.util.SparseIntArray
 import android.util.TypedValue
 import androidx.appcompat.widget.ActionMenuView
 import androidx.appcompat.widget.PopupMenu
@@ -102,6 +103,7 @@ import io.nekohasekai.sagernet.databinding.LayoutProfileListBinding
 import io.nekohasekai.sagernet.databinding.LayoutProgressListBinding
 import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.internal.BalancerBean
+import io.nekohasekai.sagernet.fmt.internal.ChainBean
 import io.nekohasekai.sagernet.fmt.internal.NodeSearchMatcher
 import io.nekohasekai.sagernet.fmt.toUniversalLink
 import io.nekohasekai.sagernet.group.GroupUpdater
@@ -145,7 +147,11 @@ import io.nekohasekai.sagernet.ui.profile.TrojanSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.TuicSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.VMessSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.WireGuardSettingsActivity
+import io.nekohasekai.sagernet.utils.ChainDisplayHelper
+import io.nekohasekai.sagernet.widget.ChainDetailBottomSheet
 import io.nekohasekai.sagernet.widget.QRCodeDialog
+import io.nekohasekai.sagernet.widget.SmoothFastScrollMath
+import io.nekohasekai.sagernet.widget.SmoothFastScrollRecyclerView
 import io.nekohasekai.sagernet.widget.UndoSnackbarManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -753,7 +759,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     fun refreshAllGroupFragmentsCardStyle() {
         adapter.groupFragments.values.forEach { fragment ->
             if (fragment.isAdded && fragment.view != null) {
-                fragment.adapter?.notifyDataSetChanged()
+                fragment.refreshCardStyle()
             }
         }
     }
@@ -801,6 +807,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             if (adapter.groupList.size > position) {
                 val group = adapter.groupList[position]
                 adapter.selectedGroupIndex = position
+                activeLatencyTest?.scheduleSort()
                 updateToolbarMenuTitles()
                 if (currentSearchQuery.isNotEmpty() || (select && hideUnavailableInSelect)) {
                     getCurrentGroupFragment()?.adapter?.filter(currentSearchQuery)
@@ -821,6 +828,16 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
         }
+    }
+
+    internal fun canOpenDrawerFromList(x: Int, y: Int): Boolean {
+        if (!::groupPager.isInitialized || !groupPager.isShown || select || multiSelect ||
+            isReorderMode || isBatchMode || isSearchActive || currentSearchQuery.isNotBlank() ||
+            groupPager.currentItem != 0 || !groupPager.isUserInputEnabled ||
+            groupPager.scrollState != ViewPager2.SCROLL_STATE_IDLE) return false
+        val bounds = android.graphics.Rect()
+        return groupPager.getGlobalVisibleRect(bounds) && bounds.contains(x, y) &&
+            !(::tabLayout.isInitialized && tabLayout.getGlobalVisibleRect(bounds) && bounds.contains(x, y))
     }
 
     val isSearchActive: Boolean
@@ -978,9 +995,6 @@ class ConfigurationFragment @JvmOverloads constructor(
             tv.letterSpacing = -0.01f
             tv.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             tv.includeFontPadding = false
-            tv.setOnClickListener {
-                toolbar.performClick()
-            }
         }
 
         for (i in 0 until toolbar.childCount) {
@@ -1039,12 +1053,13 @@ class ConfigurationFragment @JvmOverloads constructor(
     private fun applyActionMenuSpacing(menuView: ActionMenuView) {
         if (isAdjustingMenuSpacing) return
         val iconFactor = UiScaleManager.toolbarIconFactor()
-        val minW = (dp2px(32) * iconFactor).toInt().coerceIn(dp2px(22), dp2px(44))
+        val preferredWidth = if (resources.configuration.screenWidthDp >= 390) 39 else 35
+        val minW = (dp2px(preferredWidth) * iconFactor).toInt().coerceIn(dp2px(28), dp2px(44))
         val gap = dp2px(2)
         val cardMargin = dp2px(8)
         val padH = dp2px(6)
         val endMargin = cardMargin + padH
-        val iconScale = 0.88f * iconFactor
+        val iconScale = 0.94f * iconFactor
 
         menuView.clipChildren = false
         menuView.clipToPadding = false
@@ -1339,6 +1354,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                         }
                         if (child.ellipsize != android.text.TextUtils.TruncateAt.END) {
                             child.ellipsize = android.text.TextUtils.TruncateAt.END
+                        }
+                        val maxLabelWidth = dp2px(136)
+                        if (child.maxWidth != maxLabelWidth) {
+                            child.maxWidth = maxLabelWidth
                         }
                         if (child.typeface !== targetTypeface) {
                             child.typeface = targetTypeface
@@ -1935,7 +1954,8 @@ class ConfigurationFragment @JvmOverloads constructor(
         @Suppress("DEPRECATION")
         tabLayout.setSelectedTabIndicatorHeight(metrics.indicatorHeightPx)
         tabLayout.setSelectedTabIndicatorColor(capsuleBg)
-        tabLayout.setTabTextColors(unselectedText, selectedText)
+        val selectedSurface = ColorUtils.compositeColors(capsuleBg, ctx.getColorAttr(com.google.android.material.R.attr.colorSurface))
+        tabLayout.setTabTextColors(unselectedText, Theme.resolveReadableThemeColor(ctx, selectedText, selectedSurface))
         tabLayout.tabRippleColor = android.content.res.ColorStateList.valueOf(Color.TRANSPARENT)
         tabCapsuleStyleKey = styleKey
     }
@@ -1963,6 +1983,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
         }
         val editText = searchView.findViewById<SearchView.SearchAutoComplete>(androidx.appcompat.R.id.search_src_text)
+        if (!select) searchView.queryHint = getString(R.string.ui_search_group)
         editText?.setTextColor(textColor)
         editText?.setHintTextColor(hintColor)
         editText?.imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_FULLSCREEN
@@ -1980,10 +2001,10 @@ class ConfigurationFragment @JvmOverloads constructor(
         val closeBtn = searchView.findViewById<ImageView>(androidx.appcompat.R.id.search_close_btn)
         closeBtn?.setColorFilter(iconColor)
 
-        // Ensure close button stays visible while search is active
+        // The toolbar back action exits search. Show clear only for an actual query.
         editText?.addTextChangedListener {
             if (!searchView.isIconified) {
-                closeBtn?.visibility = View.VISIBLE
+                closeBtn?.isVisible = !editText?.text.isNullOrEmpty()
             }
         }
 
@@ -1997,7 +2018,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 updateToolbarMenuTitles()
                 closeBtn.post {
                     if (!searchView.isIconified) {
-                        closeBtn.visibility = View.VISIBLE
+                        closeBtn.isVisible = !editText?.text.isNullOrEmpty()
                     }
                 }
             } else {
@@ -2276,7 +2297,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
                 val editText = searchView.findViewById<SearchView.SearchAutoComplete>(androidx.appcompat.R.id.search_src_text)
                 val closeBtn = searchView.findViewById<ImageView>(androidx.appcompat.R.id.search_close_btn)
-                closeBtn?.visibility = View.VISIBLE
+                closeBtn?.isVisible = !editText?.text.isNullOrEmpty()
                 showSoftKeyboard(editText)
             }
 
@@ -2411,10 +2432,6 @@ class ConfigurationFragment @JvmOverloads constructor(
             afterLayout = true,
         )
 
-        toolbar.setOnClickListener {
-            locateActiveProfile()
-        }
-
         DataStore.profileCacheStore.registerChangeListener(this)
         DataStore.configurationStore.registerChangeListener(this)
     }
@@ -2513,6 +2530,18 @@ class ConfigurationFragment @JvmOverloads constructor(
                 adapter.groupFragments.values.forEach { it.adapter?.reloadProfiles() }
             } else if (key == "activeLeafProfileName" || key == "activeBalancerId") {
                 refreshProfileState()
+                val activeIds = setOf(
+                    currentProfileSnapshot,
+                    selectedProxySnapshot,
+                    DataStore.activeBalancerId,
+                ).filter { it > 0L }.toSet()
+                if (activeIds.isNotEmpty() && ::adapter.isInitialized) {
+                    adapter.groupFragments.values.forEach { it.adapter?.refreshProfileState(activeIds) }
+                }
+            } else if (key == Key.SHOW_CHAIN_SUMMARY || key == Key.SHOW_BALANCER_SUMMARY) {
+                if (::adapter.isInitialized) {
+                    adapter.groupFragments.values.forEach { it.adapter?.notifyDataSetChanged() }
+                }
             }
         }
     }
@@ -2598,7 +2627,8 @@ class ConfigurationFragment @JvmOverloads constructor(
             speedTestNotification = null
             speedTestDialog?.show()
         }
-        refreshStrategyStatus()
+        // The desktop picker can change the selection while this list is paused.
+        refreshProfileState()
         startStrategyTicker()
     }
 
@@ -2783,7 +2813,12 @@ class ConfigurationFragment @JvmOverloads constructor(
         if (currentFrag.proxyGroup.order != GroupOrder.ORIGIN) {
             currentFrag.proxyGroup.order = GroupOrder.ORIGIN
             runOnDefaultDispatcher {
-                GroupManager.updateGroup(currentFrag.proxyGroup)
+                val latest = SagerDatabase.groupDao.getById(currentFrag.proxyGroup.id) ?: currentFrag.proxyGroup
+                latest.order = GroupOrder.ORIGIN
+                GroupManager.updateGroup(latest)
+                onMainDispatcher {
+                    currentFrag.proxyGroup = latest
+                }
             }
         }
 
@@ -2896,9 +2931,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                         proxyEntity.userOrder = (index + 1).toLong()
                         SagerDatabase.proxyDao.updateProxy(proxyEntity)
                     }
-                    currentFrag.proxyGroup.order = GroupOrder.ORIGIN
-                    GroupManager.updateGroup(currentFrag.proxyGroup)
+                    val latest = SagerDatabase.groupDao.getById(currentFrag.proxyGroup.id) ?: currentFrag.proxyGroup
+                    latest.order = GroupOrder.ORIGIN
+                    GroupManager.updateGroup(latest)
                     onMainDispatcher {
+                        currentFrag.proxyGroup = latest
                         ad.reloadProfiles()
                         if (isReorderMode) {
                             exitReorderMode(save = true)
@@ -4247,7 +4284,63 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    inner class TestDialog {
+    private var activeLatencyTest: TestDialog? = null
+
+    inner class TestDialog(private val groupId: Long) {
+        private val order = LiveLatencyOrder()
+        private var pendingSort: Job? = null
+        private var resultsChanged = false
+
+        init {
+            activeLatencyTest = this
+        }
+
+        // Test results arrive on the main dispatcher. Coalesce them without waiting
+        // for a quiet period, even when workers are continuously completing.
+        fun scheduleSort() {
+            if (activeLatencyTest !== this || dialogStatus.get() == 2) return
+            resultsChanged = true
+            if (pendingSort?.isActive == true) return
+            val owner = viewLifecycleOwnerLiveData.value ?: return
+            pendingSort = owner.lifecycleScope.launch {
+                while (resultsChanged && isActive) {
+                    delay(500)
+                    val page = getCurrentGroupFragment() ?: break
+                    if (!page.isAdded || page.view == null) break
+                    if (page.proxyGroup.id != groupId && !page.isAllGroupsTab &&
+                        groupId != ALL_GROUPS_SENTINEL_ID) break
+                    val list = page.adapter ?: break
+                    if (!list.usesDelayOrder()) break
+                    if (!page.canReorderAfterTest()) continue
+                    resultsChanged = false
+                    if (!list.applyLiveOrder(order.snapshot())) resultsChanged = true
+                }
+            }
+        }
+
+        fun finish(mainJob: Job, dialog: AlertDialog) {
+            if (dialogStatus.getAndSet(2) == 2) return
+            pendingSort?.cancel()
+            activeLatencyTest = null
+            dialog.dismiss()
+            mainJob.cancel()
+            runOnMainDispatcher {
+                try {
+                    mainJob.join()
+                    if (!isAdded || view == null || !::adapter.isInitialized) return@runOnMainDispatcher
+                    // Use the group that started the test, even after switching tabs.
+                    adapter.groupFragments.values.toList().forEach { page ->
+                        if (page.isAdded && page.view != null && (groupId == ALL_GROUPS_SENTINEL_ID ||
+                                page.isAllGroupsTab || page.proxyGroup.id == groupId)) {
+                            page.adapter?.reloadProfiles(afterLatencyTest = true)
+                        }
+                    }
+                } finally {
+                    DataStore.runningTest = false
+                }
+            }
+        }
+
         val binding = LayoutProgressListBinding.inflate(layoutInflater).apply {
             nowTesting.text = getString(R.string.connection_test_testing)
         }
@@ -4266,15 +4359,14 @@ class ConfigurationFragment @JvmOverloads constructor(
         val dialogStatus = AtomicInteger(0) // 1: hidden 2: cancelled
         var notification: ConnectionTestNotification? = null
 
-        val results: MutableSet<ProxyEntity> = ConcurrentHashMap.newKeySet()
         var proxyN = 0
         val finishedN = AtomicInteger(0)
 
         fun update(profile: ProxyEntity) {
-            if (dialogStatus.get() != 2) {
-                results.add(profile)
-            }
             runOnMainDispatcher {
+                if (dialogStatus.get() == 2) return@runOnMainDispatcher
+                order.record(profile.id, profile.status, profile.ping)
+                scheduleSort()
                 val context = context ?: return@runOnMainDispatcher
                 val progress = finishedN.addAndGet(1)
                 val status = dialogStatus.get()
@@ -4345,12 +4437,12 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     fun urlTestSingle(profile: ProxyEntity) {
         val targetUrl = DataStore.groupUrlTestUrl(profile.groupId).takeIf { it.isNotBlank() } ?: DataStore.connectionTestURL
+        val urlTest = UrlTest(targetUrl, (activity as? MainActivity)?.connection?.service)
         runOnDefaultDispatcher {
             profile.status = 0
             ProfileManager.postUpdate(profile, false)
             try {
-                val urlTest = UrlTest(targetUrl)
-                val result = kotlinx.coroutines.withTimeoutOrNull(DataStore.connectionTestTimeout * 2 + 2500L) {
+                val result = kotlinx.coroutines.withTimeoutOrNull(urlTest.totalTimeoutMillis(profile)) {
                     urlTest.doTest(profile)
                 } ?: throw java.util.concurrent.TimeoutException("URL test timeout")
                 profile.status = 1
@@ -4366,6 +4458,9 @@ class ConfigurationFragment @JvmOverloads constructor(
             try {
                 SagerDatabase.proxyDao.updatePingResult(profile.id, profile.status, profile.ping, profile.error)
                 DataStore.recordProfileTestTimestamp(profile.id)
+                if (profile.id == DataStore.selectedProxy) {
+                    io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application)
+                }
                 ProfileManager.postUpdate(profile, false)
             } catch (e: Exception) {
                 Logs.w(e)
@@ -4376,14 +4471,15 @@ class ConfigurationFragment @JvmOverloads constructor(
     @OptIn(DelicateCoroutinesApi::class)
     fun urlTest(targetProfileIds: Set<Long>? = null) {
         if (DataStore.runningTest) return else DataStore.runningTest = true
-        val test = TestDialog()
-        val dialog = test.builder.show()
-        val testJobs = mutableListOf<Job>()
         val isAll = isCurrentAllGroups()
         val group = DataStore.currentGroup()
+        val test = TestDialog(if (isAll) ALL_GROUPS_SENTINEL_ID else group.id)
+        val dialog = test.builder.show()
+        val testJobs = mutableListOf<Job>()
         val baseName = if (isAll) getString(R.string.group_tab_all) else group.displayName()
         val displayName = if (targetProfileIds != null) "$baseName (${targetProfileIds.size})" else baseName
         val targetUrl = if (isAll) DataStore.connectionTestURL else DataStore.groupUrlTestUrl(group.id)
+        val service = (activity as? MainActivity)?.connection?.service
         Logs.d(
             "URLTestTrace batch=start isAll=$isAll groupId=${group.id} group=${group.name} " +
                     "concurrent=${DataStore.connectionTestConcurrent} timeout=${DataStore.connectionTestTimeout}ms " +
@@ -4408,7 +4504,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             Logs.d("URLTestTrace batch=loaded profiles=${profilesList.size}")
             repeat(DataStore.connectionTestConcurrent) { workerId ->
                 testJobs.add(launch(Dispatchers.IO) {
-                    val urlTest = UrlTest(targetUrl) // note: this is NOT in bg process
+                    val urlTest = UrlTest(targetUrl, service)
                     while (isActive) {
                         val profile = profiles.poll() ?: break
                         profile.status = 0
@@ -4418,7 +4514,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         )
 
                         try {
-                            val result = kotlinx.coroutines.withTimeoutOrNull(DataStore.connectionTestTimeout * 2 + 2500L) {
+                            val result = kotlinx.coroutines.withTimeoutOrNull(urlTest.totalTimeoutMillis(profile)) {
                                 urlTest.doTest(profile)
                             } ?: throw java.util.concurrent.TimeoutException("URL test timeout")
                             profile.status = 1
@@ -4428,6 +4524,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                         } catch (e: PluginManager.PluginNotFoundException) {
                             profile.status = 2
                             profile.error = e.readableMessage
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             profile.status = 3
                             profile.error = e.readableMessage
@@ -4437,9 +4535,13 @@ class ConfigurationFragment @JvmOverloads constructor(
                             )
                         }
 
+                        if (!isActive) break
                         try {
                             SagerDatabase.proxyDao.updatePingResult(profile.id, profile.status, profile.ping, profile.error)
                             DataStore.recordProfileTestTimestamp(profile.id)
+                            if (profile.id == DataStore.selectedProxy) {
+                                io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application)
+                            }
                             ProfileManager.postUpdate(profile, false)
                         } catch (e: Exception) {
                             Logs.w(e)
@@ -4457,25 +4559,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 test.cancel()
             }
         }
-        test.cancel = {
-            test.dialogStatus.set(2)
-            dialog.dismiss()
-            runOnDefaultDispatcher {
-                mainJob.cancel()
-                testJobs.forEach { it.cancel() }
-                if (isAll) {
-                    onMainDispatcher {
-                        adapter.groupFragments.values.forEach { it.adapter?.reloadProfiles() }
-                    }
-                } else {
-                    GroupManager.postReload(DataStore.currentGroupId())
-                    onMainDispatcher {
-                        getCurrentGroupFragment()?.adapter?.reloadProfiles()
-                    }
-                }
-                DataStore.runningTest = false
-            }
-        }
+        test.cancel = { test.finish(mainJob, dialog) }
         test.minimize = {
             test.dialogStatus.set(1)
             test.notification = ConnectionTestNotification(
@@ -4483,20 +4567,22 @@ class ConfigurationFragment @JvmOverloads constructor(
                 "[$displayName] ${getString(R.string.connection_test)}"
             )
             dialog.hide()
+            test.scheduleSort()
         }
     }
 
     @OptIn(DelicateCoroutinesApi::class)
     fun tcpPingTest(targetProfileIds: Set<Long>? = null) {
         if (DataStore.runningTest) return else DataStore.runningTest = true
-        val test = TestDialog()
-        val dialog = test.builder.show()
-        val testJobs = mutableListOf<Job>()
         val isAll = isCurrentAllGroups()
         val group = DataStore.currentGroup()
+        val test = TestDialog(if (isAll) ALL_GROUPS_SENTINEL_ID else group.id)
+        val dialog = test.builder.show()
+        val testJobs = mutableListOf<Job>()
         val baseName = if (isAll) getString(R.string.group_tab_all) else group.displayName()
         val displayName = if (targetProfileIds != null) "$baseName (${targetProfileIds.size})" else baseName
         Logs.d("TcpPingTrace batch=start isAll=$isAll groupId=${group.id} group=${group.name} targetProfiles=${targetProfileIds?.size}")
+        val tcpPing = io.nekohasekai.sagernet.bg.proto.TcpPing((activity as? MainActivity)?.connection?.service)
 
         val mainJob = runOnDefaultDispatcher {
             val allList = if (isAll) {
@@ -4511,29 +4597,34 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
             test.proxyN = profilesList.size
             val profiles = ConcurrentLinkedQueue(profilesList)
-            val tcpPing = io.nekohasekai.sagernet.bg.proto.TcpPing()
             repeat(DataStore.connectionTestConcurrent) { workerId ->
                 testJobs.add(launch(Dispatchers.IO) {
                     while (isActive) {
                         val profile = profiles.poll() ?: break
                         profile.status = 0
                         try {
-                            val result = kotlinx.coroutines.withTimeoutOrNull(DataStore.connectionTestTimeout + 1500L) {
+                            val result = kotlinx.coroutines.withTimeoutOrNull(tcpPing.totalTimeoutMillis(profile)) {
                                 tcpPing.doTest(profile)
                             } ?: throw java.util.concurrent.TimeoutException("TCP ping timeout")
                             profile.status = 1
                             profile.ping = result
                             profile.error = null
                             Logs.d("TcpPing ${profile.displayName()}: done, ping=${result}ms")
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             profile.status = 3
                             profile.error = e.readableMessage
                             Logs.w("TcpPing ${profile.displayName()} failed error=${e.readableMessage}")
                         }
 
+                        if (!isActive) break
                         try {
                             SagerDatabase.proxyDao.updatePingResult(profile.id, profile.status, profile.ping, profile.error)
                             DataStore.recordProfileTestTimestamp(profile.id)
+                            if (profile.id == DataStore.selectedProxy) {
+                                io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application)
+                            }
                             ProfileManager.postUpdate(profile, false)
                         } catch (e: Exception) {
                             Logs.w(e)
@@ -4551,25 +4642,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 test.cancel()
             }
         }
-        test.cancel = {
-            test.dialogStatus.set(2)
-            dialog.dismiss()
-            runOnDefaultDispatcher {
-                mainJob.cancel()
-                testJobs.forEach { it.cancel() }
-                if (isAll) {
-                    onMainDispatcher {
-                        adapter.groupFragments.values.forEach { it.adapter?.reloadProfiles() }
-                    }
-                } else {
-                    GroupManager.postReload(DataStore.currentGroupId())
-                    onMainDispatcher {
-                        getCurrentGroupFragment()?.adapter?.reloadProfiles()
-                    }
-                }
-                DataStore.runningTest = false
-            }
-        }
+        test.cancel = { test.finish(mainJob, dialog) }
         test.minimize = {
             test.dialogStatus.set(1)
             test.notification = ConnectionTestNotification(
@@ -4577,6 +4650,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 "[$displayName] TCP Ping"
             )
             dialog.hide()
+            test.scheduleSort()
         }
     }
 
@@ -5080,7 +5154,95 @@ class ConfigurationFragment @JvmOverloads constructor(
             })
             itemTouchHelper.attachToRecyclerView(configurationListView)
         }
-        lateinit var configurationListView: RecyclerView
+        lateinit var configurationListView: SmoothFastScrollRecyclerView
+
+        private data class ProfileRenderSnapshot(
+            val compactProfileRows: Boolean,
+            val profileViewMode: Int,
+            val groupLayoutMode: Int,
+            val profileCardStyle: Int,
+            val profileCardFactor: Float,
+            val showBalancerSummary: Boolean,
+            val showChainSummary: Boolean,
+            val surfaceColor: Int,
+            val primaryColor: Int,
+            val secondaryTextColor: Int,
+            val greenColor: Int,
+            val redColor: Int,
+            val amberColor: Int,
+            val softStrokeColor: Int,
+            val selectedStrokeWidthPx: Int,
+            val unselectedStrokeWidthPx: Int,
+            val classicElevationPx: Float,
+            val density: Float,
+            val dp1: Int,
+            val dp2: Int,
+            val dp4: Int,
+            val dp6: Int,
+            val dp8: Int,
+            val dp10: Int,
+            val dp12: Int,
+            val checkPadPx: Int,
+            val checkStrokePx: Int,
+        )
+
+        private var renderSnapshot: ProfileRenderSnapshot? = null
+        private val protocolColorCache = SparseIntArray()
+
+        private fun refreshRenderSnapshot(ctx: Context? = context): ProfileRenderSnapshot? {
+            val safeCtx = ctx ?: return renderSnapshot
+            val density = safeCtx.resources.displayMetrics.density
+            fun d(dp: Int) = (dp * density).toInt()
+            val snapshot = ProfileRenderSnapshot(
+                compactProfileRows = DataStore.compactProfileRows,
+                profileViewMode = DataStore.profileViewMode,
+                groupLayoutMode = DataStore.groupLayoutMode,
+                profileCardStyle = DataStore.profileCardStyle,
+                profileCardFactor = UiScaleManager.profileCardFactor(),
+                showBalancerSummary = DataStore.showBalancerSummary,
+                showChainSummary = DataStore.showChainSummary,
+                surfaceColor = safeCtx.getColorAttr(R.attr.colorSurface),
+                primaryColor = safeCtx.getColorAttr(R.attr.colorPrimary),
+                secondaryTextColor = safeCtx.getColorAttr(android.R.attr.textColorSecondary),
+                greenColor = safeCtx.getColour(R.color.material_green_500),
+                redColor = safeCtx.getColour(R.color.material_red_500),
+                amberColor = Color.parseColor("#FFA000"),
+                softStrokeColor = when {
+                    Theme.isBlackTheme(safeCtx) || Theme.usingNightMode(safeCtx) -> Color.parseColor("#18FFFFFF")
+                    Theme.isWhiteTheme(safeCtx) -> Color.parseColor("#14000000")
+                    else -> Color.parseColor("#0F000000")
+                },
+                selectedStrokeWidthPx = safeCtx.resources.getDimensionPixelSize(R.dimen.card_stroke_width_selected),
+                unselectedStrokeWidthPx = (0.7f * density).toInt().coerceAtLeast(1),
+                classicElevationPx = safeCtx.resources.getDimension(R.dimen.profile_card_elevation_classic),
+                density = density,
+                dp1 = d(1),
+                dp2 = d(2),
+                dp4 = d(4),
+                dp6 = d(6),
+                dp8 = d(8),
+                dp10 = d(10),
+                dp12 = d(12),
+                checkPadPx = (3f * density + 0.5f).toInt(),
+                checkStrokePx = (1.5f * density + 0.5f).toInt().coerceAtLeast(1),
+            )
+            renderSnapshot = snapshot
+            protocolColorCache.clear()
+            return snapshot
+        }
+
+        private fun getCachedProtocolColor(ctx: Context, type: Int): Int {
+            val idx = protocolColorCache.indexOfKey(type)
+            if (idx >= 0) return protocolColorCache.valueAt(idx)
+            val resolved = ctx.getProtocolColor(type)
+            protocolColorCache.put(type, resolved)
+            return resolved
+        }
+
+        fun refreshCardStyle() {
+            refreshRenderSnapshot()
+            adapter?.notifyDataSetChanged()
+        }
 
         val select by lazy {
             try {
@@ -5105,10 +5267,14 @@ class ConfigurationFragment @JvmOverloads constructor(
             super.onResume()
 
             if (::configurationListView.isInitialized) {
-                if (lastCompactProfileRows != null && lastCompactProfileRows != DataStore.compactProfileRows) {
+                val prevCompact = renderSnapshot?.compactProfileRows
+                val snap = refreshRenderSnapshot()
+                if (lastCompactProfileRows != null && lastCompactProfileRows != (snap?.compactProfileRows ?: DataStore.compactProfileRows)) {
                     configurationListView.adapter = adapter
+                } else if (prevCompact != null) {
+                    adapter?.notifyDataSetChanged()
                 }
-                lastCompactProfileRows = DataStore.compactProfileRows
+                lastCompactProfileRows = snap?.compactProfileRows ?: DataStore.compactProfileRows
                 if (adapter?.hasLoadedOnce == false && adapter?.hasTriggeredLoad == false) {
                     adapter?.reloadProfiles()
                 }
@@ -5160,10 +5326,18 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val needUpdateDb = proxyGroup.order != order
                     proxyGroup.order = order
                     runOnDefaultDispatcher {
-                        if (needUpdateDb) {
-                            GroupManager.updateGroup(proxyGroup)
+                        val latest = if (needUpdateDb) {
+                            (SagerDatabase.groupDao.getById(proxyGroup.id) ?: proxyGroup).also {
+                                it.order = order
+                                GroupManager.updateGroup(it)
+                            }
+                        } else {
+                            null
                         }
                         onMainDispatcher {
+                            if (latest != null) {
+                                proxyGroup = latest
+                            }
                             adapter?.reloadProfiles()
                         }
                     }
@@ -5276,7 +5450,8 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         private fun setupLayoutManager() {
-            layoutManager = if (DataStore.groupLayoutMode == 1) {
+            val mode = renderSnapshot?.groupLayoutMode ?: DataStore.groupLayoutMode
+            layoutManager = if (mode == 1) {
                 FixedGridLayoutManager(configurationListView, 2)
             } else {
                 FixedLinearLayoutManager(configurationListView)
@@ -5284,6 +5459,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
         
         fun switchLayoutMode() {
+            refreshRenderSnapshot()
             setupLayoutManager()
             configurationListView.layoutManager = layoutManager
             
@@ -5310,7 +5486,9 @@ class ConfigurationFragment @JvmOverloads constructor(
             if (!::proxyGroup.isInitialized) return
 
             configurationListView = view.findViewById(R.id.configuration_list)
+            refreshRenderSnapshot(view.context)
             configurationListView.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            configurationListView.setHasFixedSize(true)
             setupLayoutManager()
             configurationListView.layoutManager = layoutManager
             adapter = ConfigurationAdapter()
@@ -5338,6 +5516,16 @@ class ConfigurationFragment @JvmOverloads constructor(
             view.findViewById<View>(R.id.btn_empty_clear_search)?.setOnClickListener {
                 (parentFragment as? ConfigurationFragment)?.clearSelectSearchQuery()
             }
+            view.findViewById<View>(R.id.btn_empty_import_sub)?.setOnClickListener {
+                startActivity(Intent(requireContext(), GroupSettingsActivity::class.java))
+            }
+            view.findViewById<View>(R.id.btn_empty_add_node)?.setOnClickListener {
+                val pf = parentFragment as? ConfigurationFragment ?: return@setOnClickListener
+                if (pf.isToolbarInitialized) {
+                    pf.toolbar.findViewById<View>(R.id.action_add)?.performClick()
+                        ?: pf.toolbar.menu.performIdentifierAction(R.id.action_add, 0)
+                }
+            }
 
             if (!select) {
                 undoManager = UndoSnackbarManager(activity as MainActivity, adapter!!)
@@ -5354,18 +5542,22 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         fun updateEmptySearchState() {
             val root = view ?: return
-            val emptyContainer = root.findViewById<View>(R.id.empty_search_container) ?: return
+            val emptyContainer = root.findViewById<View>(R.id.empty_search_container)
+            val emptyProfilesContainer = root.findViewById<View>(R.id.empty_profiles_container)
             val ad = adapter
             if (ad == null || !ad.hasLoadedOnce) {
-                emptyContainer.isGone = true
+                emptyContainer?.isGone = true
+                emptyProfilesContainer?.isGone = true
                 return
             }
             val pf = parentFragment as? ConfigurationFragment ?: return
             val query = pf.currentSearchQuery.trim()
-            val showEmpty = ad.configurationIdList.isEmpty() && (query.isNotEmpty() || (select && pf.hideUnavailableInSelect))
-            emptyContainer.isVisible = showEmpty
-            configurationListView.isVisible = !showEmpty
-            if (showEmpty) {
+            val showSearchEmpty = ad.configurationIdList.isEmpty() && (query.isNotEmpty() || (select && pf.hideUnavailableInSelect))
+            val showProfileEmpty = !select && !showSearchEmpty && ad.configurationIdList.isEmpty()
+            emptyContainer?.isVisible = showSearchEmpty
+            emptyProfilesContainer?.isVisible = showProfileEmpty
+            configurationListView.isVisible = !(showSearchEmpty || showProfileEmpty)
+            if (showSearchEmpty) {
                 val emptyText = root.findViewById<TextView>(R.id.empty_search_text)
                 val clearBtn = root.findViewById<View>(R.id.btn_empty_clear_search)
                 if (query.isNotEmpty()) {
@@ -5750,7 +5942,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
 
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                    if (dy != 0) notifyListState(dy, touch = dragging)
+                    if (dy != 0 && !(recyclerView as? SmoothFastScrollRecyclerView)?.isFastScrolling.let { it == true }) {
+                        notifyListState(dy, touch = dragging)
+                    }
                 }
             })
 
@@ -5796,6 +5990,18 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         private var activeNodePopupMenu: PopupMenu? = null
 
+        fun canReorderAfterTest(): Boolean {
+            val parent = parentFragment as? ConfigurationFragment ?: return false
+            if (!::configurationListView.isInitialized || parent.isReorderMode ||
+                parent.isUserInteractingWithPager || activeNodePopupMenu != null) return false
+            return with(configurationListView) {
+                !hasActiveTouch && !isFastScrolling && !isComputingLayout &&
+                    scrollState == RecyclerView.SCROLL_STATE_IDLE &&
+                    (!isShown || !isResumed || hasWindowFocus() ||
+                        parent.activeLatencyTest?.dialogStatus?.get() == 0)
+            }
+        }
+
         override fun onDestroyView() {
             subscriptionCardGeneration.incrementAndGet()
             btnUpdateResetRunnable?.let { r ->
@@ -5825,7 +6031,23 @@ class ConfigurationFragment @JvmOverloads constructor(
         inner class ConfigurationAdapter : RecyclerView.Adapter<ConfigurationHolder>(),
             ProfileManager.Listener,
             GroupManager.Listener,
-            UndoSnackbarManager.Interface<ProxyEntity> {
+            UndoSnackbarManager.Interface<ProxyEntity>,
+            SmoothFastScrollRecyclerView.PopupTextProvider {
+
+            @Volatile
+            private var cachedGroupOrder: Int = GroupOrder.ORIGIN
+
+            override fun getPopupText(position: Int, itemCount: Int): String {
+                val id = configurationIdList.getOrNull(position) ?: return ""
+                val entity = configurationList[id]
+                val order = if (isAllGroupsTab) cachedGroupOrder else proxyGroup.order
+                return SmoothFastScrollMath.formatProfilePopupText(
+                    position = position,
+                    itemCount = itemCount,
+                    sortByName = (order == GroupOrder.BY_NAME),
+                    displayName = entity?.displayName(),
+                )
+            }
 
             init {
                 setHasStableIds(true)
@@ -5834,6 +6056,10 @@ class ConfigurationFragment @JvmOverloads constructor(
             var configurationIdList: MutableList<Long> = mutableListOf()
             val allConfigurationIdList: MutableList<Long> = mutableListOf()
             val configurationList = HashMap<Long, ProxyEntity>()
+            private val chainSnapshotCache = ConcurrentHashMap<Long, ChainDisplayHelper.ChainSnapshot>()
+            private val chainDepsByChainId = ConcurrentHashMap<Long, Set<Long>>()
+            private val chainReverseDeps = ConcurrentHashMap<Long, MutableSet<Long>>()
+            private val chainDepsLock = Any()
             private val pendingTrafficUpdates = HashSet<Long>()
             private val profileStatePayload = Any()
 
@@ -5880,8 +6106,167 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             private fun getItemAt(index: Int) = getItem(configurationIdList[index])
 
+            private fun rebuildChainReverseDeps() {
+                synchronized(chainDepsLock) {
+                    chainReverseDeps.clear()
+                    for ((chainId, deps) in chainDepsByChainId) {
+                        for (depId in deps) {
+                            chainReverseDeps.getOrPut(depId) { HashSet() }.add(chainId)
+                        }
+                    }
+                }
+            }
+
+            private fun buildChainSnapshotsOffMain(
+                chains: List<ProxyEntity>,
+                groupNames: Map<Long, String>,
+            ): Pair<Map<Long, ChainDisplayHelper.ChainSnapshot>, Map<Long, Set<Long>>> {
+                if (chains.isEmpty()) return emptyMap<Long, ChainDisplayHelper.ChainSnapshot>() to emptyMap()
+
+                val chainPairs = chains.map { chain ->
+                    val proxies = chain.chainBean?.proxies
+                        ?: (chain.requireBean() as? ChainBean)?.proxies
+                        ?: emptyList()
+                    chain.id to proxies
+                }
+
+                val nodeMap = ChainDisplayHelper.collectReferencedIds(
+                    chains = chainPairs,
+                ) { batchIds ->
+                    val fetched = ArrayList<ProxyEntity>()
+                    batchIds.distinct().chunked(500).forEach { chunk ->
+                        runCatching { fetched.addAll(SagerDatabase.proxyDao.getEntities(chunk)) }
+                    }
+                    fetched.associate { entity ->
+                        val nested = if (entity.type == ProxyEntity.TYPE_CHAIN) {
+                            entity.chainBean?.proxies ?: (entity.requireBean() as? ChainBean)?.proxies
+                        } else {
+                            null
+                        }
+                        entity.id to ChainDisplayHelper.ChainNodeMeta(
+                            id = entity.id,
+                            name = entity.displayName(),
+                            type = entity.type,
+                            protocolLabel = entity.displayType(),
+                            groupId = entity.groupId,
+                            groupName = groupNames[entity.groupId].orEmpty(),
+                            ping = entity.ping,
+                            status = entity.status,
+                            nestedChainProxies = nested,
+                        )
+                    }
+                }
+
+                val missingLabel = app.getString(R.string.chain_hop_missing)
+                val cycleLabel = app.getString(R.string.chain_hop_cycle)
+                val snapshots = HashMap<Long, ChainDisplayHelper.ChainSnapshot>(chainPairs.size)
+                val depsByChain = HashMap<Long, Set<Long>>(chainPairs.size)
+
+                for ((chainId, rawIds) in chainPairs) {
+                    val snapshot = ChainDisplayHelper.resolveHops(
+                        chainId = chainId,
+                        rawProxyIds = rawIds,
+                        nodeLookup = { nodeMap[it] },
+                        balancerTypeInt = ProxyEntity.TYPE_BALANCER,
+                        chainTypeInt = ProxyEntity.TYPE_CHAIN,
+                        missingLabel = missingLabel,
+                        cycleLabel = cycleLabel,
+                    )
+                    snapshots[chainId] = snapshot
+                    depsByChain[chainId] = ChainDisplayHelper.collectDependencyIds(
+                        chainId = chainId,
+                        rawProxyIds = rawIds,
+                        nodeLookup = { nodeMap[it] },
+                        chainTypeInt = ProxyEntity.TYPE_CHAIN,
+                    )
+                }
+
+                return snapshots to depsByChain
+            }
+
+            private fun refreshChainSnapshotsAsync(targetChainIds: Set<Long>) {
+                if (targetChainIds.isEmpty()) return
+                val pf = parentFragment as? ConfigurationFragment
+                val groupNamesSnapshot = HashMap(pf?.groupNameMap.orEmpty())
+                runOnDefaultDispatcher {
+                    val fetchedChains = ArrayList<ProxyEntity>()
+                    targetChainIds.filter { it > 0L }.distinct().chunked(500).forEach { chunk ->
+                        runCatching { fetchedChains.addAll(SagerDatabase.proxyDao.getEntities(chunk)) }
+                    }
+                    val existingChains = fetchedChains.filter { it.type == ProxyEntity.TYPE_CHAIN }
+
+                    val effectiveGroupNames = if (groupNamesSnapshot.isNotEmpty()) {
+                        groupNamesSnapshot
+                    } else {
+                        runCatching {
+                            SagerDatabase.groupDao.allGroups().associate { it.id to it.displayName() }
+                        }.getOrDefault(emptyMap())
+                    }
+                    val (updatedSnapshots, updatedDepsByChain) = buildChainSnapshotsOffMain(
+                        existingChains,
+                        effectiveGroupNames,
+                    )
+
+                    val removedIds = targetChainIds - updatedSnapshots.keys
+                    for (removedId in removedIds) {
+                        chainSnapshotCache.remove(removedId)
+                        chainDepsByChainId.remove(removedId)
+                    }
+                    chainSnapshotCache.putAll(updatedSnapshots)
+                    chainDepsByChainId.putAll(updatedDepsByChain)
+                    rebuildChainReverseDeps()
+
+                    if (updatedSnapshots.isEmpty()) return@runOnDefaultDispatcher
+
+                    onMainDispatcher {
+                        if (!isAdded || view == null || !::configurationListView.isInitialized) {
+                            return@onMainDispatcher
+                        }
+                        for (chainId in updatedSnapshots.keys) {
+                            val index = configurationIdList.indexOf(chainId)
+                            if (index >= 0) {
+                                notifyItemChanged(index)
+                                refreshSameRowNeighbours(index)
+                            }
+                        }
+                    }
+                }
+            }
+
+            fun resolveChainDisplay(p: ProxyEntity): String {
+                if (!(renderSnapshot?.showChainSummary ?: DataStore.showChainSummary)) return ""
+                val baseSnapshot = chainSnapshotCache[p.id] ?: return ""
+
+                val pf = parentFragment as? ConfigurationFragment
+                val isSelected = pf?.isSelectedProfile(p.id) == true
+                val isConnected = DataStore.serviceState.started && (
+                    p.id == DataStore.activeBalancerId ||
+                    p.id == DataStore.currentProfile ||
+                    p.id == DataStore.selectedProxy ||
+                    (isSelected && pf?.isCurrentProfile(p.id) == true)
+                )
+
+                val effectiveSnapshot = if (isConnected && baseSnapshot.hops.any { it.isBalancer }) {
+                    val activeBalancerId = DataStore.activeBalancerId
+                    val liveLeaf = DataStore.activeLeafProfileName.takeIf { it.isNotBlank() }
+                        ?: ActiveOutboundTracker.activeLeafProfileName.takeIf { it.isNotBlank() }
+                    ChainDisplayHelper.withActiveBalancerLeaf(baseSnapshot) { balancerId ->
+                        if (activeBalancerId == 0L || activeBalancerId == balancerId) liveLeaf else null
+                    }
+                } else {
+                    baseSnapshot
+                }
+
+                val isNarrow = layoutManager is FixedGridLayoutManager
+                return ChainDisplayHelper.formatSummary(
+                    snapshot = effectiveSnapshot,
+                    isNarrow = isNarrow,
+                    hopsCountFormatter = { count -> getString(R.string.chain_hop_count_suffix, count) },
+                )
+            }
+
             fun resolveBalancerDisplay(p: ProxyEntity, bean: BalancerBean?): String {
-                if (!DataStore.showBalancerSummary) return ""
+                if (!(renderSnapshot?.showBalancerSummary ?: DataStore.showBalancerSummary)) return ""
                 val b = bean ?: (p.requireBean() as? BalancerBean) ?: return ""
 
                 val pf = parentFragment as? ConfigurationFragment
@@ -5914,6 +6299,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                 } else {
                     null
                 }
+                if (p.type == ProxyEntity.TYPE_CHAIN) {
+                    val chainText = resolveChainDisplay(p)
+                    return when {
+                        groupLabel != null && chainText.isNotBlank() -> "$groupLabel · $chainText"
+                        groupLabel != null -> groupLabel
+                        else -> chainText
+                    }
+                }
                 val serverAddr = if (alwaysShowAddress && bean.name.isNotBlank()) {
                     bean.displayAddress()
                 } else {
@@ -5927,7 +6320,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             private fun hasMiddleRow(p: ProxyEntity): Boolean {
-                val showTraffic = (DataStore.profileViewMode == 0) && (p.rx + p.tx != 0L)
+                val showTraffic = ((renderSnapshot?.profileViewMode ?: DataStore.profileViewMode) == 0) && (p.rx + p.tx != 0L)
                 val address = resolveProfileMiddleText(p)
                 return !((!showTraffic || p.status <= 0) && address.isBlank())
             }
@@ -5954,7 +6347,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override fun getItemViewType(position: Int): Int {
-                return if (DataStore.compactProfileRows) 1 else 0
+                return if (renderSnapshot?.compactProfileRows ?: DataStore.compactProfileRows) 1 else 0
             }
 
             override fun onCreateViewHolder(
@@ -6128,6 +6521,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             fun applyFilterResult(matched: List<Long>) {
                 configurationIdList.clear()
                 configurationIdList.addAll(matched)
+                (parentFragment as? ConfigurationFragment)?.activeLatencyTest?.scheduleSort()
                 notifyDataSetChanged()
                 updateEmptySearchState()
                 if (select) {
@@ -6149,6 +6543,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     }
                     configurationIdList.addAll(matched)
                 }
+                pf?.activeLatencyTest?.scheduleSort()
                 notifyDataSetChanged()
                 updateEmptySearchState()
                 if (select) {
@@ -6252,8 +6647,10 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             fun remove(pos: Int) {
                 if (pos < 0) return
-                configurationIdList.removeAt(pos)
+                val removed = configurationIdList.removeAt(pos)
+                allConfigurationIdList.remove(removed)
                 notifyItemRemoved(pos)
+                updateEmptySearchState()
                 refreshFromPosition(pos - 1)
                 updateSubscriptionInfoCard()
             }
@@ -6262,8 +6659,13 @@ class ConfigurationFragment @JvmOverloads constructor(
                 for ((index, item) in actions) {
                     configurationListView.post {
                         configurationList[item.id] = item
-                        configurationIdList.add(index, item.id)
-                        notifyItemInserted(index)
+                        val insertAt = index.coerceIn(0, configurationIdList.size)
+                        val before = configurationIdList.getOrNull(insertAt)
+                        val backingIndex = before?.let { allConfigurationIdList.indexOf(it) } ?: -1
+                        allConfigurationIdList.add(if (backingIndex < 0) allConfigurationIdList.size else backingIndex, item.id)
+                        configurationIdList.add(insertAt, item.id)
+                        notifyItemInserted(insertAt)
+                        updateEmptySearchState()
                         refreshFromPosition(index - 1)
                         updateSubscriptionInfoCard()
                     }
@@ -6280,7 +6682,14 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override suspend fun onAdd(profile: ProxyEntity) {
+                chainReverseDeps[profile.id]?.takeIf { it.isNotEmpty() }?.let { deps ->
+                    refreshChainSnapshotsAsync(deps.toSet())
+                }
                 if (profile.groupId != proxyGroup.id && !configurationIdList.contains(profile.id)) return
+
+                if (profile.type == ProxyEntity.TYPE_CHAIN) {
+                    refreshChainSnapshotsAsync(setOf(profile.id))
+                }
 
                 configurationListView.post {
                     if (::undoManager.isInitialized) {
@@ -6294,7 +6703,15 @@ class ConfigurationFragment @JvmOverloads constructor(
                     }
                     val pos = itemCount
                     configurationList[profile.id] = profile
+                    if (!allConfigurationIdList.contains(profile.id)) allConfigurationIdList.add(profile.id)
+                    val host = parentFragment as? ConfigurationFragment
+                    if (!host?.currentSearchQuery.isNullOrBlank() || select) {
+                        filter(host?.currentSearchQuery.orEmpty())
+                        updateSubscriptionInfoCard()
+                        return@post
+                    }
                     configurationIdList.add(profile.id)
+                    updateEmptySearchState()
                     notifyItemInserted(pos)
                     refreshFromPosition(pos - 1)
                     updateSubscriptionInfoCard()
@@ -6302,13 +6719,19 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override suspend fun onUpdated(profile: ProxyEntity, noTraffic: Boolean) {
-                if (profile.groupId != proxyGroup.id && !configurationIdList.contains(profile.id)) return
+                chainReverseDeps[profile.id]?.takeIf { it.isNotEmpty() }?.let { deps ->
+                    refreshChainSnapshotsAsync(deps.toSet())
+                }
+                if (profile.groupId != proxyGroup.id && !isAllGroupsTab) return
                 if (noTraffic) {
                     (parentFragment as? ConfigurationFragment)?.refreshProfileState()
                 }
-                val index = configurationIdList.indexOf(profile.id)
-                if (index < 0) return
+                if (profile.type == ProxyEntity.TYPE_CHAIN) {
+                    refreshChainSnapshotsAsync(setOf(profile.id))
+                }
                 configurationListView.post {
+                    val index = configurationIdList.indexOf(profile.id)
+                    if (index < 0 && !configurationList.containsKey(profile.id)) return@post
                     if (::undoManager.isInitialized) {
                         undoManager.flush()
                     }
@@ -6327,7 +6750,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                             cachedProfile.dirty != updatedProfile.dirty ||
                             cachedProfile.displayName() != updatedProfile.displayName()
                     configurationList[profile.id] = updatedProfile
-                    if (noTraffic && !contentChanged) return@post
+                    if (index < 0 || (noTraffic && !contentChanged)) return@post
 
                     val newHasMiddleRow = hasMiddleRow(updatedProfile)
                     val holder = layoutManager.findViewByPosition(index)
@@ -6366,13 +6789,21 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override suspend fun onRemoved(groupId: Long, profileId: Long) {
+                chainReverseDeps[profileId]?.takeIf { it.isNotEmpty() }?.let { deps ->
+                    refreshChainSnapshotsAsync(deps.toSet())
+                }
                 if (groupId != proxyGroup.id && !isAllGroupsTab) return
-                val index = configurationIdList.indexOf(profileId)
-                if (index < 0) return
-
                 configurationListView.post {
-                    configurationIdList.removeAt(index)
+                    allConfigurationIdList.remove(profileId)
                     configurationList.remove(profileId)
+                    val index = configurationIdList.indexOf(profileId)
+                    if (index < 0) return@post
+                    configurationIdList.removeAt(index)
+                    updateEmptySearchState()
+                    chainSnapshotCache.remove(profileId)
+                    if (chainDepsByChainId.remove(profileId) != null) {
+                        rebuildChainReverseDeps()
+                    }
                     notifyItemRemoved(index)
                     refreshFromPosition(index - 1)
                     updateSubscriptionInfoCard()
@@ -6405,7 +6836,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                     }
                     return
                 }
-                if (groupId != proxyGroup.id) return
+                if (groupId != proxyGroup.id) {
+                    if (!GroupUpdater.updating.contains(groupId) && chainSnapshotCache.isNotEmpty()) {
+                        refreshChainSnapshotsAsync(chainSnapshotCache.keys.toSet())
+                    }
+                    return
+                }
                 if (GroupUpdater.updating.contains(groupId) && hasLoadedOnce) {
                     onMainDispatcher {
                         if (isAdded && view != null) {
@@ -6418,7 +6854,36 @@ class ConfigurationFragment @JvmOverloads constructor(
                 reloadProfiles()
             }
 
-            fun reloadProfiles() {
+            fun usesDelayOrder(): Boolean = !isReorderMode &&
+                (if (isAllGroupsTab) cachedGroupOrder else proxyGroup.order) == GroupOrder.BY_DELAY
+
+            suspend fun applyLiveOrder(results: Map<Long, Int>): Boolean {
+                val before = configurationIdList.toList()
+                if (before.size < 2 || results.isEmpty()) return true
+                // Native probes can occupy the Default pool for the entire timeout.
+                // Keep small lists immediate and queue larger lists away from the UI.
+                val sorted = if (before.size <= 512) {
+                    LiveLatencyOrder.sorted(before, results)
+                } else {
+                    withContext(Dispatchers.IO) { LiveLatencyOrder.sorted(before, results) }
+                }
+                val parent = parentFragment as? ConfigurationFragment ?: return true
+                if (view == null || adapter !== this || parent.getCurrentGroupFragment() !== this@GroupFragment ||
+                    !usesDelayOrder()) return true
+                if (before != configurationIdList || !canReorderAfterTest()) return false
+                val first = before.indices.firstOrNull { before[it] != sorted[it] } ?: return true
+                val last = before.indices.last { before[it] != sorted[it] }
+                // Only replace the visible (possibly filtered) ID order. Keep the backing
+                // search set and manual order intact. Include both cells of changed grid rows.
+                configurationIdList = sorted.toMutableList()
+                val span = (layoutManager as? FixedGridLayoutManager)?.spanCount ?: 1
+                val start = first - first % span
+                val end = minOf(itemCount, (last / span + 1) * span)
+                notifyItemRangeChanged(start, end - start)
+                return true
+            }
+
+            fun reloadProfiles(afterLatencyTest: Boolean = false) {
                 if (!::proxyGroup.isInitialized) return
                 hasTriggeredLoad = true
                 val generation = reloadGeneration.incrementAndGet()
@@ -6453,6 +6918,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         }
                     }
                     val currentOrder = if (isAll) DataStore.allGroupsOrder else groupSnapshot.order
+                    cachedGroupOrder = currentOrder
                     when (currentOrder) {
                         GroupOrder.ORIGIN -> {
                             newProfiles = if (isAll) {
@@ -6491,6 +6957,22 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val newProfileMap = newProfiles.associateBy { it.id }
                     val newProfileIds = newProfiles.map { it.id }.distinct()
 
+                    val chainProfiles = newProfiles.filter { it.type == ProxyEntity.TYPE_CHAIN }
+                    val groupNamesForChains = if (chainProfiles.isEmpty()) {
+                        emptyMap()
+                    } else {
+                        pf?.groupNameMap?.takeIf { it.isNotEmpty() }?.let(::HashMap)
+                            ?: runCatching {
+                                SagerDatabase.groupDao.allGroups().associate { it.id to it.displayName() }
+                            }.getOrDefault(emptyMap())
+                    }
+                    val (newChainSnapshots, newChainDepsByChain) = buildChainSnapshotsOffMain(
+                        chainProfiles,
+                        groupNamesForChains,
+                    )
+
+                    if (generation != reloadGeneration.get()) return@runOnDefaultDispatcher
+
                     var selectedProfileIndex = -1
                     if (shouldScrollToSelected) {
                         if (isMultiSelect) {
@@ -6507,13 +6989,15 @@ class ConfigurationFragment @JvmOverloads constructor(
                         if (generation != reloadGeneration.get() || !isAdded || view == null || !::configurationListView.isInitialized) {
                             return@onMainDispatcher
                         }
-                        val applyResult = Runnable {
-                            if (generation != reloadGeneration.get() || !isAdded || view == null || !::configurationListView.isInitialized) {
-                                return@Runnable
-                            }
+                        fun applyProfiles() {
                             hasLoadedOnce = true
                             configurationList.clear()
                             configurationList.putAll(newProfileMap)
+                            chainSnapshotCache.clear()
+                            chainSnapshotCache.putAll(newChainSnapshots)
+                            chainDepsByChainId.clear()
+                            chainDepsByChainId.putAll(newChainDepsByChain)
+                            rebuildChainReverseDeps()
                             allConfigurationIdList.clear()
                             allConfigurationIdList.addAll(newProfileIds)
 
@@ -6531,6 +7015,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                             } else {
                                 configurationIdList.addAll(newProfileIds)
                             }
+                            pfRef?.activeLatencyTest?.scheduleSort()
                             notifyDataSetChanged()
                             updateEmptySearchState()
                             if (select) {
@@ -6548,12 +7033,23 @@ class ConfigurationFragment @JvmOverloads constructor(
                                 } else if (configurationIdList.isNotEmpty()) {
                                     configurationListView.scrollTo(0, true)
                                 }
-                            } else if (selectedProfileIndex != -1 && selectedProfileIndex < configurationIdList.size) {
+                            } else if (!afterLatencyTest && selectedProfileIndex != -1 && selectedProfileIndex < configurationIdList.size) {
                                 configurationListView.scrollTo(selectedProfileIndex, true)
-                            } else if (configurationIdList.isNotEmpty()) {
+                            } else if (!afterLatencyTest && configurationIdList.isNotEmpty()) {
                                 configurationListView.scrollTo(0, true)
                             }
                             updateSubscriptionInfoCard()
+                        }
+                        val applyResult = object : Runnable {
+                            override fun run() {
+                                if (generation != reloadGeneration.get() || !isAdded || view == null ||
+                                    adapter !== this@ConfigurationAdapter) return
+                                if (afterLatencyTest && !canReorderAfterTest()) {
+                                    configurationListView.postDelayed(this, 150)
+                                    return
+                                }
+                                applyProfiles()
+                            }
                         }
                         if (configurationListView.isComputingLayout) {
                             configurationListView.post(applyResult)
@@ -6603,6 +7099,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val hasStd = proxyEntity.haveStandardLink()
                 val hasLink = proxyEntity.haveLink()
 
+                if (proxyEntity.type != ProxyEntity.TYPE_CHAIN) {
+                    popup.menu.removeItem(R.id.action_view_chain)
+                }
+
                 if (!hasStd) {
                     popup.menu.findItem(R.id.action_group_qr)?.subMenu?.removeItem(R.id.action_standard_qr)
                     popup.menu.findItem(R.id.action_group_clipboard)?.subMenu?.removeItem(
@@ -6622,17 +7122,43 @@ class ConfigurationFragment @JvmOverloads constructor(
                     styleDangerMenuItem(popup.menu, R.id.action_delete, isDark)
                 }
 
-                popup.setOnMenuItemClickListener(this)
+                val topologyProfileId = proxyEntity.id
+                var menuDismissed = false
+                var openTopology = false
+                fun showTopologyAfterMenu() {
+                    if (!menuDismissed || !openTopology) return
+                    openTopology = false
+                    val host = activity as? MainActivity ?: return
+                    // Wait until both menu implementations release their popup window.
+                    host.window.decorView.post {
+                        if (isAdded && activity === host) {
+                            NodeTopologyPopup.show(host, topologyProfileId)
+                        }
+                    }
+                }
+
+                val itemListener = PopupMenu.OnMenuItemClickListener { item ->
+                    if (item.itemId == R.id.action_node_topology) {
+                        openTopology = true
+                        showTopologyAfterMenu()
+                        true
+                    } else {
+                        onMenuItemClick(item)
+                    }
+                }
+                popup.setOnMenuItemClickListener(itemListener)
                 moe.matsuri.nb4a.ui.MenuScrimHelper.showPopupMenuWithScrim(
                     popup = popup,
                     activity = activity,
                     anchor = effectiveAnchor,
                     gravity = gravity,
-                    onItemSelected = this,
+                    onItemSelected = itemListener,
                 ) {
                     if (activeNodePopupMenu === popup) {
                         activeNodePopupMenu = null
                     }
+                    menuDismissed = true
+                    showTopologyAfterMenu()
                 }
             }
 
@@ -6660,8 +7186,25 @@ class ConfigurationFragment @JvmOverloads constructor(
             private val baseStatusTextSizePx = profileStatus.textSize
             private val baseTrafficTextSizePx = trafficText.textSize
 
+            private val typeChipBg = GradientDrawable()
+            private var lastTypeChipColor = Int.MIN_VALUE
+            private var lastTypeChipRadius = -1f
+            private var lastMiddleVertical: Boolean? = null
+            private var lastBottomHPad = -1
+            private var lastTypeHPad = -1
+            private var lastTypeVPad = -1
+            private var lastStatusMarginStart = -1
+            private var lastAppliedSelected: Boolean? = null
+            private var lastAppliedStyle: Int = -1
+            private var lastAppliedShowCheck: Boolean? = null
+            private var lastAppliedSnapshot: ProfileRenderSnapshot? = null
+
+            private fun currentRenderSnapshot(): ProfileRenderSnapshot {
+                return renderSnapshot ?: refreshRenderSnapshot(view.context)!!
+            }
+
             private fun applyCardScale() {
-                val factor = UiScaleManager.profileCardFactor()
+                val factor = currentRenderSnapshot().profileCardFactor
                 profileName.setTextSize(TypedValue.COMPLEX_UNIT_PX, baseNameTextSizePx * factor)
                 profileType.setTextSize(TypedValue.COMPLEX_UNIT_PX, baseTypeTextSizePx * factor)
                 profileAddress.setTextSize(TypedValue.COMPLEX_UNIT_PX, baseAddressTextSizePx * factor)
@@ -6677,8 +7220,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                 shareButton.scaleY = factor
                 removeButton.scaleX = factor
                 removeButton.scaleY = factor
-                val hPad = (dp2px(8) * factor).toInt().coerceAtLeast(dp2px(4))
-                val vPad = (dp2px(2) * factor).toInt().coerceAtLeast(dp2px(1))
+                val snap = currentRenderSnapshot()
+                val hPad = (snap.dp8 * factor).toInt().coerceAtLeast(snap.dp4)
+                val vPad = (snap.dp2 * factor).toInt().coerceAtLeast(snap.dp1)
+                lastTypeHPad = hPad
+                lastTypeVPad = vPad
                 profileType.setPadding(hPad, vPad, hPad, vPad)
             }
 
@@ -6887,64 +7433,65 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             private fun applySelected(selected: Boolean) {
-                val ctx = card.context
-                val surface = ctx.getColorAttr(R.attr.colorSurface)
-                card.setCardBackgroundColor(surface)
-                val primary = ctx.getColorAttr(R.attr.colorPrimary)
-                if (DataStore.profileCardStyle == 1) {
-                    selectedIndicator.isVisible = false
-                    card.cardElevation = 0f
-                    if (selected) {
-                        card.strokeWidth = ctx.resources.getDimensionPixelSize(
-                            R.dimen.card_stroke_width_selected
-                        )
-                        card.strokeColor = primary
-                    } else {
-                        card.strokeWidth = (0.7f * ctx.resources.displayMetrics.density).toInt().coerceAtLeast(1)
-                        val softStroke = when {
-                            Theme.isBlackTheme(ctx) || Theme.usingNightMode(ctx) -> Color.parseColor("#18FFFFFF")
-                            Theme.isWhiteTheme(ctx) -> Color.parseColor("#14000000")
-                            else -> Color.parseColor("#0F000000")
-                        }
-                        card.strokeColor = softStroke
-                    }
-                } else {
-                    selectedIndicator.isVisible = selected
-                    card.strokeWidth = 0
-                    card.cardElevation =
-                        ctx.resources.getDimension(R.dimen.profile_card_elevation_classic)
-                }
-
+                val snap = currentRenderSnapshot()
+                val snapshotChanged = lastAppliedSnapshot !== snap
                 val pf = parentFragment as? ConfigurationFragment
                 val showCheck = pf != null && (pf.multiSelect || pf.isBatchMode)
-                selectCheckIcon?.let { icon ->
-                    icon.isVisible = showCheck
-                    if (showCheck) {
-                        val density = ctx.resources.displayMetrics.density
+
+                if (snapshotChanged) {
+                    card.setCardBackgroundColor(snap.surfaceColor)
+                }
+
+                if (snapshotChanged || lastAppliedSelected != selected || lastAppliedStyle != snap.profileCardStyle) {
+                    if (snap.profileCardStyle == 1) {
+                        selectedIndicator.isVisible = false
+                        card.cardElevation = 0f
                         if (selected) {
-                            icon.background = GradientDrawable().apply {
-                                shape = GradientDrawable.OVAL
-                                setColor(primary)
-                            }
-                            icon.setImageResource(R.drawable.ic_baseline_check_24)
-                            icon.setColorFilter(Color.WHITE)
-                            val pad = (3f * density + 0.5f).toInt()
-                            icon.setPadding(pad, pad, pad, pad)
+                            card.strokeWidth = snap.selectedStrokeWidthPx
+                            card.strokeColor = snap.primaryColor
                         } else {
-                            val secondary = ctx.getColorAttr(android.R.attr.textColorSecondary)
-                            icon.background = GradientDrawable().apply {
-                                shape = GradientDrawable.OVAL
-                                setColor(Color.TRANSPARENT)
-                                setStroke(
-                                    (1.5f * density + 0.5f).toInt().coerceAtLeast(1),
-                                    ColorUtils.setAlphaComponent(secondary, 115),
-                                )
+                            card.strokeWidth = snap.unselectedStrokeWidthPx
+                            card.strokeColor = snap.softStrokeColor
+                        }
+                    } else {
+                        selectedIndicator.isVisible = selected
+                        card.strokeWidth = 0
+                        card.cardElevation = snap.classicElevationPx
+                    }
+                }
+
+                selectCheckIcon?.let { icon ->
+                    if (snapshotChanged || lastAppliedShowCheck != showCheck || (showCheck && lastAppliedSelected != selected)) {
+                        icon.isVisible = showCheck
+                        if (showCheck) {
+                            if (selected) {
+                                icon.background = GradientDrawable().apply {
+                                    shape = GradientDrawable.OVAL
+                                    setColor(snap.primaryColor)
+                                }
+                                icon.setImageResource(R.drawable.ic_baseline_check_24)
+                                icon.setColorFilter(Color.WHITE)
+                                icon.setPadding(snap.checkPadPx, snap.checkPadPx, snap.checkPadPx, snap.checkPadPx)
+                            } else {
+                                icon.background = GradientDrawable().apply {
+                                    shape = GradientDrawable.OVAL
+                                    setColor(Color.TRANSPARENT)
+                                    setStroke(
+                                        snap.checkStrokePx,
+                                        ColorUtils.setAlphaComponent(snap.secondaryTextColor, 115),
+                                    )
+                                }
+                                icon.setImageDrawable(null)
+                                icon.setPadding(0, 0, 0, 0)
                             }
-                            icon.setImageDrawable(null)
-                            icon.setPadding(0, 0, 0, 0)
                         }
                     }
                 }
+
+                lastAppliedSnapshot = snap
+                lastAppliedSelected = selected
+                lastAppliedStyle = snap.profileCardStyle
+                lastAppliedShowCheck = showCheck
             }
 
             private fun speedTestResultText(proxyEntity: ProxyEntity, isCompactRate: Boolean = false): String? {
@@ -6974,9 +7521,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 proxyEntity: ProxyEntity,
                 showTraffic: Boolean,
                 speedTestText: String?,
+                snap: ProfileRenderSnapshot = currentRenderSnapshot(),
             ) {
-                val isCompact = DataStore.compactProfileRows || DataStore.profileViewMode == 1
-                val secondary = requireContext().getColorAttr(android.R.attr.textColorSecondary)
+                val isCompact = snap.compactProfileRows || snap.profileViewMode == 1
+                val secondary = snap.secondaryTextColor
 
                 if (isCompact) {
                     val pingTs = DataStore.getProfileTestTimestampMs(proxyEntity.id)
@@ -7000,14 +7548,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                                 val ping = proxyEntity.ping
                                 val color = when {
                                     ping <= 0 -> secondary
-                                    ping < 300 -> requireContext().getColour(R.color.material_green_500)
-                                    ping < 800 -> Color.parseColor("#FFA000")
-                                    else -> requireContext().getColour(R.color.material_red_500)
+                                    ping < 300 -> snap.greenColor
+                                    ping < 800 -> snap.amberColor
+                                    else -> snap.redColor
                                 }
                                 appendPart("$ping ms", color)
                             }
                             2, 3 -> {
-                                appendPart(getString(R.string.unavailable), requireContext().getColour(R.color.material_red_500))
+                                appendPart(getString(R.string.unavailable), snap.redColor)
                             }
                             else -> {}
                         }
@@ -7030,12 +7578,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                 when (proxyEntity.status) {
                     1 -> appendPart(
                         getString(R.string.available, proxyEntity.ping),
-                        requireContext().getColour(R.color.material_green_500),
+                        snap.greenColor,
                     )
 
                     2 -> appendPart(
                         proxyEntity.error,
-                        requireContext().getColour(R.color.material_red_500),
+                        snap.redColor,
                     )
 
                     3 -> {
@@ -7043,7 +7591,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         val friendly = Protocols.genFriendlyMsg(error)
                         appendPart(
                             if (friendly.isNotBlank()) friendly else getString(R.string.unavailable),
-                            requireContext().getColour(R.color.material_red_500),
+                            snap.redColor,
                         )
                     }
 
@@ -7061,13 +7609,15 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             fun bind(proxyEntity: ProxyEntity) {
                 val pf = parentFragment as? ConfigurationFragment ?: return
+                val snap = currentRenderSnapshot()
 
                 entity = proxyEntity
                 val bean = proxyEntity.requireBean()
 
                 profileName.text = bean.displayName()
 
-                val isCompactRow = DataStore.compactProfileRows
+                val isCompactRow = snap.compactProfileRows
+                profileName.ellipsize = if (isCompactRow) android.text.TextUtils.TruncateAt.MIDDLE else android.text.TextUtils.TruncateAt.END
                 if (isCompactRow) {
                     val groupLabel = if (isAllGroupsTab) {
                         pf.groupNameMap[proxyEntity.groupId]?.takeIf { it.isNotBlank() }
@@ -7077,7 +7627,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     if (groupLabel != null) {
                         val raw = bean.displayName()
                         val suffix = "  · $groupLabel"
-                        val secondary = requireContext().getColorAttr(android.R.attr.textColorSecondary)
+                        val secondary = snap.secondaryTextColor
                         profileName.text = SpannableStringBuilder(raw).apply {
                             val start = length
                             append(suffix)
@@ -7113,7 +7663,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     } else null
                     val speedTestText = liveText ?: speedTestResultText(proxyEntity, true)
 
-                    bindTestResult(proxyEntity, false, speedTestText)
+                    bindTestResult(proxyEntity, false, speedTestText, snap)
 
                     val selected = pf.isSelectedProfile(proxyEntity.id)
                     val started = selected && DataStore.serviceState.started && pf.isCurrentProfile(proxyEntity.id)
@@ -7126,27 +7676,45 @@ class ConfigurationFragment @JvmOverloads constructor(
                     return
                 }
                 profileType.text = proxyEntity.displayType()
-                val protocolColor = requireContext().getProtocolColor(proxyEntity.type)
-                val chipBg = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = dp2px(6).toFloat()
-                    setColor(ColorUtils.setAlphaComponent(protocolColor, (255 * 0.12).toInt()))
+                val protocolColor = getCachedProtocolColor(view.context, proxyEntity.type)
+                val chipRadius = snap.dp6.toFloat()
+                if (lastTypeChipRadius != chipRadius) {
+                    typeChipBg.cornerRadius = chipRadius
+                    lastTypeChipRadius = chipRadius
                 }
-                profileType.background = chipBg
+                val chipColor = ColorUtils.setAlphaComponent(protocolColor, 31)
+                if (lastTypeChipColor != chipColor) {
+                    typeChipBg.setColor(chipColor)
+                    lastTypeChipColor = chipColor
+                }
+                if (profileType.background !== typeChipBg) {
+                    profileType.background = typeChipBg
+                }
                 profileType.setTextColor(protocolColor)
 
-                val isCompact = DataStore.profileViewMode == 1
-                val isDoubleColumn = DataStore.groupLayoutMode == 1
-                val cardFactor = UiScaleManager.profileCardFactor()
-                val bottomHPad = dp2px(if (isDoubleColumn) 10 else 12)
-                profileBottomRow?.setPadding(bottomHPad, 0, bottomHPad, dp2px(6))
-                val typeHPad = (dp2px(if (isDoubleColumn) 6 else 8) * cardFactor).toInt().coerceAtLeast(dp2px(4))
-                val typeVPad = (dp2px(2) * cardFactor).toInt().coerceAtLeast(dp2px(1))
-                profileType.setPadding(typeHPad, typeVPad, typeHPad, typeVPad)
-                val statusMarginStart = dp2px(if (isDoubleColumn) 4 else 8)
-                (profileStatus.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-                    if (lp.marginStart != statusMarginStart) {
-                        lp.marginStart = statusMarginStart
-                        profileStatus.layoutParams = lp
+                val isCompact = snap.profileViewMode == 1
+                val isDoubleColumn = snap.groupLayoutMode == 1
+                val cardFactor = snap.profileCardFactor
+                val bottomHPad = if (isDoubleColumn) snap.dp10 else snap.dp12
+                if (lastBottomHPad != bottomHPad) {
+                    lastBottomHPad = bottomHPad
+                    profileBottomRow?.setPadding(bottomHPad, 0, bottomHPad, snap.dp6)
+                }
+                val typeHPad = ((if (isDoubleColumn) snap.dp6 else snap.dp8) * cardFactor).toInt().coerceAtLeast(snap.dp4)
+                val typeVPad = (snap.dp2 * cardFactor).toInt().coerceAtLeast(snap.dp1)
+                if (lastTypeHPad != typeHPad || lastTypeVPad != typeVPad) {
+                    lastTypeHPad = typeHPad
+                    lastTypeVPad = typeVPad
+                    profileType.setPadding(typeHPad, typeVPad, typeHPad, typeVPad)
+                }
+                val statusMarginStart = if (isDoubleColumn) snap.dp4 else snap.dp8
+                if (lastStatusMarginStart != statusMarginStart) {
+                    lastStatusMarginStart = statusMarginStart
+                    (profileStatus.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                        if (lp.marginStart != statusMarginStart) {
+                            lp.marginStart = statusMarginStart
+                            profileStatus.layoutParams = lp
+                        }
                     }
                 }
 
@@ -7182,38 +7750,42 @@ class ConfigurationFragment @JvmOverloads constructor(
 
                 val address = adapter?.resolveProfileMiddleText(proxyEntity, bean) ?: ""
                 profileAddress.text = address
-                profileAddress.setTextColor(requireContext().getColorAttr(android.R.attr.textColorSecondary))
+                profileAddress.setTextColor(snap.secondaryTextColor)
                 profileAddress.isSelected = true
 
                 val middleRow = trafficText.parent as? LinearLayout
                 if (middleRow != null) {
-                    if (isDoubleColumn && showTraffic && address.isNotBlank()) {
-                        middleRow.orientation = LinearLayout.VERTICAL
-                        val addrLp = profileAddress.layoutParams as? LinearLayout.LayoutParams
-                        if (addrLp != null) {
-                            addrLp.width = ViewGroup.LayoutParams.MATCH_PARENT
-                            addrLp.weight = 0f
-                            profileAddress.layoutParams = addrLp
-                        }
-                        val trafLp = trafficText.layoutParams as? LinearLayout.LayoutParams
-                        if (trafLp != null) {
-                            trafLp.topMargin = dp2px(2)
-                            trafLp.gravity = Gravity.END
-                            trafficText.layoutParams = trafLp
-                        }
-                    } else {
-                        middleRow.orientation = LinearLayout.HORIZONTAL
-                        val addrLp = profileAddress.layoutParams as? LinearLayout.LayoutParams
-                        if (addrLp != null) {
-                            addrLp.width = 0
-                            addrLp.weight = 1f
-                            profileAddress.layoutParams = addrLp
-                        }
-                        val trafLp = trafficText.layoutParams as? LinearLayout.LayoutParams
-                        if (trafLp != null) {
-                            trafLp.topMargin = 0
-                            trafLp.gravity = Gravity.NO_GRAVITY
-                            trafficText.layoutParams = trafLp
+                    val wantVertical = isDoubleColumn && showTraffic && address.isNotBlank()
+                    if (lastMiddleVertical != wantVertical) {
+                        lastMiddleVertical = wantVertical
+                        if (wantVertical) {
+                            middleRow.orientation = LinearLayout.VERTICAL
+                            val addrLp = profileAddress.layoutParams as? LinearLayout.LayoutParams
+                            if (addrLp != null) {
+                                addrLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                                addrLp.weight = 0f
+                                profileAddress.layoutParams = addrLp
+                            }
+                            val trafLp = trafficText.layoutParams as? LinearLayout.LayoutParams
+                            if (trafLp != null) {
+                                trafLp.topMargin = snap.dp2
+                                trafLp.gravity = Gravity.END
+                                trafficText.layoutParams = trafLp
+                            }
+                        } else {
+                            middleRow.orientation = LinearLayout.HORIZONTAL
+                            val addrLp = profileAddress.layoutParams as? LinearLayout.LayoutParams
+                            if (addrLp != null) {
+                                addrLp.width = 0
+                                addrLp.weight = 1f
+                                profileAddress.layoutParams = addrLp
+                            }
+                            val trafLp = trafficText.layoutParams as? LinearLayout.LayoutParams
+                            if (trafLp != null) {
+                                trafLp.topMargin = 0
+                                trafLp.gravity = Gravity.NO_GRAVITY
+                                trafficText.layoutParams = trafLp
+                            }
                         }
                     }
                 }
@@ -7227,7 +7799,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
                 lastSelfHasMiddleRow = !trafficRowEmpty
 
-                bindTestResult(proxyEntity, showTraffic, speedTestText)
+                bindTestResult(proxyEntity, showTraffic, speedTestText, snap)
 
                 editButton.isGone = true
                 shareLayout.isGone = true
@@ -7260,8 +7832,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                 removeButton.isEnabled = !started
                 applySelected(selected)
 
-                if (proxyEntity.type == ProxyEntity.TYPE_BALANCER) {
-                    val newAddress = adapter?.resolveBalancerDisplay(proxyEntity, entity.requireBean() as? BalancerBean) ?: ""
+                if (proxyEntity.type == ProxyEntity.TYPE_BALANCER || proxyEntity.type == ProxyEntity.TYPE_CHAIN) {
+                    val newAddress = adapter?.resolveProfileMiddleText(proxyEntity) ?: ""
                     if (profileAddress.text?.toString() != newAddress) {
                         profileAddress.text = newAddress
                     }
@@ -7274,14 +7846,15 @@ class ConfigurationFragment @JvmOverloads constructor(
                     return
                 }
 
-                if (proxyEntity.type == ProxyEntity.TYPE_BALANCER) {
-                    val newAddress = adapter?.resolveBalancerDisplay(proxyEntity, entity.requireBean() as? BalancerBean) ?: ""
+                if (proxyEntity.type == ProxyEntity.TYPE_BALANCER || proxyEntity.type == ProxyEntity.TYPE_CHAIN) {
+                    val newAddress = adapter?.resolveProfileMiddleText(proxyEntity) ?: ""
                     if (profileAddress.text?.toString() != newAddress) {
                         profileAddress.text = newAddress
                     }
                 }
 
-                if (DataStore.profileViewMode == 1) {
+                val snap = currentRenderSnapshot()
+                if (snap.profileViewMode == 1) {
                     trafficText.isVisible = false
                     lastBoundTx = proxyEntity.tx
                     lastBoundRx = proxyEntity.rx
@@ -7296,9 +7869,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (proxyEntity.status <= 0 && speedTestResultText(proxyEntity) == null) {
                     if (profileStatus.text?.toString() != traffic) {
                         profileStatus.text = traffic
-                        profileStatus.setTextColor(
-                            requireContext().getColorAttr(android.R.attr.textColorSecondary)
-                        )
+                        profileStatus.setTextColor(snap.secondaryTextColor)
                     }
                 } else if (trafficText.text?.toString() != traffic) {
                     trafficText.text = traffic
@@ -7317,6 +7888,28 @@ class ConfigurationFragment @JvmOverloads constructor(
                 safeSnackbar(if (success) R.string.action_export_msg else R.string.action_export_err)
             }
 
+            fun openChainDetailSheet(proxyEntity: ProxyEntity, isConnected: Boolean) {
+                val hostActivity = activity ?: return
+                val canEdit = !isConnected && !select
+                ChainDetailBottomSheet.show(
+                    activity = hostActivity,
+                    chainEntity = proxyEntity,
+                    isConnected = isConnected,
+                    onEditClick = if (canEdit) {
+                        {
+                            view.context.startActivity(
+                                proxyEntity.settingIntent(
+                                    view.context,
+                                    proxyGroup.type == GroupType.SUBSCRIPTION,
+                                )
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+
             override fun onMenuItemClick(item: MenuItem): Boolean {
                 try {
                     currentName = entity.displayName() ?: ""
@@ -7327,12 +7920,32 @@ class ConfigurationFragment @JvmOverloads constructor(
                         R.id.action_urltest -> {
                             (parentFragment as? ConfigurationFragment)?.urlTestSingle(entity)
                         }
+                        R.id.action_view_chain -> {
+                            val pf = parentFragment as? ConfigurationFragment
+                            val isSelected = pf?.isSelectedProfile(entity.id) == true
+                            val isConnected = DataStore.serviceState.started && (
+                                entity.id == DataStore.currentProfile ||
+                                (isSelected && pf?.isCurrentProfile(entity.id) == true)
+                            )
+                            openChainDetailSheet(entity, isConnected)
+                        }
                         R.id.action_edit -> {
                             val pf = parentFragment as? ConfigurationFragment
                             val isSelected = pf?.isSelectedProfile(entity.id) == true
                             val isConnected = DataStore.serviceState.started && (entity.id == DataStore.currentProfile || (isSelected && pf?.isCurrentProfile(entity.id) == true))
                             if (isConnected) {
-                                alert(getString(R.string.cannot_edit_active_profile)).tryToShow()
+                                if (entity.type == ProxyEntity.TYPE_CHAIN) {
+                                    val builder = MaterialAlertDialogBuilder(requireContext())
+                                        .setTitle(R.string.error_title)
+                                        .setMessage(R.string.cannot_edit_active_profile)
+                                        .setPositiveButton(android.R.string.ok, null)
+                                        .setNeutralButton(R.string.action_view_chain) { _, _ ->
+                                            openChainDetailSheet(entity, isConnected = true)
+                                        }
+                                    io.nekohasekai.sagernet.ui.motion.SmoothMotion.run { builder.showSmooth() }
+                                } else {
+                                    alert(getString(R.string.cannot_edit_active_profile)).tryToShow()
+                                }
                             } else {
                                 view.context.startActivity(
                                     entity.settingIntent(

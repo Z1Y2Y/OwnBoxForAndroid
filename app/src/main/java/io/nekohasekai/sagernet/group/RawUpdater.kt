@@ -29,6 +29,8 @@ import io.nekohasekai.sagernet.fmt.v2ray.isTLS
 import io.nekohasekai.sagernet.fmt.v2ray.normalizeXhttpMode
 import io.nekohasekai.sagernet.fmt.v2ray.setTLS
 import io.nekohasekai.sagernet.fmt.wireguard.WireGuardBean
+import io.nekohasekai.sagernet.fmt.wireguard.awgKey
+import io.nekohasekai.sagernet.fmt.wireguard.replaceAwgParameters
 import io.nekohasekai.sagernet.fmt.wireguard.parseWireGuardConfig
 import io.nekohasekai.sagernet.fmt.wireguard.parseWireGuardEndpoints
 import io.nekohasekai.sagernet.ktx.*
@@ -43,8 +45,10 @@ import moe.matsuri.nb4a.utils.Util
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
-import org.yaml.snakeyaml.TypeDescription
+import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
+import org.yaml.snakeyaml.nodes.Tag
 import androidx.core.net.toUri
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -171,6 +175,9 @@ object RawUpdater : GroupUpdater() {
                 }
 
                 val contentStr = Util.getStringBox(response.contentString)
+                if (contentStr.length > 16 * 1024 * 1024) {
+                    error("Subscription payload exceeds maximum allowed size")
+                }
                 val parsed = parseRaw(contentStr)
                 if (!parsed.isNullOrEmpty()) {
                     fetchedProxies = parsed
@@ -537,10 +544,20 @@ object RawUpdater : GroupUpdater() {
             // clash & meta
 
             try {
-
-                val yaml = Yaml().apply {
-                    addTypeDescription(TypeDescription(String::class.java, "str"))
-                }.loadAs(text, Map::class.java)
+                val loaderOptions = LoaderOptions().apply {
+                    setCodePointLimit(10 * 1024 * 1024)
+                    setMaxAliasesForCollections(50)
+                    setNestingDepthLimit(50)
+                    setAllowRecursiveKeys(false)
+                    setAllowDuplicateKeys(true)
+                }
+                val safeConstructor = object : SafeConstructor(loaderOptions) {
+                    init {
+                        yamlConstructors[Tag.STR]?.let { yamlConstructors[Tag("str")] = it }
+                    }
+                }
+                val yaml = (Yaml(safeConstructor).load<Any?>(text) as? Map<String, Any?>)
+                    ?: error(app.getString(R.string.no_proxies_found_in_file))
 
                 val globalClientFingerprint = yaml["global-client-fingerprint"]?.toString() ?: ""
 
@@ -625,12 +642,12 @@ object RawUpdater : GroupUpdater() {
                                         "name" -> name = opt.value.toString()
                                         "server" -> serverAddress = opt.value.toString()
                                         "port" -> serverPort = opt.value.toString().toIntOrNull() ?: 8388
-                                        "cipher" -> method = clashCipher(opt.value.toString())
+                                        "cipher", "method" -> method = clashCipher(opt.value.toString())
                                         "password" -> password = opt.value.toString()
                                         "obfs" -> obfs = opt.value.toString()
                                         "protocol" -> protocol = opt.value.toString()
-                                        "obfs-param" -> obfsParam = opt.value.toString()
-                                        "protocol-param" -> protocolParam = opt.value.toString()
+                                        "obfs-param", "obfs_param", "obfsparam" -> obfsParam = opt.value.toString()
+                                        "protocol-param", "protocol_param", "protocolparam" -> protocolParam = opt.value.toString()
                                     }
                                 }
                             })
@@ -897,14 +914,30 @@ object RawUpdater : GroupUpdater() {
                             proxies.add(bean)
                         }
 
-                        "wireguard" -> {
+                        "wireguard", "amneziawg", "awg" -> {
                             val peers = proxy["peers"] as? List<Map<String, Any?>>
                             val configToUse = peers?.firstOrNull() ?: proxy
+                            val awgOptions = (proxy["amnezia-wg-option"] ?: proxy["amnezia_wg_option"])
+                                as? Map<*, *>
 
                             val bean = WireGuardBean().apply {
                                 name = proxy["name"].toString()
+                                amneziaWG = proxyType != "wireguard" || awgOptions != null
+                                val parameters = mutableMapOf<String, String>()
+                                for (source in listOf(configToUse, proxy, awgOptions)) {
+                                    source?.forEach { (field, value) ->
+                                        if (value != null) parameters[field.toString().awgKey()] = value.toString()
+                                    }
+                                }
+                                replaceAwgParameters(parameters)
+                                if (isAwg) {
+                                    tunnelDns = when (val value = proxy["dns"]) {
+                                        is List<*> -> value.filterNotNull().joinToString(",")
+                                        else -> value?.toString().orEmpty()
+                                    }
+                                }
 
-                                for ((key, value) in configToUse) {
+                                for ((key, value) in proxy + configToUse) {
                                     when (key.replace("_", "-")) {
                                         "server" -> serverAddress = value.toString()
                                         "port" -> serverPort = value.toString().toIntOrNull() ?: 0
@@ -950,15 +983,6 @@ object RawUpdater : GroupUpdater() {
                                         }
                                         "listen-port" -> listenPort = value.toString().toIntOrNull()
                                         "persistent-keepalive" -> persistentKeepaliveInterval = value.toString().toIntOrNull()
-                                        "jc" -> jc = value.toString().toIntOrNull()
-                                        "jmin" -> jmin = value.toString().toIntOrNull()
-                                        "jmax" -> jmax = value.toString().toIntOrNull()
-                                        "s1" -> s1 = value.toString().toIntOrNull()
-                                        "s2" -> s2 = value.toString().toIntOrNull()
-                                        "h1" -> h1 = value.toString().toLongOrNull()
-                                        "h2" -> h2 = value.toString().toLongOrNull()
-                                        "h3" -> h3 = value.toString().toLongOrNull()
-                                        "h4" -> h4 = value.toString().toLongOrNull()
                                     }
                                 }
                             }
@@ -1270,11 +1294,9 @@ object RawUpdater : GroupUpdater() {
         } else if (text.contains("[Interface]")) {
             // wireguard / amneziawg
             try {
-                val isAwg = text.contains("Jc", ignoreCase = true) || text.contains("Jmin", ignoreCase = true) || text.contains("S1", ignoreCase = true) || text.contains("H1", ignoreCase = true)
                 proxies.addAll(parseWireGuardConfig(text).map {
-                    val prefix = if (isAwg) "[AWG-Compat] " else ""
+                    val prefix = if (it.isAwg) "[AWG-Compat] " else ""
                     if (fileName.isNotBlank()) it.name = prefix + fileName.removeSuffix(".conf")
-                    else if (isAwg && !it.name.startsWith("[AWG-Compat]")) it.name = prefix + (it.name.ifBlank { "WireGuard" })
                     it
                 })
                 if (proxies.isNotEmpty()) {

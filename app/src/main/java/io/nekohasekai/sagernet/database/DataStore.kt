@@ -30,6 +30,7 @@ import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import io.nekohasekai.sagernet.utils.Theme
 import moe.matsuri.nb4a.TempDatabase
+import java.util.concurrent.ConcurrentHashMap
 
 object DataStore : OnPreferenceDataStoreChangeListener {
 
@@ -51,7 +52,12 @@ object DataStore : OnPreferenceDataStoreChangeListener {
 
     // only in bg process
     var vpnService: VpnService? = null
-    var baseService: BaseService.Interface? = null
+    @Volatile var baseService: BaseService.Interface? = null
+
+    // Widgets and Quick Settings live in :bg. Only the running service can confirm a connection.
+    val liveServiceState: BaseService.State
+        get() = baseService?.data?.state
+            ?: if (serviceState == BaseService.State.Stopping) BaseService.State.Stopping else BaseService.State.Stopped
 
     // main
 
@@ -109,6 +115,7 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var profileCardStyle by configurationStore.stringToInt(Key.PROFILE_CARD_STYLE) { 0 }
     var profileViewMode by configurationStore.stringToInt(Key.PROFILE_VIEW_MODE) { 0 }
     var showBalancerSummary by configurationStore.boolean(Key.SHOW_BALANCER_SUMMARY) { true }
+    var showChainSummary by configurationStore.boolean(Key.SHOW_CHAIN_SUMMARY) { true }
     var activeLeafProfileId by configurationStore.long("activeLeafProfileId") { 0L }
     var activeLeafProfileName by configurationStore.string("activeLeafProfileName") { "" }
     var activeBalancerId by configurationStore.long("activeBalancerId") { 0L }
@@ -225,7 +232,10 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var mixedPassword by configurationStore.string(Key.MIXED_PASSWORD) { "" }
 
     val mixedInboundNeedsAuth: Boolean
-        get() = serviceMode != Key.MODE_PROXY && !mixedInboundDisabled && mixedUsername.isNotBlank()
+        get() = serviceMode != Key.MODE_PROXY &&
+            !mixedInboundDisabled &&
+            mixedUsername.isNotBlank() &&
+            mixedPassword.isNotBlank()
 
     val mixedInboundUser: String get() = if (mixedInboundAuthed) mixedUsername else ""
     val mixedInboundPass: String get() = if (mixedInboundAuthed) mixedPassword else ""
@@ -366,6 +376,7 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var showDirectSpeed by configurationStore.boolean(Key.SHOW_DIRECT_SPEED) { true }
     var showLandingIp by configurationStore.boolean(Key.SHOW_LANDING_IP) { true }
     var hideLandingIpAddress by configurationStore.boolean("hide_landing_ip_address") { false }
+    var landingIpDetailRiskMode by configurationStore.boolean("landing_ip_detail_risk_mode") { true }
 
     var uiIgnoreSystemFontScale by configurationStore.boolean(Key.UI_IGNORE_SYSTEM_FONT_SCALE) { false }
     var uiGlobalScale by configurationStore.int(Key.UI_GLOBAL_SCALE) { 100 }
@@ -561,23 +572,34 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var balancerNameExclude by profileCacheStore.string("balancerNameExclude") { "" }
     var balancerNameInclude by profileCacheStore.string("balancerNameInclude") { "" }
 
+    private val profileTestTsCache = ConcurrentHashMap<Long, Long>()
+    private val profileSpeedTestTsCache = ConcurrentHashMap<Long, Long>()
+
     fun getProfileTestTimestampMs(profileId: Long): Long {
         if (profileId <= 0L) return 0L
-        return runCatching { configurationStore.getLong("profile_test_ts_$profileId", 0L) }.getOrDefault(0L)
+        profileTestTsCache[profileId]?.let { return it }
+        val loaded = runCatching { configurationStore.getLong("profile_test_ts_$profileId", 0L) }.getOrDefault(0L)
+        profileTestTsCache[profileId] = loaded
+        return loaded
     }
 
     fun recordProfileTestTimestamp(profileId: Long, nowMs: Long = System.currentTimeMillis()) {
         if (profileId <= 0L) return
+        profileTestTsCache[profileId] = nowMs
         runCatching { configurationStore.putLong("profile_test_ts_$profileId", nowMs) }
     }
 
     fun getProfileSpeedTestTimestampMs(profileId: Long): Long {
         if (profileId <= 0L) return 0L
-        return runCatching { configurationStore.getLong("profile_speed_test_ts_$profileId", 0L) }.getOrDefault(0L)
+        profileSpeedTestTsCache[profileId]?.let { return it }
+        val loaded = runCatching { configurationStore.getLong("profile_speed_test_ts_$profileId", 0L) }.getOrDefault(0L)
+        profileSpeedTestTsCache[profileId] = loaded
+        return loaded
     }
 
     fun recordProfileSpeedTestTimestamp(profileId: Long, nowMs: Long = System.currentTimeMillis()) {
         if (profileId <= 0L) return
+        profileSpeedTestTsCache[profileId] = nowMs
         runCatching { configurationStore.putLong("profile_speed_test_ts_$profileId", nowMs) }
     }
 

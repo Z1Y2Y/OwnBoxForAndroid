@@ -18,6 +18,7 @@ import android.view.ViewOutlineProvider
 import android.view.animation.PathInterpolator
 import android.widget.ImageView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.widget.TooltipCompat
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.graphics.ColorUtils
@@ -501,17 +502,21 @@ class StatsBar @JvmOverloads constructor(
                     }
                     return@OnLongClickListener true
                 }
-                val cached = LandingIpManager.getCachedInfo()
+                val cached = cachedActiveLandingIp()
                 val activity = context as? Activity
                 if (activity != null) {
                     if (cached != null) {
                         LandingIpBottomSheet.show(activity, cached) {
                             if (DataStore.showLandingIp) {
-                                refreshLandingIp(forceRefresh = true)
+                                if (LandingIpManager.getCachedInfo(expectedProfileId = DataStore.selectedProxy) != null) {
+                                    updateStatusViews()
+                                } else {
+                                    refreshLandingIp(forceRefresh = true)
+                                }
                             }
-                            retestLatencyInPlace()
                         }
                     } else {
+                        Toast.makeText(activity, activity.getString(R.string.landing_ip_querying), Toast.LENGTH_SHORT).show()
                         refreshLandingIp(forceRefresh = true)
                         retestLatencyInPlace()
                     }
@@ -965,8 +970,12 @@ class StatsBar @JvmOverloads constructor(
     private fun formatStatus(latency: Int = lastMeasuredLatency): String {
         val isHttps = DataStore.connectionTestURL.startsWith("https://")
         val handshakeType = if (isHttps) "HTTPS" else "HTTP"
-        return if (latency > 0) "$handshakeType 握手 ${latency}ms" else app.getString(R.string.vpn_connected)
+        return if (latency > 0) app.getString(R.string.status_handshake_latency_ms, handshakeType, latency) else app.getString(R.string.vpn_connected)
     }
+
+    private fun cachedActiveLandingIp() = DataStore.currentProfile.takeIf {
+        DataStore.serviceState.connected && it == DataStore.selectedProxy && it > 0L
+    }?.let { LandingIpManager.getCachedInfo(expectedProfileId = it) }
 
     private fun updateStatusViews(latency: Int = lastMeasuredLatency, customStatus: CharSequence? = null) {
         runOnUi {
@@ -978,7 +987,7 @@ class StatsBar @JvmOverloads constructor(
             }
             initViews()
             if (currentState == BaseService.State.Connected || DataStore.serviceState.connected) {
-                val cached = LandingIpManager.getCachedInfo()
+                val cached = cachedActiveLandingIp()
                 if (DataStore.showLandingIp && cached != null && cached.ip.isNotBlank()) {
                     statusIpText.text = "${cached.countryFlag} ${cached.countryCode} ${cached.ip}"
                     setStatusIpVisible(true)
@@ -996,15 +1005,15 @@ class StatsBar @JvmOverloads constructor(
                 val handshakeType = if (isHttps) "HTTPS" else "HTTP"
 
                 if (customStatus != null) {
-                    statusTitleText.text = "$handshakeType 握手延迟"
+                    statusTitleText.text = app.getString(R.string.status_handshake_latency, handshakeType)
                     setStatusTitleVisible(true)
                     statusText.text = customStatus
                 } else if (isTestingRealLatency) {
-                    statusTitleText.text = "$handshakeType 握手延迟"
+                    statusTitleText.text = app.getString(R.string.status_handshake_latency, handshakeType)
                     setStatusTitleVisible(true)
                     statusText.text = context.getString(R.string.connection_test_testing)
                 } else if (latency > 0) {
-                    statusTitleText.text = "$handshakeType 握手延迟"
+                    statusTitleText.text = app.getString(R.string.status_handshake_latency, handshakeType)
                     setStatusTitleVisible(true)
                     statusText.text = "${latency}ms"
                 } else {
@@ -1025,7 +1034,7 @@ class StatsBar @JvmOverloads constructor(
             }
             // 同步更新悬浮一体底栏文本
             val modernIp = if (currentState == BaseService.State.Connected || DataStore.serviceState.connected) {
-                val cached = LandingIpManager.getCachedInfo()
+                val cached = cachedActiveLandingIp()
                 when {
                     DataStore.showLandingIp && cached != null && cached.ip.isNotBlank() ->
                         "${cached.countryFlag} ${cached.countryCode} ${cached.ip}"
@@ -1042,7 +1051,7 @@ class StatsBar @JvmOverloads constructor(
 
             val isHttps = DataStore.connectionTestURL.startsWith("https://", ignoreCase = true)
             val handshakeType = if (isHttps) "HTTPS" else "HTTP"
-            modernStatusTitleText?.text = "$handshakeType 延迟"
+            modernStatusTitleText?.text = app.getString(R.string.status_protocol_latency, handshakeType)
 
             val latencyBadgeText = when {
                 customStatus != null -> customStatus.toString()
@@ -1077,7 +1086,7 @@ class StatsBar @JvmOverloads constructor(
                 }
                 btnIpDetail?.visibility = if (DataStore.showLandingIp) View.VISIBLE else View.GONE
                 updateStatusViews()
-                if (DataStore.showLandingIp && LandingIpManager.getCachedInfo() == null) {
+                if (DataStore.showLandingIp && LandingIpManager.getCachedInfo(expectedProfileId = DataStore.selectedProxy) == null) {
                     refreshLandingIp(forceRefresh = false, isAutoRefresh = true)
                 }
                 if (lastMeasuredLatency <= 0) {
@@ -1150,8 +1159,8 @@ class StatsBar @JvmOverloads constructor(
                 return@runOnUi
             }
             val currentProfile = DataStore.selectedProxy
-            val cached = LandingIpManager.getCachedInfo()
-            if (!forceRefresh && cached != null && LandingIpManager.cachedProfileId == currentProfile) {
+            val cached = LandingIpManager.getCachedInfo(expectedProfileId = currentProfile)
+            if (!forceRefresh && cached != null) {
                 btnIpDetail?.visibility = View.VISIBLE
                 updateStatusViews()
                 return@runOnUi
@@ -1180,14 +1189,17 @@ class StatsBar @JvmOverloads constructor(
                 }
                 if (currentState != BaseService.State.Connected && !DataStore.serviceState.connected) return@launch
                 if (!DataStore.showLandingIp) return@launch
-                val profileForQuery = DataStore.selectedProxy
+                val profileForQuery = DataStore.currentProfile
+                if (profileForQuery <= 0L || profileForQuery != DataStore.selectedProxy) return@launch
                 val result = LandingIpManager.queryLandingIp(
                     profileId = profileForQuery,
                     forceRefresh = forceRefresh,
                     isAutoRefresh = isAutoRefresh,
                 ) { intermediateInfo ->
                     runOnUi {
-                        if ((currentState == BaseService.State.Connected || DataStore.serviceState.connected) && DataStore.showLandingIp) {
+                        if (DataStore.serviceState.connected && DataStore.showLandingIp &&
+                            profileForQuery == DataStore.currentProfile && profileForQuery == DataStore.selectedProxy
+                        ) {
                             val display = "${intermediateInfo.countryFlag} ${intermediateInfo.countryCode} ${intermediateInfo.ip}"
                             statusIpText.text = display
                             setStatusIpVisible(true)
@@ -1195,7 +1207,9 @@ class StatsBar @JvmOverloads constructor(
                         }
                     }
                 }
-                if (currentState != BaseService.State.Connected && !DataStore.serviceState.connected) return@launch
+                if (!DataStore.serviceState.connected || profileForQuery != DataStore.currentProfile ||
+                    profileForQuery != DataStore.selectedProxy
+                ) return@launch
                 if (!DataStore.showLandingIp) {
                     btnIpDetail?.visibility = View.GONE
                     setStatusIpVisible(false)

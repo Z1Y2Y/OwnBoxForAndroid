@@ -115,6 +115,9 @@ class MainActivity : ThemedActivity(),
     private var currentMainFragment: ToolbarFragment? = null
     private var lastFabClickElapsedMs = 0L
     private var stateSyncJob: Job? = null
+    private var mainControlsVisible: Boolean = true
+    private var isMainResumed: Boolean = false
+    private var pendingReloadSnackbar: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -122,6 +125,10 @@ class MainActivity : ThemedActivity(),
         val animateInitialControls = savedInstanceState == null
 
         binding = LayoutMainBinding.inflate(layoutInflater)
+        binding.drawerLayout.canStartFromList = { x, y ->
+            val page = supportFragmentManager.findFragmentById(R.id.fragment_holder) as? ConfigurationFragment
+            page?.canOpenDrawerFromList(x, y) == true && !binding.menuScrimOverlay.isShown
+        }
         binding.fab.initProgress(binding.fabProgress)
         io.nekohasekai.sagernet.ui.motion.SmoothMotion.run {
             binding.fab.attachSmoothPress(0.92f)
@@ -137,6 +144,16 @@ class MainActivity : ThemedActivity(),
         binding.fabContainer.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
             if ((bottom - top) != (oldBottom - oldTop) && !isDestroyed && !isFinishing) {
                 binding.fabContainer.post { syncFabPositionForBottomBar() }
+            }
+        }
+        binding.stats.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (!isDestroyed && !isFinishing && (top != oldTop || bottom != oldBottom)) {
+                syncSnackbarAnchorPosition()
+            }
+        }
+        binding.fabContainer.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (!isDestroyed && !isFinishing && (top != oldTop || bottom != oldBottom)) {
+                syncSnackbarAnchorPosition()
             }
         }
         val bottomFactor = UiScaleManager.bottomBarFactor()
@@ -411,7 +428,7 @@ class MainActivity : ThemedActivity(),
         }
 
         val isPreRelease = isPreview && (BuildConfig.PRE_VERSION_NAME.contains("preview", true) || BuildConfig.PRE_VERSION_NAME.contains("beta", true) || BuildConfig.PRE_VERSION_NAME.contains("alpha", true))
-        if (isPreRelease && DataStore.previewHintDismissedVersion != BuildConfig.PRE_VERSION_NAME) {
+        if (savedInstanceState == null && isPreRelease && DataStore.previewHintDismissedVersion != BuildConfig.PRE_VERSION_NAME) {
             MaterialAlertDialogBuilder(this)
                 .setTitle(BuildConfig.PRE_VERSION_NAME)
                 .setMessage(R.string.preview_version_hint)
@@ -425,6 +442,7 @@ class MainActivity : ThemedActivity(),
 
     override fun onResume() {
         super.onResume()
+        isMainResumed = true
         MessageStore.setCurrentActivity(this)
 
         if (DataStore.hideFromRecentApps) {
@@ -437,6 +455,26 @@ class MainActivity : ThemedActivity(),
         refreshNavMenu(DataStore.enableClashAPI)
         updateProxyModeCard()
         resyncServiceStateAsync()
+        syncSnackbarAnchorPosition()
+        flushPendingReloadSnackbarIfNeeded()
+    }
+
+    override fun onPause() {
+        isMainResumed = false
+        super.onPause()
+    }
+
+    private fun flushPendingReloadSnackbarIfNeeded() {
+        if (!pendingReloadSnackbar) return
+        pendingReloadSnackbar = false
+        if (!DataStore.serviceState.canStop) return
+        binding.coordinator.post {
+            if (isDestroyed || isFinishing || !isMainResumed || !DataStore.serviceState.canStop) return@post
+            syncSnackbarAnchorPosition()
+            snackbar(getString(R.string.need_reload)).setAction(R.string.apply) {
+                SagerNet.reloadService()
+            }.show()
+        }
     }
 
     private var lastPromptedClipboard: String = ""
@@ -765,6 +803,7 @@ class MainActivity : ThemedActivity(),
         menu.findItem(id)?.isChecked = true
         updateDrawerItemSelection(id)
         drawerSettingsButton.isSelected = id == R.id.nav_settings
+        drawerAboutButton.isSelected = id == R.id.nav_about
     }
 
     private fun attachDrawerScrollFades(drawerRoot: View, topFadeId: Int, bottomFadeId: Int) {
@@ -1180,6 +1219,12 @@ class MainActivity : ThemedActivity(),
                 rightMargin = 0,
                 bottomMargin = notchBottomMargin,
             )
+            // Patch 27 (supersedes patch 25's discrete compensation):
+            // StatsBar owns one progress animator. Every frame, place the
+            // FAB from that same progress: notch position when shown, and
+            // a complete bottom rest position when hidden. This follows
+            // NekoBox's anchored-FAB idea without letting BottomAppBar
+            // Behavior or FAB show/hide scaling move it independently.
             // Geometry from layout values only (never the live top, which can
             // lag a frame behind a margin change).
             val effectiveFabHeight = fabH * binding.fabContainer.scaleY
@@ -1293,6 +1338,68 @@ class MainActivity : ThemedActivity(),
                 }
             }
         }
+        syncSnackbarAnchorPosition(style)
+    }
+
+    private fun syncSnackbarAnchorPosition(style: Int = 2) { // MyBox patch 22: bottom bar style fixed to 2 (classic notch)
+        if (!this::binding.isInitialized) return
+        val anchorLp = binding.snackbarAnchor.layoutParams as? CoordinatorLayout.LayoutParams ?: return
+        val coordinatorHeight = binding.coordinator.height
+        val navInset = binding.stats.currentNavBottomInsetPx()
+        val statsVisible = mainControlsVisible && binding.stats.isVisuallyShowing()
+        val statsFallbackHeight = binding.stats.height.takeIf { it > 0 } ?: dp(if (style == 0) 64 else 60)
+        val statsFallbackBottomMargin = binding.stats.currentBottomMarginPx()
+        val statsVisualTop = if (binding.stats.isLaidOut && binding.stats.height > 0 && coordinatorHeight > 0) {
+            binding.stats.top
+        } else {
+            null
+        }
+
+        val fabVisible = mainControlsVisible &&
+            binding.fabContainer.visibility == View.VISIBLE &&
+            binding.fab.visibility == View.VISIBLE
+        val fabLp = binding.fabContainer.layoutParams as? CoordinatorLayout.LayoutParams
+        val fabHeight = binding.fabContainer.height.takeIf { it > 0 } ?: dp(64)
+        val fabScaleExtraTop = (fabHeight * ((binding.fabContainer.scaleY - 1f).coerceAtLeast(0f) / 2f)).toInt()
+        val fabFallbackHeight = fabHeight + fabScaleExtraTop
+        val fabFallbackBottomMargin = if (style == 2) {
+            if (statsVisible) {
+                (statsFallbackBottomMargin + statsFallbackHeight - (fabHeight / 2)).coerceAtLeast(0)
+            } else {
+                navInset + dp(18)
+            }
+        } else {
+            ((fabLp?.bottomMargin ?: (dp(18) + navInset)) - lastFabScrollTransY.toInt()).coerceAtLeast(0)
+        }
+        val fabVisualTop = if (style == 2 &&
+            binding.fabContainer.isLaidOut &&
+            binding.fabContainer.height > 0 &&
+            coordinatorHeight > 0 &&
+            fabLp?.anchorId == R.id.stats
+        ) {
+            (binding.fabContainer.top + binding.fabContainer.translationY - fabScaleExtraTop).toInt()
+        } else {
+            null
+        }
+
+        val targetBottomMargin = MainSnackbarLayoutPolicy.anchorBottomMarginPx(
+            coordinatorHeightPx = coordinatorHeight,
+            statsVisible = statsVisible,
+            statsVisualTopPx = statsVisualTop,
+            statsFallbackBottomMarginPx = statsFallbackBottomMargin,
+            statsFallbackHeightPx = statsFallbackHeight,
+            fabVisible = fabVisible,
+            fabVisualTopPx = fabVisualTop,
+            fabFallbackBottomMarginPx = fabFallbackBottomMargin,
+            fabFallbackHeightPx = fabFallbackHeight,
+            navBottomInsetPx = navInset,
+            gapAboveOverlayPx = dp(8),
+            baseBottomGapPx = dp(12),
+        )
+        if (anchorLp.bottomMargin != targetBottomMargin) {
+            anchorLp.bottomMargin = targetBottomMargin
+            binding.snackbarAnchor.layoutParams = anchorLp
+        }
     }
 
     private fun syncMainControls(
@@ -1302,6 +1409,7 @@ class MainActivity : ThemedActivity(),
         animate: Boolean,
     ) {
         val showControls = fragment is ConfigurationFragment || DataStore.showBottomBar
+        mainControlsVisible = showControls
         binding.stats.useExternalScrollDriver = fragment is ConfigurationFragment
         binding.stats.syncMainControls(
             showControls,
@@ -1341,6 +1449,7 @@ class MainActivity : ThemedActivity(),
                 binding.fab.visibility = View.INVISIBLE
             }
         }
+        syncSnackbarAnchorPosition()
     }
 
     private fun refreshConfigurationProfileState() {
@@ -1395,6 +1504,34 @@ class MainActivity : ThemedActivity(),
         return true
     }
 
+    private var phaseJob: Job? = null
+    private var renderedPhase: BaseService.State? = null
+
+    private fun showServicePhase(state: BaseService.State, failed: Boolean) {
+        if (renderedPhase == state && !failed) return
+        val cancelling = !failed && renderedPhase == BaseService.State.Connecting
+        renderedPhase = state
+        phaseJob?.cancel()
+        binding.servicePhase.visibility = View.GONE
+        if (state != BaseService.State.Connecting && state != BaseService.State.Stopping) return
+        phaseJob = lifecycleScope.launch {
+            delay(350)
+            val label = if (state == BaseService.State.Stopping) {
+                if (cancelling) R.string.ui_canceling else R.string.ui_disconnecting
+            } else {
+                val awg = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    runCatching {
+                        io.nekohasekai.sagernet.database.SagerDatabase.proxyDao
+                            .getById(DataStore.selectedProxy)?.wgBean?.isAwg == true
+                    }.getOrDefault(false)
+                }
+                if (awg) R.string.ui_handshake else R.string.connecting
+            }
+            binding.servicePhase.setText(label)
+            binding.servicePhase.visibility = View.VISIBLE
+        }
+    }
+
     private fun changeState(
         state: BaseService.State,
         msg: String? = null,
@@ -1407,11 +1544,8 @@ class MainActivity : ThemedActivity(),
         if (state == BaseService.State.Connected && previousState != BaseService.State.Connected) {
             scheduleRouteNodeCheckAfterConnect()
         }
-        val appContext = applicationContext
-        runOnDefaultDispatcher {
-            runCatching { io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(appContext) }
-        }
 
+        showServicePhase(state, msg != null)
         binding.fab.changeState(state, previousState, animate)
         binding.stats.changeState(state)
         syncMainControls(
@@ -1422,11 +1556,11 @@ class MainActivity : ThemedActivity(),
     }
 
     override fun snackbarInternal(text: CharSequence): Snackbar {
+        syncSnackbarAnchorPosition()
         return Snackbar.make(binding.coordinator, text, Snackbar.LENGTH_LONG).apply {
-            if (binding.fab.isShown) {
-                anchorView = binding.fabContainer
-            }
-            // TODO
+            anchorView = binding.snackbarAnchor
+            isAnchorViewLayoutListenerEnabled = true
+            view.elevation = dp(16).toFloat()
         }
     }
 
@@ -1627,6 +1761,10 @@ class MainActivity : ThemedActivity(),
                     refreshNavMenu(DataStore.enableClashAPI)
                 }
                 Key.PROFILE_ID -> {
+                    refreshConfigurationProfileState()
+                    runOnDefaultDispatcher {
+                        io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(applicationContext)
+                    }
                     LandingIpManager.clearCache(resetBackoff = true)
                     binding.stats.resetAutoTestBackoff()
                     if (DataStore.serviceState.connected) {
@@ -1658,9 +1796,13 @@ class MainActivity : ThemedActivity(),
                 }
                 Key.PROXY_APPS, Key.BYPASS_MODE, Key.INDIVIDUAL -> {
                     if (DataStore.serviceState.canStop) {
-                        snackbar(getString(R.string.need_reload)).setAction(R.string.apply) {
-                            SagerNet.reloadService()
-                        }.show()
+                        if (isMainResumed) {
+                            snackbar(getString(R.string.need_reload)).setAction(R.string.apply) {
+                                SagerNet.reloadService()
+                            }.show()
+                        } else {
+                            pendingReloadSnackbar = true
+                        }
                     }
                 }
                 Key.SMART_AUTO_STOP, Key.SMART_AUTO_STOP_NETWORKS -> {

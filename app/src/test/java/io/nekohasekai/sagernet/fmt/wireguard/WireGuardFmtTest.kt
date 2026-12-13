@@ -244,6 +244,47 @@ class WireGuardFmtTest {
     }
 
     @Test
+    fun dualStackAwgWithStandardHeadersRetainsExplicitZeroesAndDns() {
+        val bean = parseWireGuardConfig(
+            """
+            [Interface]
+            PrivateKey = $TEST_PRIVATE_KEY
+            Address = 172.16.0.2/32, 2001:db8::2/128
+            DNS = 1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001
+            MTU = 1280
+            Jc = 6
+            Jmin = 40
+            Jmax = 70
+            S1 = 0
+            S2 = 0
+            S3 = 0
+            S4 = 0
+            H1 = 1
+            H2 = 2
+            H3 = 3
+            H4 = 4
+            [Peer]
+            PublicKey = $TEST_PUBLIC_KEY
+            Endpoint = example.org:2408
+            AllowedIPs = 0.0.0.0/0, ::/0
+            PersistentKeepalive = 5
+            """.trimIndent()
+        ).single()
+        assertTrue(bean.isAwg)
+        val config = JavaUtil.gson.fromJson(bean.buildAmneziaWGConfig(12345), com.google.gson.JsonObject::class.java)
+        assertEquals(2, config.getAsJsonArray("addresses").size())
+        assertEquals(4, config.getAsJsonArray("dns").size())
+        assertEquals(5, config["keepalive"].asInt)
+        assertEquals(1280, config["mtu"].asInt)
+        val params = config.getAsJsonObject("parameters")
+        for (i in 1..4) {
+            assertEquals("0", params["s$i"].asString)
+            assertEquals(i.toString(), params["h$i"].asString)
+        }
+        assertEquals(6, params["jc"].asInt)
+    }
+
+    @Test
     fun parseWireGuardConfigParsesAwgFields() {
         val conf = """
             [Interface]
@@ -343,6 +384,138 @@ class WireGuardFmtTest {
         assertEquals(java.lang.Long.valueOf(1000000002L), parsed.h2)
         assertEquals(java.lang.Long.valueOf(1000000003L), parsed.h3)
         assertEquals(java.lang.Long.valueOf(1000000004L), parsed.h4)
+    }
+
+    @Test
+    fun amneziaWgRangesAndDnsSurviveImportBackupAndExport() {
+        val imported = parseWireGuardConfig(
+            """
+            [Interface]
+            Address = 10.0.0.2/32
+            PrivateKey = $TEST_PRIVATE_KEY
+            DNS = 10.0.0.1
+            h1 = 710001-710019
+            S4 = 12
+            I1 = <b 0x1122><r 12>
+            [Peer]
+            PublicKey = $TEST_PUBLIC_KEY
+            Endpoint = [2001:db8::1]:51820
+            PersistentKeepalive = 25
+            """.trimIndent()
+        ).single()
+        val restored = imported.clone()
+        val fromLink = requireNotNull(parseWireGuardLink(restored.toUri()))
+
+        assertTrue(fromLink.isAwg)
+        assertEquals("2001:db8::1", fromLink.serverAddress)
+        assertEquals("10.0.0.1", fromLink.tunnelDns)
+        assertEquals(25, fromLink.persistentKeepaliveInterval)
+        assertEquals("710001-710019", fromLink.awgParameters["h1"])
+        assertEquals("12", fromLink.awgParameters["s4"])
+        assertEquals("<b 0x1122><r 12>", fromLink.awgParameters["i1"])
+    }
+
+    @Test
+    fun longPacketsAndHeaderProtectionSurviveEditingAndSharing() {
+        val key = "ab".repeat(32)
+        val raw = """
+            [Interface]
+            Address = 10.0.0.2/32
+            PrivateKey = $TEST_PRIVATE_KEY
+            S1 = 12
+            S2 = 13
+            S3 = 14
+            S4 = 15
+            H1 = 4294967290-4294967295
+            H2 = 2
+            I1 = <b
+              0x494e56
+              495445>
+              <r 16>
+            I2 = <b 0x534950>
+            I3 = <t>
+            I4 = <rd 2>
+            I5 = <rc 6>
+            HeaderProtectionKey = $key
+            [Peer]
+            PublicKey = $TEST_PUBLIC_KEY
+            Endpoint = example.org:443
+        """.trimIndent()
+        val bean = parseWireGuardConfig(raw).single()
+        val before = bean.awgRuntimeParameters()
+        assertEquals("<b 0x494e56495445><r 16>", before["i1"])
+        assertEquals(key, before["header_protection_key"])
+        bean.replaceAwgParameters(before + ("h2" to "200-230"))
+        val restored = requireNotNull(parseWireGuardLink(bean.clone().toUri()))
+        assertEquals(before + ("h2" to "200-230"), restored.awgRuntimeParameters())
+        val params = JavaUtil.gson.fromJson(restored.buildAmneziaWGConfig(12345),
+            com.google.gson.JsonObject::class.java).getAsJsonObject("parameters")
+        assertEquals("4294967290-4294967295", params["h1"].asString)
+        assertEquals("200-230", params["h2"].asString)
+        assertEquals("14", params["s3"].asString)
+        assertEquals("<rc 6>", params["i5"].asString)
+        assertEquals(key, params["header_protection_key"].asString)
+    }
+
+    @Test
+    fun editingDoesNotTurnPlainWireGuardIntoAwgOrRestoreClearedValues() {
+        val bean = completeBean("")
+        bean.replaceAwgParameters(awgParameterNames.associateWith { "" })
+        assertFalse(bean.isAwg)
+        bean.h1 = 33L
+        assertEquals("33", bean.awgRuntimeParameters()["h1"])
+        bean.replaceAwgParameters(mapOf("h1" to "", "s4" to "0"))
+        assertEquals(mapOf("s4" to "0"), bean.awgRuntimeParameters())
+        assertTrue(validAwgValue("h3", "4294967294-4294967295"))
+        assertFalse(validAwgValue("h3", "4294967296"))
+        assertFalse(validAwgValue("h2", "40-30"))
+        assertFalse(validAwgValue("header_protection_key", "bad"))
+        assertFalse(validAwgValue("i2", "<b 0x11>\nkey=secret"))
+    }
+
+    @Test
+    fun jsonAndLinkNormalizeCaseAndAlternateKeySpellings() {
+        val endpoint = buildSingBoxEndpointWireGuardBean(completeBean(""))
+        val json = JavaUtil.gson.toJsonTree(endpoint.asMap()).asJsonObject
+        json.addProperty("type", "awg")
+        json.addProperty("H1", "50-60")
+        json.addProperty("S3", 12)
+        json.addProperty("I2", "<b 0x1122>")
+        json.addProperty("header-protection-key", "ab".repeat(32))
+        val bean = requireNotNull(parseWireGuardEndpoint(json))
+        assertTrue(bean.isAwg)
+        assertEquals("<b 0x1122>", bean.awgParameters["i2"])
+        assertEquals("50-60", bean.awgParameters["h1"])
+        assertEquals("12", bean.awgParameters["s3"])
+        assertEquals("ab".repeat(32), bean.awgParameters["header_protection_key"])
+        val link = bean.toUri().replace("header_protection_key=", "HeaderProtectionKey=").replace("h1=", "H1=")
+        assertEquals(bean.awgParameters, requireNotNull(parseWireGuardLink(link)).awgParameters)
+    }
+
+    @Test
+    fun clashOptionsOverridePeerAndKeepExplicitZero() = kotlinx.coroutines.runBlocking {
+        val text = """
+            proxies:
+              - name: test
+                type: wireguard
+                server: example.org
+                port: 443
+                ip: 10.0.0.2
+                private-key: "$TEST_PRIVATE_KEY"
+                public-key: "$TEST_PUBLIC_KEY"
+                H1: 55
+                amnezia-wg-option:
+                  H1: "100-110"
+                  S4: 0
+                  I2: "<b 0x534950>"
+                  HeaderProtectionKey: "${"ac".repeat(32)}"
+        """.trimIndent()
+        val bean = io.nekohasekai.sagernet.group.RawUpdater.parseRaw(text)!!.single() as WireGuardBean
+        assertTrue(bean.isAwg)
+        assertEquals("100-110", bean.awgParameters["h1"])
+        assertEquals("0", bean.awgParameters["s4"])
+        assertEquals("<b 0x534950>", bean.awgParameters["i2"])
+        assertEquals("ac".repeat(32), bean.awgParameters["header_protection_key"])
     }
 
     private fun completeBean(reservedValue: String) = WireGuardBean().apply {

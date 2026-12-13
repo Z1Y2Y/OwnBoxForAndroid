@@ -7,11 +7,12 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.util.TypedValue
 import android.view.View
 import android.widget.TextView
-import androidx.core.content.ContextCompat
 import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceGroupAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -20,20 +21,16 @@ import io.nekohasekai.sagernet.ktx.dp2px
 import io.nekohasekai.sagernet.ktx.getColorAttr
 import io.nekohasekai.sagernet.utils.Theme
 
-/**
- * TelegramGroupedPreferenceDecoration
- *
- * 为 PreferenceFragmentCompat 的 RecyclerView 呈现纯正 Telegram 风格的聚合卡片：
- * 1. 24dp 极致圆角容器 + 1dp 轮廓描边（全主题与 AMOLED 纯黑完美自适应）
- * 2. 卡片内项与项之间带有文字对齐的内嵌细线分割（Hairline Divider，最后一项不画线）
- * 3. 单元行水波纹点击反馈在卡片四个角按 24dp 圆角平滑裁切
- * 4. 分类小标题置于卡片外部，采用主题主色加粗显示
- */
-class TelegramGroupedPreferenceDecoration(private val context: Context) : RecyclerView.ItemDecoration() {
+/** Draws rounded cards and inset dividers around contiguous preference rows. */
+class TelegramGroupedPreferenceDecoration(
+    private val context: Context,
+    private val styleFormText: Boolean = false,
+) : RecyclerView.ItemDecoration() {
 
-    private val cardRadius = dp2px(18).toFloat()
+    private val cardRadius = dp2px(21).toFloat()
     private val strokeWidth = (0.7f * context.resources.displayMetrics.density).coerceAtLeast(1f)
-    private val marginHorizontal = dp2px(14)
+    private val marginHorizontal = dp2px(16)
+    private val sectionTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -46,7 +43,7 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
 
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        this.strokeWidth = dp2px(1).toFloat()
+        strokeWidth = 0.5f * context.resources.displayMetrics.density
     }
 
     private val cardRect = RectF()
@@ -83,7 +80,8 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
             } else {
                 Theme.getPrimaryColor(context)
             }
-            titleView?.setTextColor(headerColor)
+            titleView?.setTextColor(Theme.resolveReadableThemeColor(context, headerColor, resolvedBgColor(context)))
+            titleView?.typeface = sectionTypeface
         } else {
             outRect.left = marginHorizontal
             outRect.right = marginHorizontal
@@ -96,14 +94,20 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
 
             applyGroupRipple(view, isFirst, isLast)
 
-            val minH = dp2px(48)
+            val summary = view.findViewById<TextView>(android.R.id.summary)
+            val minH = dp2px(if (summary?.visibility == View.VISIBLE && !summary.text.isNullOrBlank()) 66 else 54)
             if (view.minimumHeight != minH) view.minimumHeight = minH
-            val targetPadV = dp2px(4)
+            val targetPadV = dp2px(6)
             if (view.paddingTop != targetPadV || view.paddingBottom != targetPadV) {
                 view.setPaddingRelative(view.paddingStart, targetPadV, view.paddingEnd, targetPadV)
             }
 
             val titleView = view.findViewById<TextView>(android.R.id.title)
+            if (styleFormText) {
+                titleView?.typeface = sectionTypeface
+                view.findViewById<TextView>(android.R.id.summary)
+                    ?.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            }
             val textContainer = titleView?.parent as? View
             if (textContainer != null && textContainer !== view) {
                 val targetTextPadV = dp2px(4)
@@ -228,8 +232,11 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
             else -> Color.parseColor("#0F000000")
         }
 
-        val insetStart = dp2px(60).toFloat()
-        val insetEnd = dp2px(16).toFloat()
+        val insetLeading = dp2px(58).toFloat()
+        val insetTrailing = dp2px(16).toFloat()
+        val isRtl = parent.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val insetLeft = if (isRtl) insetTrailing else insetLeading
+        val insetRight = if (isRtl) insetLeading else insetTrailing
 
         for (i in 0 until parent.childCount) {
             val child = parent.getChildAt(i)
@@ -241,8 +248,8 @@ class TelegramGroupedPreferenceDecoration(private val context: Context) : Recycl
             val isLast = pos == adapter.itemCount - 1 || adapter.getItem(pos + 1) is PreferenceCategory
             if (!isLast) {
                 val y = child.bottom.toFloat() + child.translationY
-                val startX = child.left.toFloat() + insetStart
-                val endX = child.right.toFloat() - insetEnd
+                val startX = child.left.toFloat() + insetLeft
+                val endX = child.right.toFloat() - insetRight
                 c.drawLine(startX, y, endX, y, dividerPaint)
             }
         }

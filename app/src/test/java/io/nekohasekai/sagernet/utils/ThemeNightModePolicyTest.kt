@@ -118,15 +118,56 @@ class ThemeNightModePolicyTest {
         )
 
         val themesXml = sourceFile("src/main/res/values/themes.xml").readText()
-        for (styleName in listOf("Theme.SagerNet.Yellow", "Theme.SagerNet.Dialog.Yellow")) {
+        for (styleName in listOf(
+            "Theme.SagerNet.Amber",
+            "Theme.SagerNet.Dialog.Amber",
+            "Theme.SagerNet.Cyan",
+            "Theme.SagerNet.Dialog.Cyan",
+            "Theme.SagerNet.Grey",
+            "Theme.SagerNet.Dialog.Grey",
+            "Theme.SagerNet.LightBlue",
+            "Theme.SagerNet.Dialog.LightBlue",
+            "Theme.SagerNet.LightGreen",
+            "Theme.SagerNet.Dialog.LightGreen",
+            "Theme.SagerNet.Lime",
+            "Theme.SagerNet.Dialog.Lime",
+            "Theme.SagerNet.Orange",
+            "Theme.SagerNet.Dialog.Orange",
+            "Theme.SagerNet.Yellow",
+            "Theme.SagerNet.Dialog.Yellow",
+        )) {
             val styleStart = themesXml.indexOf("<style name=\"$styleName\"")
             assertTrue("$styleName must exist in themes.xml", styleStart >= 0)
             val styleEnd = themesXml.indexOf("</style>", styleStart)
             assertTrue("$styleName must close cleanly", styleEnd > styleStart)
             val styleBlock = themesXml.substring(styleStart, styleEnd)
+            val expectedOnPrimary = if (styleName.endsWith(".Grey")) {
+                "@color/color_grey_theme_on_primary"
+            } else {
+                "@color/black"
+            }
             assertTrue(
-                "$styleName must set colorOnPrimary to @color/black",
-                styleBlock.contains("<item name=\"colorOnPrimary\">@color/black</item>"),
+                "$styleName must use a readable colorOnPrimary",
+                styleBlock.contains("<item name=\"colorOnPrimary\">$expectedOnPrimary</item>"),
+            )
+            assertTrue(
+                "$styleName must use a readable colorOnPrimarySurface",
+                styleBlock.contains("<item name=\"colorOnPrimarySurface\">$expectedOnPrimary</item>") ||
+                    styleName.contains("Yellow"),
+            )
+        }
+
+        for (filePath in listOf(
+            "src/main/java/io/nekohasekai/sagernet/ui/ToolboxSpeedTestActivity.kt",
+            "src/main/java/io/nekohasekai/sagernet/ui/LocalPingActivity.kt",
+            "src/main/java/io/nekohasekai/sagernet/ui/TracerouteActivity.kt",
+            "src/main/java/io/nekohasekai/sagernet/ui/StunActivity.kt",
+            "src/main/java/io/nekohasekai/sagernet/ui/IperfActivity.kt",
+        )) {
+            val src = sourceFile(filePath).readText()
+            assertTrue(
+                "$filePath must style its primary action button via ToolboxUiHelper.styleActionButton",
+                src.contains("ToolboxUiHelper.styleActionButton"),
             )
         }
 
@@ -145,3 +186,4 @@ class ThemeNightModePolicyTest {
         )
     }
 }
+

@@ -71,6 +71,9 @@
             app:summary="@string/show_landing_ip_sum"
             app:title="@string/show_landing_ip"
             app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="@string/ui_groups">
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:icon="@drawable/ic_file_cloud_queue"
@@ -84,11 +87,20 @@
             app:summary="@string/show_balancer_summary_sum"
             app:title="@string/show_balancer_summary" />
         <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:icon="@drawable/ic_baseline_link_24"
+            app:key="showChainSummary"
+            app:summary="@string/show_chain_summary_sum"
+            app:title="@string/show_chain_summary" />
+        <SwitchPreferenceCompat
             app:defaultValue="false"
             app:icon="@drawable/solar_widget_5_linear"
             app:key="showAllGroupsTab"
             app:title="@string/show_all_groups_tab"
             app:summary="@string/show_all_groups_tab_summary" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="@string/ui_confirmations">
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:icon="@drawable/solar_trash_bin_trash_linear"

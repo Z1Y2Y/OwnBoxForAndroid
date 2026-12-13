@@ -27,7 +27,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
-import com.simplecityapps.recyclerview_fastscroll.views.FastScrollRecyclerView
+import io.nekohasekai.sagernet.widget.SmoothFastScrollRecyclerView
 import io.nekohasekai.sagernet.BuildConfig
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
@@ -123,6 +123,7 @@ class AppManagerActivity : ThemedActivity() {
                     appsAdapter.notifyItemChanged(pos, SWITCH)
                 }
             }
+            updateSelectionSummary()
             scheduleSaveIndividual()
         }
     }
@@ -151,7 +152,7 @@ class AppManagerActivity : ThemedActivity() {
 
     private inner class AppsAdapter : RecyclerView.Adapter<AppViewHolder>(),
         Filterable,
-        FastScrollRecyclerView.SectionedAdapter {
+        SmoothFastScrollRecyclerView.SectionedAdapter {
         var filteredApps = apps
 
         suspend fun reload(proxiedSnapshot: SparseBooleanArray): List<ProxiedApp> {
@@ -199,6 +200,7 @@ class AppManagerActivity : ThemedActivity() {
             override fun publishResults(constraint: CharSequence, results: FilterResults) {
                 @Suppress("UNCHECKED_CAST")
                 filteredApps = results.values as List<ProxiedApp>
+                updateSelectionSummary()
                 notifyDataSetChanged()
             }
         }
@@ -482,7 +484,15 @@ class AppManagerActivity : ThemedActivity() {
         return super.onOptionsItemSelected(item)
     }
 
+    private fun updateSelectionSummary() {
+        supportActionBar?.subtitle = getString(
+            if (DataStore.bypass) R.string.ui_apps_bypass else R.string.ui_apps_proxy,
+            apps.count { isProxiedApp(it) }
+        )
+    }
+
     private fun updateAutoSelectButtonText() {
+        updateSelectionSummary()
         binding.autoSelectProxyApps.setText(
             if (DataStore.bypass) R.string.auto_select_bypass_apps else R.string.auto_select_proxy_apps
         )

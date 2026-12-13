@@ -251,18 +251,26 @@ class SpeedTestAndroidContractTest {
     fun urlTestQueueResultClearingAndUnavailableDeletionRemainWired() {
         val fragment = source("main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt")
         val urlTest = fragment
-            .substringAfter("fun urlTest()")
+            .substringAfter("fun urlTest(targetProfileIds:")
             .substringBefore("inner class GroupPagerAdapter")
         val actions = fragment
             .substringAfter("R.id.action_connection_test_clear_results ->")
             .substringBefore("R.id.action_remove_duplicate ->")
 
         assertTrue(urlTest.contains("repeat(DataStore.connectionTestConcurrent)"))
-        assertTrue(urlTest.contains("val urlTest = UrlTest(targetUrl)"))
+        assertTrue(urlTest.contains("val urlTest = UrlTest(targetUrl, service)"))
         assertTrue(urlTest.contains("profile.ping = result"))
         assertTrue(urlTest.contains("ProfileManager.postUpdate(profile, false)"))
-        assertTrue(urlTest.contains("GroupManager.postReload(DataStore.currentGroupId())"))
-        assertTrue(urlTest.contains("DataStore.runningTest = false"))
+        val testDialog = fragment.substringAfter("inner class TestDialog(").substringBefore("fun urlTestSingle(")
+        for (batch in listOf(urlTest.substringBefore("fun tcpPingTest("), urlTest.substringAfter("fun tcpPingTest("))) {
+            assertTrue(batch.contains("TestDialog(if (isAll) ALL_GROUPS_SENTINEL_ID else group.id)"))
+            assertTrue(batch.contains("test.update(profile)"))
+            assertTrue(batch.contains("test.scheduleSort()"))
+            assertTrue(batch.contains("test.finish(mainJob, dialog)"))
+        }
+        assertTrue(testDialog.contains("page.proxyGroup.id == groupId"))
+        assertTrue(testDialog.contains("reloadProfiles(afterLatencyTest = true)"))
+        assertTrue(testDialog.contains("DataStore.runningTest = false"))
 
         assertTrue(actions.contains("SagerDatabase.proxyDao.clearTestResults(DataStore.currentGroupId())"))
         assertTrue(actions.contains("it.adapter?.clearTestResults()"))

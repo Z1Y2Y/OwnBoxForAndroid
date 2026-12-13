@@ -34,8 +34,10 @@ import io.nekohasekai.sagernet.fmt.shadowsocksr.buildSingBoxOutboundShadowsocksR
 import io.nekohasekai.sagernet.fmt.snell.SnellBean
 import io.nekohasekai.sagernet.fmt.snell.buildSingBoxOutboundSnellBean
 import io.nekohasekai.sagernet.fmt.wireguard.WireGuardBean
+import io.nekohasekai.sagernet.fmt.wireguard.buildAmneziaWGConfig
 import io.nekohasekai.sagernet.fmt.wireguard.buildSingBoxEndpointWireGuardBean
 import io.nekohasekai.sagernet.ktx.Logs
+import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ktx.isIpAddress
 import io.nekohasekai.sagernet.ktx.isIpAddressV6
 import io.nekohasekai.sagernet.ktx.unwrapIPV6Host
@@ -57,9 +59,9 @@ import moe.matsuri.nb4a.utils.Util
 import moe.matsuri.nb4a.utils.listByLineOrComma
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import io.nekohasekai.sagernet.route.RouteRuleEditor
+import java.util.UUID
 
 private class EmptyUnselectedBalancerException(val balancerName: String) : RuntimeException()
-
 const val TAG_MIXED = "mixed-in"
 
 internal val GOOGLE_PLAY_DOMAIN_SUFFIXES: List<String> = listOf(
@@ -90,6 +92,18 @@ internal val GOOGLE_PLAY_DOMAIN_SUFFIXES: List<String> = listOf(
     "gvt2-cn.com",
     "googleusercontent.com",
     "ggpht.com",
+)
+
+internal val LANDING_IP_PROBE_DOMAINS: List<String> = listOf(
+    "my.ippure.com",
+    "get.geojs.io",
+    "iplocate.io",
+    "api.ipquery.io",
+    "proxycheck.io",
+    "scamalytics.com",
+    "ip-api.com",
+    "api.ip.sb",
+    "ident.me",
 )
 
 internal fun syncRuleSetDownloadDetours(
@@ -394,10 +408,13 @@ internal fun buildAutoSelectOutbound(
     cache_key = cacheKey.takeIf { it.isNotBlank() }
 
     val initialDelays = HashMap<String, Int>()
+    val statusByTag = HashMap<String, Int>()
     memberEntities.forEachIndexed { idx, member ->
         val mTag = memberTags.getOrNull(idx) ?: return@forEachIndexed
-        if (member.ping > 0) {
-            initialDelays[mTag] = member.ping
+        statusByTag.putIfAbsent(mTag, member.status)
+        val isHealthyStatus = member.status != 2 && member.status != 3 && member.status >= 0
+        if (isHealthyStatus && member.ping > 0) {
+            initialDelays[mTag] = member.ping.coerceAtMost(65535)
         }
     }
     if (initialDelays.isNotEmpty()) {
@@ -408,8 +425,15 @@ internal fun buildAutoSelectOutbound(
         memberTags.distinct()
     } else {
         memberTags.distinct().sortedWith(compareBy<String> { tag ->
+            val status = statusByTag[tag] ?: 0
+            val isFailed = status == 2 || status == 3 || status < 0
             val p = initialDelays[tag] ?: 0
-            if (p > 0) 0 else 1
+            when {
+                !isFailed && status == 1 && p > 0 -> 0
+                !isFailed && p > 0 -> 1
+                !isFailed -> 2
+                else -> 3
+            }
         }.thenBy { tag ->
             initialDelays[tag] ?: Int.MAX_VALUE
         })
@@ -464,6 +488,19 @@ internal fun buildAutoSelectOutbound(
             }
         }
         tiers = buckets
+    }
+}
+
+// AWG transport can itself use UDP 443. Exempt only our loopback mappings
+// from automatic QUIC blocking, leaving their normal chain routing intact.
+internal fun Rule_DefaultOptions.excludeAwgTransport(tags: Set<String>): SingBoxOptions.Rule {
+    if (tags.isEmpty()) return this
+    val match = asMap().toMutableMap().apply { remove("action") }
+    return SingBoxOptions.Rule().apply {
+        type = "logical"
+        _hack_config_map["mode"] = "and"
+        _hack_config_map["rules"] = listOf(match, mapOf("inbound" to tags.toList(), "invert" to true))
+        _hack_config_map["action"] = "reject"
     }
 }
 
@@ -563,6 +600,7 @@ internal class ChainGraphContext(
     private val forExport: Boolean = false,
     private val mainProfileId: Long = 0L,
 ) {
+    val awgMappingTags = linkedSetOf<String>()
     var nextCustomChainId: Long = -1L
     var mainChainBalancerId: Long = 0L
     private val disabledGroupCache = HashMap<Long, Boolean>()
@@ -608,16 +646,10 @@ internal class ChainGraphContext(
         useGroupLanding: Boolean = true,
     ): MutableList<ProxyEntity> {
         val thisGroup = getGroup(entity.groupId)
-        val frontProxy = if (useGroupFront) thisGroup?.frontProxy?.let { getById(it) } else null
-        val landingProxy = if (useGroupLanding) thisGroup?.landingProxy?.let { getById(it) } else null
+        val frontProxy = if (useGroupFront) thisGroup?.frontProxy?.takeIf { it > 0L }?.let { getById(it) } else null
+        val landingProxy = if (useGroupLanding) thisGroup?.landingProxy?.takeIf { it > 0L }?.let { getById(it) } else null
         val list = resolveChainInternal(entity)
-        if (frontProxy != null) {
-            list.add(frontProxy)
-        }
-        if (landingProxy != null) {
-            list.add(0, landingProxy)
-        }
-        return list
+        return appendGroupFrontAndLandingHops(list, frontProxy, landingProxy)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -674,15 +706,10 @@ internal class ChainGraphContext(
                 entitiesByIdsProvider = getEntities,
                 isGroupDisabled = ::isGroupDisabledCached,
             )
-            // test5 (N3): fallback members keep resolver order, like priority.
-            // BalancerMemberResolver already skips sortForColdStart for
-            // priority/fallback, but this re-sorted every non-priority list —
-            // so a fallback bean's preview order (resolver order) was rebuilt
-            // into latency order at build time. Latency mode still sorts.
-            val memberEntities = if (!balancerBean.isPriorityMode() && !balancerBean.isFallbackMode()) {
-                BalancerMemberResolver.sortForColdStart(resolvedResult.members)
-            } else {
+            val memberEntities = if (balancerBean.isPriorityMode() || balancerBean.isFallbackMode()) {
                 resolvedResult.members
+            } else {
+                BalancerMemberResolver.sortForColdStart(resolvedResult.members)
             }
             if (memberEntities.isEmpty() && !forExport) {
                 if (isMainChain || (mainProfileId > 0L && entity.id == mainProfileId)) {
@@ -875,6 +902,9 @@ internal class ChainGraphContext(
         isMainChain: Boolean,
     ): String {
         if (profileList.isEmpty()) return TAG_DIRECT
+        if (forExport && profileList.any { it.wgBean?.isAwg == true }) {
+            throw IllegalArgumentException(app.getString(R.string.amneziawg_config_export))
+        }
 
         // profileList 的顺序即应用流量经过各 outbound 的顺序：前一跳通过
         // detour 交给后一跳拨号，最后一项直接连接物理网络。
@@ -900,7 +930,9 @@ internal class ChainGraphContext(
         lateinit var pastInboundTag: String
         var pastEntity: ProxyEntity? = null
         val externalChainMap = LinkedHashMap<Int, ProxyEntity>()
-        externalIndexMap.add(IndexEntity(externalChainMap))
+        val amneziaWG = mutableMapOf<Int, ConfigBuildResult.AmneziaWGAdapter>()
+        externalIndexMap.add(IndexEntity(externalChainMap, amneziaWG))
+        var terminalUsesMapping = false
         val chainOutbounds = ArrayList<SingBoxOption>()
 
         var chainTagOut = ""
@@ -1034,13 +1066,14 @@ internal class ChainGraphContext(
 
             if (resolvedTag.reused) continue
 
-            if (proxyEntity.needExternal()) {
-                val localPort = mkPort()
-                externalChainMap[localPort] = proxyEntity
+            val awgBean = (bean as? WireGuardBean)?.takeIf { it.isAwg }
+            val localAdapterPort = if (proxyEntity.needExternal()) mkPort() else null
+            if (localAdapterPort != null) {
+                externalChainMap[localAdapterPort] = proxyEntity
                 currentOutbound = Outbound_SocksOptions().apply {
                     type = "socks"
                     server = LOCALHOST
-                    server_port = localPort
+                    server_port = localAdapterPort
                 }
             } else {
                 currentOutbound = when (bean) {
@@ -1151,6 +1184,7 @@ internal class ChainGraphContext(
 
             bean.finalAddress = bean.serverAddress
             bean.finalPort = bean.serverPort
+            terminalUsesMapping = false
             if (bean.canMapping() && proxyEntity.needExternal()) {
                 var needExternal = true
                 if (index == profileList.lastIndex) {
@@ -1168,6 +1202,23 @@ internal class ChainGraphContext(
                     val mappingPort = mkPort()
                     bean.finalAddress = LOCALHOST
                     bean.finalPort = mappingPort
+                    if (awgBean != null && localAdapterPort != null) {
+                        val password = UUID.randomUUID().toString()
+                        amneziaWG[localAdapterPort] = ConfigBuildResult.AmneziaWGAdapter(
+                            awgBean.buildAmneziaWGConfig(mappingPort), password,
+                            (isMainChain && rootEntity.type != ProxyEntity.TYPE_BALANCER) ||
+                                proxyEntity.id == mainProfileId,
+                        )
+                        (currentOutbound as Outbound_SocksOptions).apply {
+                            username = "ownbox"
+                            this.password = password
+                            udp_over_tcp = UDPOverTCPOptions().apply {
+                                enabled = true
+                                version = 2
+                            }
+                        }
+                        terminalUsesMapping = true
+                    }
 
                     inbounds.add(Inbound_DirectOptions().apply {
                         type = "direct"
@@ -1179,11 +1230,12 @@ internal class ChainGraphContext(
                         override_port = bean.serverPort
 
                         pastInboundTag = tag
+                        if (awgBean != null) awgMappingTags.add(tag)
 
                         if (index == profileList.lastIndex) {
                             route.rules.add(Rule_DefaultOptions().apply {
                                 inbound = listOf(tag)
-                                outbound = TAG_DIRECT
+                                outbound = if (awgBean != null) externalDetour ?: TAG_DIRECT else TAG_DIRECT
                             })
                         }
                     })
@@ -1196,7 +1248,7 @@ internal class ChainGraphContext(
             pastEntity = proxyEntity
         }
 
-        if (!externalDetour.isNullOrBlank() && chainOutbounds.isNotEmpty()) {
+        if (!externalDetour.isNullOrBlank() && chainOutbounds.isNotEmpty() && !terminalUsesMapping) {
             chainOutbounds.last().detourTo(externalDetour)
         }
 
@@ -1207,6 +1259,21 @@ internal class ChainGraphContext(
 
 private fun endpointTag(value: Any?): String? {
     return (value as? Map<*, *>)?.get("tag")?.toString()?.takeIf { it.isNotBlank() }
+}
+
+internal fun appendGroupFrontAndLandingHops(
+    hops: MutableList<ProxyEntity>,
+    frontProxy: ProxyEntity?,
+    landingProxy: ProxyEntity?,
+): MutableList<ProxyEntity> {
+    val existingIds = hops.mapNotNullTo(HashSet()) { it.id.takeIf { id -> id > 0L } }
+    if (frontProxy != null && (frontProxy.id <= 0L || existingIds.add(frontProxy.id))) {
+        hops.add(frontProxy)
+    }
+    if (landingProxy != null && (landingProxy.id <= 0L || existingIds.add(landingProxy.id))) {
+        hops.add(0, landingProxy)
+    }
+    return hops
 }
 
 private fun mergeEndpointList(
@@ -1303,7 +1370,12 @@ class ConfigBuildResult(
     val activeStrategyKind: String = "",
     val activeStrategyId: Long = 0L,
 ) {
-    data class IndexEntity(var chain: LinkedHashMap<Int, ProxyEntity>)
+    data class IndexEntity(
+        var chain: LinkedHashMap<Int, ProxyEntity>,
+        val amneziaWG: Map<Int, AmneziaWGAdapter> = emptyMap(),
+    )
+
+    data class AmneziaWGAdapter(val config: String, val password: String, val prepare: Boolean)
 }
 
 private fun sanitizeDnsEntry(value: String): String {
@@ -1824,6 +1896,10 @@ fun buildConfig(
                 tag = TAG_MIXED
                 listen = bind
                 listen_port = DataStore.mixedPort
+                if (DataStore.allowAccess) {
+                    // Recycle idle shared UDP sessions faster so disconnected peer states clear promptly.
+                    udp_timeout = 60L
+                }
                 if (DataStore.mixedInboundNeedsAuth) {
                     users = listOf(User().also { u ->
                         u.username = DataStore.mixedUsername
@@ -2562,6 +2638,18 @@ fun buildConfig(
                 domain_suffix = GOOGLE_PLAY_DOMAIN_SUFFIXES
                 server = "dns-remote"
             }
+            val landingProbeDnsRule = DNSRule_DefaultOptions().apply {
+                domain = LANDING_IP_PROBE_DOMAINS
+                server = "dns-remote"
+            }
+            val firstDirectDnsIdx = dns.rules.indexOfFirst {
+                it is DNSRule_DefaultOptions && it.server == "dns-direct"
+            }
+            if (firstDirectDnsIdx >= 0) {
+                dns.rules.add(firstDirectDnsIdx, landingProbeDnsRule)
+            } else {
+                dns.rules.add(landingProbeDnsRule)
+            }
             dns.rules.add(googlePlayDnsRule)
 
             // 未开 DNS 路由时，用户直连规则的 AAAA 拒绝也需补上（MyBox 语义；两条分支都 addAll，
@@ -2675,6 +2763,29 @@ fun buildConfig(
                     ip_cidr = remoteIps.toList()
                     outbound = mainProxyTag
                 })
+            }
+
+            // 6.5 内置落地 IP 与风险检测域名强制走主代理出站（同时覆盖纯 TUN 与混合入站模式），
+            // 避免在绕过大陆或智能分流模式下误命中直连而瞬间测出国内真实出口 IP
+            topRouteRules.add(Rule_DefaultOptions().apply {
+                domain = LANDING_IP_PROBE_DOMAINS
+                outbound = mainProxyTag
+            })
+            if (!DataStore.mixedInboundDisabled) {
+                topRouteRules.add(Rule_DefaultOptions().apply {
+                    inbound = listOf(TAG_MIXED)
+                    domain = listOf("cloudflare.com")
+                    outbound = mainProxyTag
+                })
+            } else if (isVPN && SagerNet.isInitialized()) {
+                val selfPkg = SagerNet.application.packageName
+                if (selfPkg.isNotBlank()) {
+                    topRouteRules.add(Rule_DefaultOptions().apply {
+                        package_name = listOf(selfPkg)
+                        domain = listOf("cloudflare.com")
+                        outbound = mainProxyTag
+                    })
+                }
             }
 
             // 7. 未拦截远程 DNS 兜底保护（port 53 / protocol dns 流量强制走代理）

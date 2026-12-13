@@ -32,4 +32,28 @@ interface ISagerNetService {
   String getPendingTrafficStatsJson();
   void clearSessionTrafficStats();
   void deleteProfileTrafficStats(long profileId);
+
+  String queryActiveDnsJson(String paramsJson);
+  String runActiveNatTestJson(String paramsJson);
+  oneway void cancelActiveNatTest();
+
+  boolean startActiveToolboxSpeedTest(String paramsJson);
+  String getActiveToolboxSpeedTestJson();
+  oneway void cancelActiveToolboxSpeedTest();
+  String probeActiveToolboxSpeedTestJson(String paramsJson);
+  String listActiveToolboxSpeedTestServersJson(String paramsJson);
+  String getPendingToolboxTrafficJson();
+
+  String traceActiveRouteJson(String paramsJson);
+  String traceActiveDnsJson(String paramsJson);
+  String listLocalRuleSetsJson();
+  String lookupRuleSetsJson(String paramsJson);
+
+  String getNodeTopologyConnectionsJson(long profileId, in long[] strategyIds);
+  String probeNodeTopologyExitIp(long profileId);
+  oneway void cancelToolboxRequest(String id);
+  String probeNodeTopologyJson(long profileId, String id);
+  oneway void updateToolboxSpeedNotification(String requestId, boolean direct, long txRate, long rxRate);
+  oneway void clearToolboxSpeedNotification(String requestId);
+  int urlTestActiveAmneziaWG(long profileId, String url, int timeoutMs);
 }

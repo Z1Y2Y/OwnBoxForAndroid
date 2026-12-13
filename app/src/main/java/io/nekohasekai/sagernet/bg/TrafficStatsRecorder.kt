@@ -16,6 +16,9 @@ object TrafficStatsRecorder {
     private var pendingDaily = TrafficStatsDb.DailyDelta()
     private val pendingProfiles = HashMap<Long, TrafficStatsDb.ProfileDelta>()
     private val pendingApps = HashMap<String, TrafficStatsDb.AppDelta>()
+    private val pendingHosts = HashMap<String, TrafficStatsDb.HostDelta>()
+    private val pendingRules = HashMap<String, TrafficStatsDb.RuleDelta>()
+    private val pendingHours = HashMap<Int, TrafficStatsDb.HourlyDelta>()
 
     private var sessionSummary = TrafficStatsDb.DailyDelta()
     private val sessionProfiles = HashMap<Long, TrafficStatsDb.ProfileDelta>()
@@ -123,11 +126,80 @@ object TrafficStatsRecorder {
         }
     }
 
+    @Synchronized
+    fun recordToolboxDeltasJson(json: String?) {
+        if (json.isNullOrBlank()) return
+        rollDayIfNeeded()
+        val root = runCatching { JSONObject(json) }.getOrNull() ?: return
+        root.optJSONArray("hosts")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val host = obj.optString("host", "").trim()
+                if (host.isEmpty()) continue
+                val pRx = obj.optLong("proxyRx", 0L).coerceAtLeast(0L)
+                val pTx = obj.optLong("proxyTx", 0L).coerceAtLeast(0L)
+                val dRx = obj.optLong("directRx", 0L).coerceAtLeast(0L)
+                val dTx = obj.optLong("directTx", 0L).coerceAtLeast(0L)
+                val hits = obj.optLong("hits", 0L).coerceAtLeast(0L)
+                if (pRx == 0L && pTx == 0L && dRx == 0L && dTx == 0L && hits == 0L) continue
+                val pending = pendingHosts.getOrPut(host) { TrafficStatsDb.HostDelta(host) }
+                pending.proxyRx += pRx
+                pending.proxyTx += pTx
+                pending.directRx += dRx
+                pending.directTx += dTx
+                pending.hits += hits
+            }
+        }
+        root.optJSONArray("rules")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val rule = obj.optString("rule", "").trim()
+                if (rule.isEmpty()) continue
+                val pRx = obj.optLong("proxyRx", 0L).coerceAtLeast(0L)
+                val pTx = obj.optLong("proxyTx", 0L).coerceAtLeast(0L)
+                val dRx = obj.optLong("directRx", 0L).coerceAtLeast(0L)
+                val dTx = obj.optLong("directTx", 0L).coerceAtLeast(0L)
+                val hits = obj.optLong("hits", 0L).coerceAtLeast(0L)
+                if (pRx == 0L && pTx == 0L && dRx == 0L && dTx == 0L && hits == 0L) continue
+                val pending = pendingRules.getOrPut(rule) { TrafficStatsDb.RuleDelta(rule) }
+                pending.proxyRx += pRx
+                pending.proxyTx += pTx
+                pending.directRx += dRx
+                pending.directTx += dTx
+                pending.hits += hits
+            }
+        }
+        val localHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY).coerceIn(0, 23)
+        root.optJSONArray("hourly")?.let { arr ->
+            var pRxSum = 0L
+            var pTxSum = 0L
+            var dRxSum = 0L
+            var dTxSum = 0L
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                pRxSum += obj.optLong("proxyRx", 0L).coerceAtLeast(0L)
+                pTxSum += obj.optLong("proxyTx", 0L).coerceAtLeast(0L)
+                dRxSum += obj.optLong("directRx", 0L).coerceAtLeast(0L)
+                dTxSum += obj.optLong("directTx", 0L).coerceAtLeast(0L)
+            }
+            if (pRxSum > 0L || pTxSum > 0L || dRxSum > 0L || dTxSum > 0L) {
+                val pending = pendingHours.getOrPut(localHour) { TrafficStatsDb.HourlyDelta(localHour) }
+                pending.proxyRx += pRxSum
+                pending.proxyTx += pTxSum
+                pending.directRx += dRxSum
+                pending.directTx += dTxSum
+            }
+        }
+    }
+
     fun flushToDb(force: Boolean = false) {
         val snapshotDay: String
         val daily: TrafficStatsDb.DailyDelta
         val profiles: List<TrafficStatsDb.ProfileDelta>
         val apps: List<TrafficStatsDb.AppDelta>
+        val hosts: List<TrafficStatsDb.HostDelta>
+        val rules: List<TrafficStatsDb.RuleDelta>
+        val hours: List<TrafficStatsDb.HourlyDelta>
         var needPrune = false
 
         synchronized(this) {
@@ -139,10 +211,16 @@ object TrafficStatsRecorder {
             daily = pendingDaily
             profiles = pendingProfiles.values.toList()
             apps = pendingApps.values.toList()
+            hosts = pendingHosts.values.toList()
+            rules = pendingRules.values.toList()
+            hours = pendingHours.values.toList()
 
             pendingDaily = TrafficStatsDb.DailyDelta()
             pendingProfiles.clear()
             pendingApps.clear()
+            pendingHosts.clear()
+            pendingRules.clear()
+            pendingHours.clear()
 
             if (lastPruneDay != snapshotDay) {
                 lastPruneDay = snapshotDay
@@ -152,6 +230,9 @@ object TrafficStatsRecorder {
 
         if (!daily.isEmpty || profiles.isNotEmpty() || apps.isNotEmpty()) {
             TrafficStatsDb.addBatch(snapshotDay, daily, profiles, apps)
+        }
+        if (hosts.isNotEmpty() || rules.isNotEmpty() || hours.isNotEmpty()) {
+            TrafficStatsDb.addToolboxBatch(snapshotDay, hosts, rules, hours)
         }
         if (needPrune) {
             TrafficStatsDb.pruneOlderThanDays(90)
@@ -170,10 +251,58 @@ object TrafficStatsRecorder {
         pendingDaily = TrafficStatsDb.DailyDelta()
         pendingProfiles.clear()
         pendingApps.clear()
+        pendingHosts.clear()
+        pendingRules.clear()
+        pendingHours.clear()
         sessionSummary = TrafficStatsDb.DailyDelta()
         sessionProfiles.clear()
         sessionApps.clear()
         sessionDay = TrafficStatsDb.formatDay()
+    }
+
+    @Synchronized
+    fun getPendingToolboxJson(): String {
+        val root = JSONObject()
+        root.put("day", pendingDay)
+        val hArr = JSONArray()
+        for (h in pendingHosts.values) {
+            if (h.proxyRx + h.proxyTx + h.directRx + h.directTx + h.hits <= 0L) continue
+            hArr.put(JSONObject().apply {
+                put("host", h.host)
+                put("proxyRx", h.proxyRx)
+                put("proxyTx", h.proxyTx)
+                put("directRx", h.directRx)
+                put("directTx", h.directTx)
+                put("hits", h.hits)
+            })
+        }
+        root.put("hosts", hArr)
+        val rArr = JSONArray()
+        for (r in pendingRules.values) {
+            if (r.proxyRx + r.proxyTx + r.directRx + r.directTx + r.hits <= 0L) continue
+            rArr.put(JSONObject().apply {
+                put("rule", r.rule)
+                put("proxyRx", r.proxyRx)
+                put("proxyTx", r.proxyTx)
+                put("directRx", r.directRx)
+                put("directTx", r.directTx)
+                put("hits", r.hits)
+            })
+        }
+        root.put("rules", rArr)
+        val hrArr = JSONArray()
+        for (hr in pendingHours.values) {
+            if (hr.proxyRx + hr.proxyTx + hr.directRx + hr.directTx <= 0L) continue
+            hrArr.put(JSONObject().apply {
+                put("hour", hr.hour)
+                put("proxyRx", hr.proxyRx)
+                put("proxyTx", hr.proxyTx)
+                put("directRx", hr.directRx)
+                put("directTx", hr.directTx)
+            })
+        }
+        root.put("hourly", hrArr)
+        return root.toString()
     }
 
     @Synchronized
@@ -237,13 +366,22 @@ object TrafficStatsRecorder {
         val oldDaily = pendingDaily
         val oldProfiles = pendingProfiles.values.toList()
         val oldApps = pendingApps.values.toList()
+        val oldHosts = pendingHosts.values.toList()
+        val oldRules = pendingRules.values.toList()
+        val oldHours = pendingHours.values.toList()
         pendingDay = today
         pendingDaily = TrafficStatsDb.DailyDelta()
         pendingProfiles.clear()
         pendingApps.clear()
+        pendingHosts.clear()
+        pendingRules.clear()
+        pendingHours.clear()
         sessionDay = today
         if (!oldDaily.isEmpty || oldProfiles.isNotEmpty() || oldApps.isNotEmpty()) {
             TrafficStatsDb.addBatch(oldDay, oldDaily, oldProfiles, oldApps)
+        }
+        if (oldHosts.isNotEmpty() || oldRules.isNotEmpty() || oldHours.isNotEmpty()) {
+            TrafficStatsDb.addToolboxBatch(oldDay, oldHosts, oldRules, oldHours)
         }
     }
 }

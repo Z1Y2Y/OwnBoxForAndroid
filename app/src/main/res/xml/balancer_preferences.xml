@@ -195,6 +195,7 @@
             app:iconSpaceReserved="false"
             app:isPreferenceVisible="false"
             app:key="balancerFallbackMaxFails"
+            app:dialogMessage="@string/ui_attempts"
             app:title="@string/balancer_fallback_max_fails_title" />
 
         <EditTextPreference
@@ -224,6 +225,7 @@
             app:defaultValue="30"
             app:iconSpaceReserved="false"
             app:key="balancerBalanceIntervalSec"
+            app:dialogMessage="@string/ui_seconds"
             app:title="@string/balancer_balance_interval" />
 
     </PreferenceCategory>

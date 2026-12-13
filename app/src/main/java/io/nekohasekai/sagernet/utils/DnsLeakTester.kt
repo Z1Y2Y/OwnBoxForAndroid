@@ -1,6 +1,8 @@
 package io.nekohasekai.sagernet.utils
 
+import android.content.Context
 import io.nekohasekai.sagernet.Key
+import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.fmt.shouldUseFakeDns
 import io.nekohasekai.sagernet.ktx.tryProxyOutbound
@@ -166,22 +168,28 @@ object DnsLeakTester {
         proxyEgressLoc: String?,
         proxyDns: DnsResolverInfo?,
         systemDns: DnsResolverInfo?,
+        requireSystemDns: Boolean = false,
     ): LeakVerdict {
         if (!serviceRunning) return LeakVerdict.DIRECT_NOT_RUNNING
-        val resolvers = listOfNotNull(systemDns, proxyDns)
-        if (resolvers.isEmpty()) return LeakVerdict.INCONCLUSIVE
-
-        val egressIsChina = proxyEgressLoc.equals("CN", ignoreCase = true)
-        val systemLeaked = systemDns != null && isDomesticChinaDns(systemDns.geo)
-        val proxyDnsIsChina = proxyDns != null && isDomesticChinaDns(proxyDns.geo)
-
-        if (!egressIsChina && (systemLeaked || proxyDnsIsChina)) {
-            return LeakVerdict.LEAK_RISK
+        val country = proxyEgressLoc?.trim().orEmpty()
+        if (!country.matches(Regex("[A-Za-z]{2}")) || country.equals("XX", true) || country.equals("ZZ", true)) {
+            return LeakVerdict.INCONCLUSIVE
         }
-        if (egressIsChina && systemLeaked && proxyDns != null && !proxyDnsIsChina) {
-            return LeakVerdict.LEAK_RISK
-        }
+
+        val proxyGeo = proxyDns?.geo?.takeIf(::hasResolverLocation)
+        val systemGeo = systemDns?.geo?.takeIf(::hasResolverLocation)
+        val egressIsChina = country.equals("CN", ignoreCase = true)
+        val systemIsChina = systemGeo?.let(::isDomesticChinaDns) == true
+        val proxyIsChina = proxyGeo?.let(::isDomesticChinaDns) == true
+        if (!egressIsChina && (systemIsChina || proxyIsChina)) return LeakVerdict.LEAK_RISK
+        if (egressIsChina && systemIsChina && proxyGeo != null && !proxyIsChina) return LeakVerdict.LEAK_RISK
+        if (proxyGeo == null || (requireSystemDns && systemGeo == null)) return LeakVerdict.INCONCLUSIVE
         return LeakVerdict.SAFE
+    }
+
+    private fun hasResolverLocation(geo: String): Boolean {
+        val location = geo.substringBefore(" - ").trim().lowercase()
+        return location.any(Char::isLetter) && location !in setOf("unknown", "n/a", "na", "xx", "zz", "未知")
     }
 
     fun modeDisplayName(serviceMode: String): String = when (serviceMode) {
@@ -238,12 +246,62 @@ object DnsLeakTester {
 
         sb.append("- 检测结论: ")
         when (report.verdict) {
-            LeakVerdict.SAFE -> sb.append("未发现 DNS 泄漏（DNS 解析与代理出口链路正常）")
+            LeakVerdict.SAFE -> sb.append("在取得的样本中未发现明显 DNS 泄漏")
             LeakVerdict.LEAK_RISK -> sb.append("存在 DNS 泄漏风险！部分 DNS 请求仍由中国大陆服务器解析。建议检查「DNS 设置 -> 远程 DNS」是否误填了 local 或国内 DNS，并在手机系统设置中关闭国内「私人 DNS」。")
             LeakVerdict.DIRECT_NOT_RUNNING -> sb.append("当前代理未运行，以上为本机直连网络结果，请先启动代理后再检测。")
-            LeakVerdict.INCONCLUSIVE -> sb.append("探测超时或网络不可达，无法确认 DNS 归属，请检查节点连通性后重试。")
+            LeakVerdict.INCONCLUSIVE -> sb.append("检测样本不足，暂无法判断是否存在 DNS 泄漏。")
         }
         return sb.toString().trim()
+    }
+
+    fun formatReport(context: Context, report: DnsLeakReport): String =
+        formatLocalizedReport(report) { id, args -> context.getString(id, *args) }
+
+    internal fun formatLocalizedReport(
+        report: DnsLeakReport,
+        getString: (Int, Array<out Any>) -> String,
+    ): String {
+        fun text(id: Int, vararg args: Any) = getString(id, args)
+        fun resolver(info: DnsResolverInfo) = "${info.ip} (${info.geo.ifBlank { "-" }})"
+
+        val modeLabel = when (report.serviceMode) {
+            Key.MODE_VPN -> text(R.string.dns_leak_mode_vpn)
+            Key.MODE_PROXY -> text(R.string.dns_leak_mode_proxy)
+            else -> report.serviceMode
+        }
+        val status = if (report.serviceRunning) R.string.dns_leak_status_running else R.string.dns_leak_status_stopped
+        val fakeIp = report.fakeIp
+        val fakeIpText = when {
+            !report.serviceRunning -> text(R.string.dns_leak_fakeip_not_running)
+            report.serviceMode == Key.MODE_PROXY -> text(R.string.dns_leak_fakeip_proxy_na)
+            !fakeIp.enabledInSettings -> text(R.string.dns_leak_fakeip_disabled)
+            else -> text(
+                if (fakeIp.active) R.string.dns_leak_fakeip_verified else R.string.dns_leak_fakeip_unverified,
+                fakeIp.resolvedIps.joinToString(", ").ifBlank {
+                    fakeIp.note.ifBlank { text(R.string.dns_leak_no_result) }
+                },
+            )
+        }
+        val unavailable = text(R.string.dns_leak_egress_unavailable)
+        val egress = report.egressIp?.takeIf { it.isNotBlank() }?.let { ip ->
+            ip + report.egressLoc?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        } ?: unavailable
+        val verdict = when (report.verdict) {
+            LeakVerdict.SAFE -> R.string.dns_leak_verdict_safe
+            LeakVerdict.LEAK_RISK -> R.string.dns_leak_verdict_risk
+            LeakVerdict.DIRECT_NOT_RUNNING -> R.string.dns_leak_verdict_not_running
+            LeakVerdict.INCONCLUSIVE -> R.string.dns_leak_verdict_inconclusive
+        }
+        return buildString {
+            appendLine(text(status, modeLabel))
+            append(text(R.string.dns_leak_conclusion_prefix))
+            appendLine(text(verdict))
+            appendLine(fakeIpText)
+            appendLine(text(if (report.serviceRunning) R.string.dns_leak_egress_label else R.string.dns_leak_direct_egress, egress))
+            append(text(if (report.serviceRunning) R.string.dns_leak_proxy_dns_label else R.string.dns_leak_direct_dns,
+                report.proxyDns?.let(::resolver) ?: unavailable))
+            report.systemDns?.let { appendLine(); append(text(R.string.dns_leak_sys_dns_label, resolver(it))) }
+        }
     }
 
     suspend fun runFullCheck(): DnsLeakReport = withContext(Dispatchers.IO) {
@@ -287,6 +345,7 @@ object DnsLeakTester {
             proxyEgressLoc = egress?.second,
             proxyDns = proxyDns,
             systemDns = systemDns,
+            requireSystemDns = serviceMode == Key.MODE_VPN,
         )
 
         DnsLeakReport(

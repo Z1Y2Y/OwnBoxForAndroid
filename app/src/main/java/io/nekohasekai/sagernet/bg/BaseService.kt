@@ -17,6 +17,7 @@ import io.nekohasekai.sagernet.aidl.ISagerNetServiceCallback
 import io.nekohasekai.sagernet.aidl.LiveStatsBatch
 import io.nekohasekai.sagernet.bg.proto.ProxyInstance
 import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.ktx.*
 import androidx.core.app.NotificationManagerCompat
@@ -25,6 +26,9 @@ import io.nekohasekai.sagernet.route.RouteNodeHealth
 import io.nekohasekai.sagernet.utils.DefaultNetworkListener
 import io.nekohasekai.sagernet.utils.LandingIpManager
 import io.nekohasekai.sagernet.utils.NetworkIPv6Detector
+import io.nekohasekai.sagernet.utils.NodeTopology
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -53,9 +57,9 @@ class BaseService {
     interface ExpectedException
 
     class Data internal constructor(private val service: Interface) {
-        var state = State.Stopped
-        var proxy: ProxyInstance? = null
-        var notification: ServiceNotification? = null
+        @Volatile var state = State.Stopped
+        @Volatile var proxy: ProxyInstance? = null
+        @Volatile var notification: ServiceNotification? = null
         var cacheRecoveryAttempts = 0
         var networkSwitchRetryAttempts = 0
         @Volatile var isSmartStopped = false
@@ -80,8 +84,16 @@ class BaseService {
                 Action.SWITCH_PREVIOUS -> service.switchRelative(-1)
                 Action.SWITCH_PROFILE -> service.switchProfile(intent.getLongExtra(Action.EXTRA_PROFILE_ID, 0L))
                 Action.REFRESH_NOTIFICATION -> {
+                    val egressIp = intent.getStringExtra(LandingIpManager.EXTRA_EGRESS_IP)
+                    val egressCountry = intent.getStringExtra(LandingIpManager.EXTRA_EGRESS_COUNTRY)
+                    val egressCountryCode = intent.getStringExtra(LandingIpManager.EXTRA_EGRESS_COUNTRY_CODE)
+                    val egressProfileId = intent.getLongExtra(LandingIpManager.EXTRA_PROFILE_ID, -1L)
                     runOnDefaultDispatcher {
-                        notification?.refreshLiveUpdate()
+                        if (!egressIp.isNullOrBlank() || !egressCountry.isNullOrBlank() || !egressCountryCode.isNullOrBlank()) {
+                            notification?.applyExternalEgressUpdate(egressIp, egressCountry, egressProfileId, egressCountryCode)
+                        } else {
+                            notification?.refreshLiveUpdate()
+                        }
                     }
                 }
                 Action.REFRESH_SMART_AUTO_STOP -> {
@@ -309,19 +321,22 @@ class BaseService {
             }
         }
 
-        private var lastWidgetSpeedUpdate = 0L
+        override fun urlTestActiveAmneziaWG(profileId: Long, url: String, timeoutMs: Int): Int {
+            val current = data ?: return 0
+            val proxy = current.proxy ?: return 0
+            if (current.state != State.Connected || proxy.profile.id != profileId ||
+                DataStore.selectedProxy != profileId || proxy.profile.wgBean?.isAwg != true || !proxy.isInitialized()
+            ) return 0
+
+            val box = proxy.box
+            val latency = Libcore.urlTest(box, url, timeoutMs)
+            return if (current.state == State.Connected && current.proxy === proxy &&
+                proxy.profile.id == profileId && DataStore.selectedProxy == profileId
+            ) latency else 0
+        }
 
         override fun postNotificationSpeed(speed: io.nekohasekai.sagernet.aidl.SpeedDisplayData) {
-            launch {
-                data?.notification?.postNotificationSpeedUpdate(speed)
-                val now = System.currentTimeMillis()
-                if (now - lastWidgetSpeedUpdate > 3500) {
-                    lastWidgetSpeedUpdate = now
-                    runCatching {
-                        io.nekohasekai.sagernet.widget.OwnBoxWidgetHelper.updateAllWidgets(SagerNet.application, speed)
-                    }
-                }
-            }
+            launch { data?.notification?.postNotificationSpeedUpdate(speed) }
         }
 
         override fun getActiveStrategySnapshotJson(): String {
@@ -351,6 +366,129 @@ class BaseService {
             return runCatching { box.getConnectionsJSON() }.getOrDefault("")
         }
 
+        private val topologyProbeRunning = java.util.concurrent.atomic.AtomicBoolean()
+
+        override fun probeNodeTopologyExitIp(profileId: Long): String = probeNodeTopology(profileId, null)
+
+        override fun probeNodeTopologyJson(profileId: Long, id: String): String = probeNodeTopology(profileId, id)
+
+        private fun probeNodeTopology(profileId: Long, id: String?): String {
+            val current = data ?: return "inactive"
+            if (current.state != State.Connected || DataStore.selectedProxy != profileId) return "inactive"
+            val proxy = current.proxy?.takeIf { it.isInitialized() && it.profile.id == profileId } ?: return "inactive"
+            val config = proxy.config
+            val tag = config.profileTagMap[profileId] ?: return "unavailable"
+            if (tag.isBlank() || tag in setOf("proxy", "direct", "block", "bypass") ||
+                proxy.profile.type in setOf(ProxyEntity.TYPE_BALANCER, ProxyEntity.TYPE_CONFIG, ProxyEntity.TYPE_NEKO) ||
+                config.profileTagMap.count { it.value == tag } != 1 ||
+                config.outboundTagProfileMap[tag]?.let { it != profileId } == true
+            ) return "unavailable"
+            val box = proxy.box
+            if (!topologyProbeRunning.compareAndSet(false, true)) return "busy"
+            return try {
+                val answer = if (id == null) box.probeTopologyExitIP(tag) else box.probeTopologyExitJSON(tag, id)
+                if (data !== current || current.proxy !== proxy || current.state != State.Connected ||
+                    proxy.profile.id != profileId || DataStore.selectedProxy != profileId || proxy.box !== box
+                ) return "inactive"
+                answer.takeIf { it.isNotBlank() } ?: "failed"
+            } catch (_: Exception) {
+                "failed"
+            } finally {
+                topologyProbeRunning.set(false)
+            }
+        }
+
+        override fun getNodeTopologyConnectionsJson(profileId: Long, strategyIds: LongArray): String {
+            val current = data ?: return ""
+            if (current.state != State.Connected) return ""
+            val proxy = current.proxy?.takeIf { it.isInitialized() } ?: return ""
+            val currentProfileId = proxy.profile.id
+            val config = proxy.config
+            val box = proxy.box
+            return runCatching {
+                val monitor = DataStore.enableConnectionsMonitor
+                val active = if (monitor) {
+                    box.getConnectionsJSON().takeIf { it.isNotBlank() }
+                        ?.let { JSONObject(it).optJSONArray("connections") }
+                } else null
+                val owners = mutableMapOf<String, MutableSet<Long>>()
+                fun record(id: Long, tag: String) {
+                    if (id > 0 && tag.isNotBlank() && tag !in setOf("direct", "block", "bypass", "proxy")) {
+                        owners.getOrPut(tag) { mutableSetOf() }.add(id)
+                    }
+                }
+                config.profileTagMap.forEach { (id, tag) -> record(id, tag) }
+                config.balancerTagMap.forEach { (id, tag) -> record(id, tag) }
+                config.outboundTagProfileMap.forEach { (tag, id) -> record(id, tag) }
+                val traces = (0 until (active?.length() ?: 0)).mapNotNull { index ->
+                    val item = active?.optJSONObject(index) ?: return@mapNotNull null
+                    if (!item.optBoolean("active", false)) return@mapNotNull null
+                    if (item.optLong("upload") <= 0 && item.optLong("download") <= 0) return@mapNotNull null
+                    val chain = item.optJSONArray("chains") ?: return@mapNotNull null
+                    val tags = (0 until minOf(chain.length(), 23)).map { chain.optString(it) }.filter { it.isNotBlank() }
+                    val measuredGroup = item.optString("strategyGroup")
+                    val measuredMember = item.optString("strategyMember")
+                    // Native measurement is keyed by this exact connection UUID. Keep
+                    // it only when the group was also on the router's recorded chain.
+                    if (measuredGroup in tags && measuredMember.isNotBlank() && measuredMember !in tags) {
+                        tags + measuredMember
+                    } else tags
+                }
+                val summary = NodeTopology.summarize(profileId, traces.asSequence(), owners)
+                val rows = JSONArray()
+                summary.rows.forEach { row ->
+                    val ids = JSONArray()
+                    row.path.forEach { ids.put(it ?: JSONObject.NULL) }
+                    rows.put(JSONObject().put("count", row.count).put("ids", ids))
+                }
+                val strategies = JSONObject()
+                for (id in strategyIds.distinct().take(6)) {
+                    val tag = config.balancerTagMap[id] ?: continue
+                    if (owners[tag]?.singleOrNull() != id) continue
+                    // For a different profile, do not show this group's preferred
+                    // member unless a trace actually puts it on the viewed route.
+                    val relevant = traces.filter { path ->
+                        tag in path && (id == profileId || NodeTopology.observed(profileId, path, owners) != null)
+                    }
+                    if (id != currentProfileId && profileId != currentProfileId && relevant.isEmpty()) continue
+                    val snap = box.getGroupSnapshotJSON(tag).takeIf { it.isNotBlank() }?.let { JSONObject(it) } ?: continue
+                    if (snap.optString("groupTag") != tag) continue
+                    val members = snap.optJSONArray("members") ?: continue
+                    val allowed = (0 until members.length()).mapNotNull { members.optJSONObject(it)?.optString("tag") }
+                        .filter { it.isNotBlank() }.toSet()
+                    val counts = linkedMapOf<Long, Int>()
+                    var unknown = 0
+                    for (path in relevant) {
+                        val member = NodeTopology.strategyMember(tag, path, allowed, owners)
+                        if (member == null || member in config.balancerTagMap) unknown++
+                        else counts[member] = (counts[member] ?: 0) + 1
+                    }
+                    val activeTag = snap.optString("activeTag")
+                    val pin = snap.optString("pinnedTag")
+                    val singleChoice = (!snap.optBoolean("balanceEnabled") &&
+                        snap.optString("strategyType") in setOf("autoselect", "leastPing")) ||
+                        (pin.isNotBlank() && pin == activeTag)
+                    val chosen = if (singleChoice && activeTag in allowed) {
+                        owners[activeTag]?.singleOrNull()?.takeUnless { it in config.balancerTagMap }
+                    } else null
+                    strategies.put(id.toString(), JSONObject()
+                        .put("chosen", chosen ?: JSONObject.NULL)
+                        .put("multi", !singleChoice)
+                        .put("unknown", unknown)
+                        .put("members", JSONArray().apply {
+                            counts.entries.take(12).forEach { (member, count) ->
+                                put(JSONObject().put("id", member).put("count", count))
+                            }
+                        }))
+                }
+                if (data !== current || current.proxy !== proxy || current.state != State.Connected ||
+                    proxy.profile.id != currentProfileId || proxy.box !== box || monitor != DataStore.enableConnectionsMonitor
+                ) return ""
+                JSONObject().put("rows", rows).put("total", summary.total)
+                    .put("hasTrafficData", active != null).put("strategies", strategies).toString()
+            }.getOrDefault("")
+        }
+
         override fun closeActiveConnection(id: String): Boolean {
             val currentData = data ?: return false
             if (currentData.state != State.Connected) return false
@@ -370,6 +508,106 @@ class BaseService {
             if (currentData.state != State.Connected) return
             val box = currentData.proxy?.box ?: return
             runCatching { box.clearClosedConnections() }
+        }
+
+        override fun queryActiveDnsJson(paramsJson: String): String {
+            val currentData = data ?: return """{"error":"stopped"}"""
+            if (currentData.state != State.Connected) return """{"error":"stopped"}"""
+            val box = currentData.proxy?.box ?: return """{"error":"stopped"}"""
+            return runCatching { box.queryDnsJSON(paramsJson) }
+                .getOrElse { """{"error":"query failed"}""" }
+        }
+
+        override fun runActiveNatTestJson(paramsJson: String): String {
+            val currentData = data ?: return """{"error":"unavailable"}"""
+            if (currentData.state != State.Connected) return """{"error":"unavailable"}"""
+            val box = currentData.proxy?.box ?: return """{"error":"unavailable"}"""
+            return runCatching { box.runNatTestJSON(paramsJson) }
+                .getOrElse { """{"error":"unavailable"}""" }
+        }
+
+        override fun cancelActiveNatTest() {
+            runCatching { Libcore.cancelNatTest() }
+        }
+
+        override fun startActiveToolboxSpeedTest(paramsJson: String): Boolean {
+            val currentData = data ?: return false
+            if (currentData.state != State.Connected) return false
+            val box = currentData.proxy?.box ?: return false
+            return runCatching { box.startToolboxSpeedTestAsync(paramsJson) }.getOrDefault(false)
+        }
+
+        override fun getActiveToolboxSpeedTestJson(): String {
+            val currentData = data ?: return "{}"
+            if (currentData.state != State.Connected) return "{}"
+            val box = currentData.proxy?.box ?: return "{}"
+            return runCatching { box.getToolboxSpeedTestStateJSON() }.getOrDefault("{}")
+        }
+
+        override fun cancelActiveToolboxSpeedTest() {
+            runCatching { Libcore.cancelToolboxSpeedTest() }
+        }
+
+        override fun updateToolboxSpeedNotification(requestId: String, direct: Boolean, txRate: Long, rxRate: Long) {
+            launch {
+                data?.notification?.updateToolboxSpeed(requestId, direct, txRate, rxRate)
+            }
+        }
+
+        override fun clearToolboxSpeedNotification(requestId: String) {
+            launch {
+                data?.notification?.clearToolboxSpeed(requestId)
+            }
+        }
+
+        override fun probeActiveToolboxSpeedTestJson(paramsJson: String): String {
+            val box = if (data?.state == State.Connected) data?.proxy?.box else null
+            return if (box != null) {
+                runCatching { box.probeToolboxSpeedTestJSON(paramsJson) }.getOrDefault("{}")
+            } else {
+                """{"error":"route-lost"}"""
+            }
+        }
+
+        override fun listActiveToolboxSpeedTestServersJson(paramsJson: String): String {
+            val box = if (data?.state == State.Connected) data?.proxy?.box else null
+            return if (box != null) {
+                runCatching { box.listToolboxSpeedTestServersJSON(paramsJson) }.getOrDefault("[]")
+            } else {
+                """{"status":"route-lost","servers":[]}"""
+            }
+        }
+
+        override fun cancelToolboxRequest(id: String) {
+            Libcore.cancelToolboxRequest(id)
+        }
+
+        override fun traceActiveRouteJson(paramsJson: String): String {
+            val currentData = data ?: return """{"error":"stopped"}"""
+            if (currentData.state != State.Connected) return """{"error":"stopped"}"""
+            val box = currentData.proxy?.box ?: return """{"error":"stopped"}"""
+            return runCatching { box.traceRouteJSON(paramsJson) }
+                .getOrElse { """{"error":"failed"}""" }
+        }
+
+        override fun traceActiveDnsJson(paramsJson: String): String {
+            val currentData = data ?: return """{"error":"stopped"}"""
+            if (currentData.state != State.Connected) return """{"error":"stopped"}"""
+            val box = currentData.proxy?.box ?: return """{"error":"stopped"}"""
+            return runCatching { box.traceDNSJSON(paramsJson) }
+                .getOrElse { """{"error":"failed"}""" }
+        }
+
+        override fun listLocalRuleSetsJson(): String {
+            val box = if (data?.state == State.Connected) data?.proxy?.box else null
+            return runCatching { Libcore.listLocalRuleSetsJSON(box) }
+                .getOrElse { """{"error":"failed"}""" }
+        }
+
+        override fun lookupRuleSetsJson(paramsJson: String): String {
+            val box = if (data?.state == State.Connected) data?.proxy?.box else null
+            return runCatching { Libcore.lookupRuleSetsJSON(box, paramsJson) }
+                .getOrElse { """{"error":"failed"}""" }
         }
 
         private var lastPssReadAtMs = 0L
@@ -400,7 +638,15 @@ class BaseService {
                 runCatching { box.drainAppTrafficDeltaJSON() }.getOrNull()?.let { json ->
                     TrafficStatsRecorder.recordAppDeltasJson(json)
                 }
+                runCatching { box.consumeToolboxTrafficDeltasJSON() }.getOrNull()?.let { json ->
+                    TrafficStatsRecorder.recordToolboxDeltasJson(json)
+                }
             }
+        }
+
+        override fun getPendingToolboxTrafficJson(): String {
+            drainActiveBoxAppTraffic()
+            return TrafficStatsRecorder.getPendingToolboxJson()
         }
 
         override fun flushTrafficStats() {
@@ -452,6 +698,12 @@ class BaseService {
         fun onBind(intent: Intent): IBinder? =
             if (intent.action == Action.SERVICE) data.binder else null
 
+        fun detachService() {
+            if (DataStore.baseService !== this) return
+            DataStore.baseService = null
+            data.changeState(State.Stopped)
+        }
+
         fun switchProfile(id: Long) {
             if (id <= 0L) return
             DataStore.selectedProxy = id
@@ -469,17 +721,18 @@ class BaseService {
                 stopRunner(false, (this as Context).getString(R.string.profile_empty))
                 return
             }
-            if (allowSelector && canReloadSelector()) {
+            val requestedId = DataStore.selectedProxy
+            if (allowSelector && canReloadSelector(requestedId)) {
                 val proxy = data.proxy ?: return
                 val box = runCatching { proxy.box }.getOrNull()
-                val tag = proxy.config.profileTagMap[DataStore.selectedProxy] ?: ""
+                val tag = proxy.config.profileTagMap[requestedId] ?: ""
                 if (box != null && tag.isNotBlank()) {
                     try {
                         val selected = box.selectOutbound(tag)
                         if (!selected) {
                             Logs.w("selectOutbound($tag) returned false, restarting service")
                         } else {
-                            val newProfileId = DataStore.selectedProxy
+                            val newProfileId = requestedId
                             val newProfile = SagerDatabase.proxyDao.getById(newProfileId)
                             if (newProfile != null) {
                                 proxy.profile = newProfile
@@ -495,6 +748,7 @@ class BaseService {
                                     proxy.looper?.selectMain(newProfileId)
                                     proxy.looper?.triggerWakeup()
                                     data.notification?.refresh(newTitle)
+                                    runCatching { io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application) }
                                     data.binder.broadcast { cb ->
                                         cb.cbSelectorUpdate(newProfileId)
                                     }
@@ -521,13 +775,14 @@ class BaseService {
             }
         }
 
-        fun canReloadSelector(): Boolean {
+        fun canReloadSelector(profileId: Long): Boolean {
             val proxy = data.proxy ?: return false
             runCatching { proxy.box }.getOrNull() ?: return false
             if (data.state != State.Connected) return false
             if (proxy.config.selectorGroupId < 0L) return false
-            val profileId = DataStore.selectedProxy
             if (profileId <= 0L) return false
+            // A newly selected AWG peer must confirm its own handshake before we report Connected.
+            if (profileId != proxy.profile.id && SagerDatabase.proxyDao.getById(profileId)?.wgBean?.isAwg == true) return false
             val tag = proxy.config.profileTagMap[profileId]
             return !tag.isNullOrBlank()
         }
@@ -716,8 +971,16 @@ class BaseService {
             this as Service
             data.isRestarting = restart
 
-            data.changeState(State.Stopping)
-            val originalMessage = msg
+            // A failed handshake is final even while the tunnel is still being disposed.
+            val startStop = SystemClock.elapsedRealtime()
+            val awg = proxy?.profile?.wgBean?.isAwg == true
+            fun mark(stage: String) {
+                if (awg) Logs.i("AWG lifecycle stage=$stage elapsedMs=" + (SystemClock.elapsedRealtime() - startStop))
+            }
+            val reportNow = awg && data.state == State.Connecting && !restart && msg != null
+            data.changeState(State.Stopping, if (reportNow) msg else null)
+            val originalMessage = msg.takeUnless { reportNow }
+            mark("stop-requested")
 
             data.stopJob = runOnMainDispatcher {
                 var cleanupError: Throwable? = null
@@ -754,6 +1017,7 @@ class BaseService {
                     recordCleanupFailure("connecting-job-cancel", error)
                 }
 
+                mark("connect-job-finished")
                 try {
                     data.notification?.destroy()
                 } catch (error: Throwable) {
@@ -765,7 +1029,9 @@ class BaseService {
                 }
 
                 try {
+                    mark("notification-closed")
                     killProcesses()?.let { recordCleanupFailure("process-cleanup", it) }
+                    mark("processes-closed")
                 } catch (error: Throwable) {
                     recordCleanupFailure("process-cleanup-boundary", error)
                 } finally {
@@ -805,6 +1071,7 @@ class BaseService {
                 }
 
                 try {
+                    mark("stopped")
                     data.changeState(State.Stopped, originalMessage)
                 } catch (error: Throwable) {
                     recordCleanupFailure("state-stopped", error)
@@ -1085,6 +1352,7 @@ class BaseService {
             data.smartAutoStopController?.start()
 
             data.manualStopRequested = false
+            val startedAt = SystemClock.elapsedRealtime()
             data.changeState(State.Connecting)
             data.connectingJob = runOnMainDispatcher {
                 try {
@@ -1102,6 +1370,12 @@ class BaseService {
                         }
 
                         startProcesses()
+                        ensureActive()
+                        if (proxy.profile.wgBean?.isAwg == true) {
+                            Logs.i("AWG lifecycle stage=adapter-ready elapsedMs=" + (SystemClock.elapsedRealtime() - startedAt))
+                        }
+                        proxy.awaitAmneziaWGHandshake(12_000)
+                        ensureActive()
                     }
                     if (data.proxy !== proxy) {
                         runOnDefaultDispatcher { runCatching { proxy.close() } }
@@ -1224,8 +1498,10 @@ class BaseService {
                     } else {
                         Logs.w(exc)
                     }
+                    // This job has no more work. Do not cancel/join it from its own failure path.
+                    if (data.connectingJob === coroutineContext[Job]) data.connectingJob = null
                     stopRunner(
-                        false, "${getString(R.string.service_failed)}: ${exc.readableMessage}"
+                        false, "${getString(R.string.service_failed).trimEnd(' ', ':', '：')}: ${exc.readableMessage}"
                     )
                 } finally {
                     if (data.connectingJob === coroutineContext[Job]) {

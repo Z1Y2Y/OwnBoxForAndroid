@@ -10,56 +10,103 @@ import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ktx.use
 import io.nekohasekai.sagernet.utils.CrashHandler
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import kotlin.time.TimeSource
+import kotlin.time.Duration.Companion.seconds
 
 object SendLog {
-    // Create full log and send
-    fun sendLog(context: Context, title: String) {
-        val safeTitle = if (title.isBlank() || title.contains("NB4A", ignoreCase = true)) {
+    private const val MAX_NEKO_LOG_EXPORT_BYTES = 2L * 1024 * 1024
+    private const val MAX_LOGCAT_EXPORT_BYTES = 4 * 1024 * 1024
+
+    internal fun sanitizeFilenamePrefix(title: String): String {
+        val replaced = if (title.isBlank() || title.contains("NB4A", ignoreCase = true)) {
             title.replace("NB4A", "OWN", ignoreCase = true).ifBlank { "OWN" }
         } else {
             title
         }
-        val logFile = File.createTempFile(
-            "$safeTitle ",
-            ".log",
-            File(app.cacheDir, "log").also { it.mkdirs() })
+        val clean = replaced.replace(Regex("""[^A-Za-z0-9._-]"""), "_").trim('_', '.')
+        return clean.ifBlank { "OWN" }.take(40)
+    }
 
-        var report = CrashHandler.buildReportHeader()
+    internal fun redactLogText(input: String): String {
+        return input
+            .replace(Regex("""(?i)(authorization\s*[:=]\s*basic\s+)\S+"""), "$1[REDACTED]")
+            .replace(Regex("""(?i)(authorization\s*[:=]\s*bearer\s+)\S+"""), "$1[REDACTED]")
+            .replace(Regex("""(?i)\b(bearer)\s+[A-Za-z0-9\-._~+/]+=*"""), "$1 [REDACTED]")
+            .replace(
+                Regex("""(?i)\b(password|passwd|secret|token|api_key|apikey|clashApiSecret|webdavPassword|mixedPassword)\b\s*[:=]\s*("[^"]*"|'[^']*'|\S+)"""),
+                "$1=[REDACTED]"
+            )
+            .replace(Regex("""([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@"""), "$1$2:[REDACTED]@")
+            .replace(Regex("""AGE-SECRET-KEY-1[0-9A-Z]+"""), "[REDACTED_AGE_SECRET_KEY]")
+    }
 
-        report += "Logcat: \n\n"
-
-        logFile.writeText(report)
-
+    suspend fun sendLog(context: Context, title: String) {
+        var pendingFile: File? = null
         try {
-            Runtime.getRuntime().exec(arrayOf("logcat", "-d")).inputStream.use(
-                FileOutputStream(
-                    logFile, true
-                )
+            val logFile = runInterruptible(Dispatchers.IO) {
+                val directory = File(app.cacheDir, "log").also { it.mkdirs() }
+                val file = File.createTempFile("${sanitizeFilenamePrefix(title)}_", ".log", directory)
+                pendingFile = file
+                file.bufferedWriter().use { writer ->
+                    writer.appendLine(redactLogText(CrashHandler.buildReportHeader()))
+                    writer.appendLine("Logcat:")
+                    try {
+                        writer.appendLine(redactLogText(readLogcat()))
+                    } catch (e: java.io.IOException) {
+                        Logs.w(e)
+                        writer.appendLine("Export logcat error: " + redactLogText(CrashHandler.formatThrowable(e)))
+                    }
+                    writer.appendLine(redactLogText(getNekoLog(MAX_NEKO_LOG_EXPORT_BYTES).toString(Charsets.UTF_8)))
+                }
+                file
+            }
+            context.startActivity(
+                Intent.createChooser(
+                    Intent(Intent.ACTION_SEND).setType("text/x-log")
+                        .setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        .putExtra(
+                            Intent.EXTRA_STREAM, FileProvider.getUriForFile(
+                                context, BuildConfig.APPLICATION_ID + ".cache", logFile,
+                            ),
+                        ),
+                    context.getString(R.string.abc_shareactionprovider_share_with),
+                ),
             )
-            logFile.appendText("\n")
-        } catch (e: IOException) {
-            Logs.w(e)
-            logFile.appendText("Export logcat error: " + CrashHandler.formatThrowable(e))
+            pendingFile = null
+        } finally {
+            pendingFile?.delete()
         }
+    }
 
-        logFile.appendText("\n")
-        logFile.appendBytes(getNekoLog(0))
-
-        context.startActivity(
-            Intent.createChooser(
-                Intent(Intent.ACTION_SEND).setType("text/x-log")
-                    .setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    .putExtra(
-                        Intent.EXTRA_STREAM, FileProvider.getUriForFile(
-                            context, BuildConfig.APPLICATION_ID + ".cache", logFile
-                        )
-                    ), context.getString(R.string.abc_shareactionprovider_share_with)
-            )
-        )
+    private fun readLogcat(): String {
+        val process = ProcessBuilder("logcat", "-d").redirectErrorStream(true).start()
+        try {
+            val deadline = TimeSource.Monotonic.markNow() + 5.seconds
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            process.inputStream.use { input ->
+                while (!deadline.hasPassedNow() && output.size() < MAX_LOGCAT_EXPORT_BYTES) {
+                    val available = input.available()
+                    if (available == 0) {
+                        if (runCatching { process.exitValue() }.isSuccess) break
+                        Thread.sleep(25)
+                        continue
+                    }
+                    val count = input.read(buffer, 0, minOf(buffer.size, available, MAX_LOGCAT_EXPORT_BYTES - output.size()))
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                }
+            }
+            return output.toString(Charsets.UTF_8.name()) +
+                if (deadline.hasPassedNow()) "\n[Logcat capture timed out]" else ""
+        } finally {
+            process.destroy()
+        }
     }
 
     // Get log bytes from neko.log
@@ -69,12 +116,29 @@ object SendLog {
                 SagerNet.application.cacheDir,
                 "neko.log"
             )
+            if (!file.exists()) return ByteArray(0)
             val len = file.length()
-            val stream = FileInputStream(file)
-            if (max in 1 until len) {
-                stream.skip(len - max) // TODO string?
+            val effectiveMax = if (max > 0) max else MAX_NEKO_LOG_EXPORT_BYTES
+            FileInputStream(file).use { stream ->
+                if (len > effectiveMax) {
+                    var remaining = len - effectiveMax
+                    while (remaining > 0) {
+                        val skipped = stream.skip(remaining)
+                        if (skipped <= 0) break
+                        remaining -= skipped
+                    }
+                }
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                var remaining = minOf(effectiveMax, MAX_NEKO_LOG_EXPORT_BYTES)
+                while (remaining > 0) {
+                    val count = stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                    if (count < 0) break
+                    out.write(buffer, 0, count)
+                    remaining -= count
+                }
+                out.toByteArray()
             }
-            stream.use { it.readBytes() }
         } catch (e: Exception) {
             e.stackTraceToString().toByteArray()
         }

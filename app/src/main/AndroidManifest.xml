@@ -366,6 +366,14 @@
             android:name="io.nekohasekai.sagernet.ui.AppListActivity"
             android:configChanges="uiMode" />
         <activity
+            android:name="io.nekohasekai.sagernet.bg.ServiceToggleActivity"
+            android:process=":bg"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:exported="false" />
+
+        <activity
             android:name="io.nekohasekai.sagernet.QuickToggleShortcut"
             android:excludeFromRecents="true"
             android:exported="true"
@@ -425,7 +433,62 @@
             android:name="io.nekohasekai.sagernet.ui.StunActivity"
             android:configChanges="uiMode"
             android:launchMode="singleTask"
-            android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity" />
+            android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity
+            android:name="io.nekohasekai.sagernet.ui.LocalPingActivity"
+            android:configChanges="uiMode"
+            android:launchMode="singleTask"
+            android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity
+            android:name="io.nekohasekai.sagernet.ui.TracerouteActivity"
+            android:configChanges="uiMode"
+            android:launchMode="singleTask"
+            android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity
+            android:name="io.nekohasekai.sagernet.ui.DnsQueryActivity"
+            android:configChanges="uiMode"
+            android:launchMode="singleTask"
+            android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity
+            android:name="io.nekohasekai.sagernet.ui.ToolboxSpeedTestActivity"
+            android:configChanges="uiMode"
+            android:launchMode="singleTask"
+            android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity
+            android:name="io.nekohasekai.sagernet.ui.IperfActivity"
+            android:configChanges="uiMode"
+            android:launchMode="singleTask"
+            android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity
+            android:name="io.nekohasekai.sagernet.ui.AgeToolActivity"
+            android:configChanges="uiMode"
+            android:launchMode="singleTask"
+            android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity
+            android:name="io.nekohasekai.sagernet.ui.IpLookupActivity"
+            android:configChanges="uiMode"
+            android:launchMode="singleTask"
+            android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity
+            android:name="io.nekohasekai.sagernet.ui.RouteTraceActivity"
+            android:configChanges="uiMode"
+            android:launchMode="singleTask"
+            android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity
+            android:name="io.nekohasekai.sagernet.ui.RuleSetLookupActivity"
+            android:configChanges="uiMode"
+            android:launchMode="singleTask"
+            android:parentActivityName="io.nekohasekai.sagernet.ui.MainActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
 
         <activity
             android:name="io.nekohasekai.sagernet.ui.SwitchActivity"
@@ -514,7 +577,13 @@
         </receiver>
 
         <receiver
+            android:name="io.nekohasekai.sagernet.widget.OwnBoxWidgetActionReceiver"
+            android:process=":bg"
+            android:exported="false" />
+
+        <receiver
             android:name="io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider"
+            android:process=":bg"
             android:exported="true"
             android:label="@string/widget_name">
             <intent-filter>
@@ -527,6 +596,7 @@
 
         <receiver
             android:name="io.nekohasekai.sagernet.widget.OwnBoxWidget1x1"
+            android:process=":bg"
             android:exported="true"
             android:label="@string/widget_1x1_name">
             <intent-filter>
@@ -539,6 +609,7 @@
 
         <receiver
             android:name="io.nekohasekai.sagernet.widget.OwnBoxWidget2x2"
+            android:process=":bg"
             android:exported="true"
             android:label="@string/widget_2x2_name">
             <intent-filter>
@@ -551,6 +622,7 @@
 
         <receiver
             android:name="io.nekohasekai.sagernet.widget.OwnBoxWidget4x1"
+            android:process=":bg"
             android:exported="true"
             android:label="@string/widget_4x1_name">
             <intent-filter>
@@ -563,6 +635,7 @@
 
         <receiver
             android:name="io.nekohasekai.sagernet.widget.OwnBoxWidget4x2"
+            android:process=":bg"
             android:exported="true"
             android:label="@string/widget_4x2_name">
             <intent-filter>

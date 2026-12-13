@@ -4,12 +4,20 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.BlurMaskFilter
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.Outline
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -17,6 +25,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -34,7 +43,7 @@ import io.nekohasekai.sagernet.ui.motion.SmoothMotion.attachSmoothPress
 
 /**
  * Anchored smooth floating popup menu preserving OwnBox Method A appearance:
- * - Zero full-screen dark scrim, zero outer drop shadow
+ * - Uniform diffused soft shadow (zero elongated top-light tail)
  * - Soft cloud surface + 1dp fine border (@drawable/bg_popup_menu)
  * - True button-origin expand & shrink-back collapse on every dismiss path
  * - In-place submenu morphing & unified single-choice preference picker
@@ -97,7 +106,7 @@ object SmoothMenuPopup {
         val dm = context.resources.displayMetrics
         val density = dm.density
         val popupWidthPx = (224f * density).toInt().coerceAtMost((dm.widthPixels * 0.78f).toInt())
-        val cornerRadiusPx = context.resources.getDimension(R.dimen.popup_corner_radius)
+        val cornerRadiusPx = 18f * density
         val maxCardHeightPx = (dm.heightPixels * 0.58f).toInt()
 
         val primaryColor = context.getColorAttr(R.attr.colorPrimary)
@@ -106,7 +115,7 @@ object SmoothMenuPopup {
         val surfaceColor = context.getColorAttr(R.attr.popupMenuSurfaceColor)
         val isDark = ColorUtils.calculateLuminance(surfaceColor) < 0.5
         val selectedPillBg = ColorUtils.compositeColors(
-            ColorUtils.setAlphaComponent(primaryColor, if (isDark) 52 else 32),
+            ColorUtils.setAlphaComponent(primaryColor, if (isDark) 43 else 22),
             surfaceColor,
         )
 
@@ -164,9 +173,9 @@ object SmoothMenuPopup {
             }
 
             val label = TextView(context).apply {
-                text = entries[index]
+                text = entries[index].ifBlank { context.getString(R.string.ui_unset) }
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setTextColor(if (isSelected) primaryColor else textPrimary)
+                setTextColor(if (isSelected) io.nekohasekai.sagernet.utils.Theme.resolveReadableThemeColor(context, primaryColor, selectedPillBg) else textPrimary)
                 setTypeface(null, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -178,7 +187,7 @@ object SmoothMenuPopup {
                     text = "✓"
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                     setTypeface(null, Typeface.BOLD)
-                    setTextColor(primaryColor)
+                    setTextColor(io.nekohasekai.sagernet.utils.Theme.resolveReadableThemeColor(context, primaryColor, context.getColorAttr(R.attr.popupMenuSurfaceColor)))
                     setPadding((8f * density).toInt(), 0, 0, 0)
                 }
                 row.addView(check)
@@ -188,6 +197,8 @@ object SmoothMenuPopup {
 
         val scroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength((8f * density).toInt())
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(container)
         }
@@ -235,7 +246,7 @@ object SmoothMenuPopup {
         val dm = context.resources.displayMetrics
         val density = dm.density
         val popupWidthPx = (224f * density).toInt().coerceAtMost((dm.widthPixels * 0.78f).toInt())
-        val cornerRadiusPx = context.resources.getDimension(R.dimen.popup_corner_radius)
+        val cornerRadiusPx = 18f * density
         val maxCardHeightPx = (dm.heightPixels * 0.62f).toInt()
 
         val primaryColor = context.getColorAttr(R.attr.colorPrimary)
@@ -326,7 +337,7 @@ object SmoothMenuPopup {
             return TextView(context).apply {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(primaryColor)
+                setTextColor(io.nekohasekai.sagernet.utils.Theme.resolveReadableThemeColor(context, primaryColor, context.getColorAttr(R.attr.popupMenuSurfaceColor)))
                 text = if (item.isChecked) "✓" else ""
                 gravity = Gravity.CENTER_VERTICAL or Gravity.END
                 layoutParams = LinearLayout.LayoutParams(
@@ -370,6 +381,7 @@ object SmoothMenuPopup {
                 )
             }
 
+            val header = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
             if (level.backTitle != null) {
                 val backRow = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -406,8 +418,8 @@ object SmoothMenuPopup {
                 }
                 backRow.addView(arrow)
                 backRow.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                container.addView(backRow)
-                container.addView(createDividerView())
+                header.addView(backRow)
+                header.addView(createDividerView())
             }
 
             val levelEntries = collectVisibleEntries(level.menu)
@@ -425,7 +437,7 @@ object SmoothMenuPopup {
                         text = item.title
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                         setTypeface(null, Typeface.BOLD)
-                        setTextColor(primaryColor)
+                        setTextColor(io.nekohasekai.sagernet.utils.Theme.resolveReadableThemeColor(context, primaryColor, context.getColorAttr(R.attr.popupMenuSurfaceColor)))
                         val padH = (16f * density).toInt()
                         setPadding(padH, (8f * density).toInt(), padH, (4f * density).toInt())
                     }
@@ -488,24 +500,31 @@ object SmoothMenuPopup {
                 container.addView(row)
             }
 
-            val scroll = ScrollView(context).apply {
-                isVerticalScrollBarEnabled = false
+            val scroll = object : ScrollView(context) {
+                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                    val available = (maxCardHeightPx - header.measuredHeight).coerceAtLeast(1)
+                    super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST))
+                    if (container.measuredHeight <= available) return
+                    var used = container.paddingTop + container.paddingBottom
+                    var lastRow = 0
+                    for (index in 0 until container.childCount) {
+                        val child = container.getChildAt(index)
+                        val lp = child.layoutParams as? ViewGroup.MarginLayoutParams
+                        used += child.measuredHeight + (lp?.topMargin ?: 0) + (lp?.bottomMargin ?: 0)
+                        if (used > available) break
+                        if (child is LinearLayout) lastRow = used
+                    }
+                    if (lastRow > 0) setMeasuredDimension(measuredWidth, lastRow)
+                }
+            }.apply {
+                isVerticalScrollBarEnabled = true
                 overScrollMode = View.OVER_SCROLL_NEVER
                 addView(container)
             }
-            val wrapper = object : FrameLayout(context) {
-                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                    val cappedSpec = MeasureSpec.makeMeasureSpec(maxCardHeightPx, MeasureSpec.AT_MOST)
-                    super.onMeasure(widthMeasureSpec, cappedSpec)
-                }
-            }.apply {
-                addView(
-                    scroll,
-                    FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ),
-                )
+            val wrapper = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(header, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                addView(scroll, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
             return wrapper to container
         }
@@ -590,6 +609,7 @@ object SmoothMenuPopup {
     }
 
     private class PopupDismissController(val card: View) {
+        var animTarget: View = card
         var pivotXRatio: Float = 0.88f
         var pivotYRatio: Float = 0.06f
         var isDismissing: Boolean = false
@@ -617,15 +637,38 @@ object SmoothMenuPopup {
         popupWidthPx: Int,
         state: PopupDismissController,
     ): PopupWindow {
+        val density = card.resources.displayMetrics.density
+        val surfaceColor = card.context.getColorAttr(R.attr.popupMenuSurfaceColor)
+        val isDark = ColorUtils.calculateLuminance(surfaceColor) < 0.5
+        val shadowSpec = PopupShadowPolicy.forTheme(isDark)
+        val shadowInset = popupShadowInset(card)
+        val cornerRadiusPx = 18f * card.resources.displayMetrics.density
+        val shadowHost = FrameLayout(card.context).apply {
+            clipChildren = false
+            clipToPadding = false
+            setPadding(shadowInset, shadowInset, shadowInset, shadowInset)
+            background = UniformSoftShadowDrawable(
+                cornerRadiusPx = cornerRadiusPx,
+                insetPx = shadowInset.toFloat(),
+                density = density,
+                spec = shadowSpec,
+            )
+            addView(card, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+        }
+        state.animTarget = shadowHost
         var allowSuperDismiss = false
         val popup = object : PopupWindow(
-            card,
-            popupWidthPx,
+            shadowHost,
+            popupWidthPx + 2 * shadowInset,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             true,
         ) {
             override fun dismiss() {
-                if (allowSuperDismiss || !SmoothMotion.isEnabled() || !card.isAttachedToWindow) {
+                val animTarget = state.animTarget
+                if (allowSuperDismiss || !SmoothMotion.isEnabled() || !animTarget.isAttachedToWindow) {
                     allowSuperDismiss = true
                     super.dismiss()
                     return
@@ -634,10 +677,10 @@ object SmoothMenuPopup {
                 state.isDismissing = true
                 state.activeHeightAnim?.cancel()
                 val p = SmoothMotion.params()
-                card.animate().cancel()
-                card.pivotX = card.width * state.pivotXRatio
-                card.pivotY = card.height * state.pivotYRatio
-                card.animate()
+                animTarget.animate().cancel()
+                animTarget.pivotX = animTarget.width * state.pivotXRatio
+                animTarget.pivotY = animTarget.height * state.pivotYRatio
+                animTarget.animate()
                     .alpha(0f)
                     .scaleX(p.popupCollapseScale)
                     .scaleY(p.popupCollapseScale)
@@ -654,7 +697,7 @@ object SmoothMenuPopup {
         }
         state.dismissNow = {
             allowSuperDismiss = true
-            card.animate().cancel()
+            state.animTarget.animate().cancel()
             state.activeHeightAnim?.cancel()
             try {
                 if (popup.isShowing) popup.dismiss()
@@ -663,8 +706,106 @@ object SmoothMenuPopup {
         popup.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         popup.isOutsideTouchable = true
         popup.elevation = 0f
+        popup.setTouchInterceptor { _, event ->
+            val outsideCard = event.x < card.left || event.x >= card.right ||
+                event.y < card.top || event.y >= card.bottom
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && outsideCard) {
+                popup.dismiss()
+                true
+            } else {
+                false
+            }
+        }
         popup.animationStyle = 0
         return popup
+    }
+
+    private fun popupShadowInset(card: View): Int =
+        (PopupShadowPolicy.forTheme(false).insetDp * card.resources.displayMetrics.density).toInt()
+
+    private class UniformSoftShadowDrawable(
+        private val cornerRadiusPx: Float,
+        private val insetPx: Float,
+        private val density: Float,
+        private val spec: PopupShadowSpec,
+    ) : Drawable() {
+
+        private val rect = RectF()
+        private var masterAlpha: Int = 255
+        private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val ambientPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(spec.ambientAlpha, 0, 0, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                maskFilter = BlurMaskFilter(
+                    (spec.ambientBlurDp * density).coerceAtLeast(1f),
+                    BlurMaskFilter.Blur.NORMAL,
+                )
+            }
+        }
+        private val contactPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(spec.contactAlpha, 0, 0, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                maskFilter = BlurMaskFilter(
+                    (spec.contactBlurDp * density).coerceAtLeast(1f),
+                    BlurMaskFilter.Blur.NORMAL,
+                )
+            }
+        }
+
+        override fun draw(canvas: Canvas) {
+            val w = bounds.width().toFloat()
+            val h = bounds.height().toFloat()
+            val pad = insetPx + 0.5f * density
+            if (w <= pad * 2f || h <= pad * 2f) return
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val ambientOffsetY = spec.ambientOffsetYDp * density
+                rect.set(pad, pad + ambientOffsetY, w - pad, h - pad + ambientOffsetY)
+                canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, ambientPaint)
+
+                val contactOffsetY = spec.contactOffsetYDp * density
+                rect.set(pad, pad + contactOffsetY, w - pad, h - pad + contactOffsetY)
+                canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, contactPaint)
+            } else {
+                val layers = 8
+                val maxSpreadPx = 8f * density
+                val offsetY = 1f * density
+                val totalAlpha = ((spec.ambientAlpha + spec.contactAlpha) * masterAlpha) / 255f
+                for (i in layers downTo 1) {
+                    val t = i / layers.toFloat()
+                    val spread = maxSpreadPx * t
+                    val falloff = (1f - t * 0.85f)
+                    val layerAlpha = ((totalAlpha / layers) * falloff * falloff * 1.8f).toInt().coerceIn(0, 255)
+                    if (layerAlpha <= 0) continue
+                    fallbackPaint.color = Color.argb(layerAlpha, 0, 0, 0)
+                    rect.set(
+                        pad - spread,
+                        pad - spread + offsetY,
+                        w - pad + spread,
+                        h - pad + spread + offsetY,
+                    )
+                    val r = cornerRadiusPx + spread * 0.7f
+                    canvas.drawRoundRect(rect, r, r, fallbackPaint)
+                }
+            }
+        }
+
+        override fun setAlpha(alpha: Int) {
+            masterAlpha = alpha.coerceIn(0, 255)
+            ambientPaint.alpha = (spec.ambientAlpha * masterAlpha) / 255
+            contactPaint.alpha = (spec.contactAlpha * masterAlpha) / 255
+            invalidateSelf()
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            ambientPaint.colorFilter = colorFilter
+            contactPaint.colorFilter = colorFilter
+            fallbackPaint.colorFilter = colorFilter
+            invalidateSelf()
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     private fun showPositionedWithBloom(
@@ -689,7 +830,8 @@ object SmoothMenuPopup {
 
         val anchorLoc = IntArray(2)
         anchor.getLocationOnScreen(anchorLoc)
-        val marginH = (10f * density).toInt()
+        val shadowInset = popupShadowInset(card)
+        val marginH = shadowInset
         val statusPad = (34f * density).toInt()
         val bottomPad = (20f * density).toInt()
 
@@ -714,10 +856,24 @@ object SmoothMenuPopup {
 
         val anchorCenterX = anchorLoc[0] + anchor.width * 0.5f
         val anchorCenterY = anchorLoc[1] + anchor.height * 0.5f
-        state.pivotXRatio = ((anchorCenterX - clampedX) / measuredW.toFloat()).coerceIn(0.06f, 0.94f)
-        state.pivotYRatio = ((anchorCenterY - clampedY) / measuredH.toFloat()).coerceIn(0.04f, 0.96f)
+        state.pivotXRatio = PopupShadowPolicy.hostPivotRatio(
+            anchorCenterPx = anchorCenterX,
+            cardStartPx = clampedX,
+            cardSizePx = measuredW,
+            insetPx = shadowInset,
+            minRatio = 0.06f,
+            maxRatio = 0.94f,
+        )
+        state.pivotYRatio = PopupShadowPolicy.hostPivotRatio(
+            anchorCenterPx = anchorCenterY,
+            cardStartPx = clampedY,
+            cardSizePx = measuredH,
+            insetPx = shadowInset,
+            minRatio = 0.04f,
+            maxRatio = 0.96f,
+        )
 
-        card.doOnPreDraw {
+        state.animTarget.doOnPreDraw {
             it.animatePopupBloomIn(state.pivotXRatio, state.pivotYRatio)
             if (SmoothMotion.isEnabled() && rowsContainer != null) {
                 var rowIdx = 0
@@ -752,7 +908,7 @@ object SmoothMenuPopup {
             anchor.removeOnAttachStateChangeListener(anchorDetachGuard)
             onDismiss?.invoke()
         }
-        popup.showAtLocation(anchor, Gravity.NO_GRAVITY, clampedX, clampedY)
+        popup.showAtLocation(anchor, Gravity.NO_GRAVITY, clampedX - shadowInset, clampedY - shadowInset)
     }
 
     private fun collectVisibleEntries(menu: Menu): List<MenuEntry> {
