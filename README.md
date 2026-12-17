@@ -19,7 +19,7 @@ v26.12.1.27-preview `3eebbc85` 326 文件 +48854/-3693；SINGBOX_VERSION alpha.1
 换底包提交叠在 26.12.1.16 `c2302af2` 之上（树 = 底包 + 36 块补丁 + 身份），CI 结果见
 “校验结果（26.12.12）”。
 
-应用顺序不变：`00a → 00b → 00c → 01 → … → 11 → 13 → 14 → … → 31 → 33 → 34 → 35 → 36 → 37`（无 12、32；
+应用顺序不变：`00a → 00b → 00c → 01 → … → 11 → 13 → 14 → … → 31 → 33 → 34 → 35 → 36 → 37 → 38`（无 12、32；
 00 是测试版身份，正式版不贴）。
 
 ## v26.12.12.1（2026-12-13）
@@ -163,6 +163,43 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
 - 未真机测试，待用户装机验收：① 进出规则编辑页不再弹“是否保存修改”；② 真改过一个字段、改完不保存
   返回仍应弹；③ 新建规则（＋）直接返回不弹；④ 从连接页「按域名/按应用创建」带预填进编辑页直接返回
   仍弹一次确认。
+
+## 26.12.12.1 再重出（2697 不变，2026-12-17）：导出菜单文案固定为「导出配置（本组）」
+
+用户实测：主界面菜单里导出项有时显示「导出」、换一个分组又显示
+「导出配置（本组）」。根因：菜单 XML（`add_profile_menu.xml`）默认标题是
+`@string/action_export`（「导出」），代码 `ConfigurationFragment.updateToolbarMenuTitles()`
+只在切换分组/搜索等时机动态改名，菜单 inflate 后不立即调用，批量/排序模式
+还会直接 return——刚进页面第一次打开菜单就露出默认的「导出」，切一次分组后
+才变成「导出配置（本组）」。用户要求统一为后者、版本号不更新。
+
+补丁 **38-export-menu-title.patch**（4 文件，+6 / -10）：新增字符串
+`action_export_group_config`（中「导出配置（本组）」/ 英 "Export config (this group)"）；
+菜单 XML 默认标题改用该字符串；动态改名恒定设为该字符串，不再随分组/搜索
+变化（原「导出配置（全部）」「导出搜索结果」一并取消）。导出功能本身未动。
+提交 formal `5ce4bfb5`（标注 patch 38），版本保持 26.12.12.1 / 2697，
+补丁集增至 **39 块**。
+
+### 校验结果（26.12.12.1 / 2697 再重出）
+
+- **重放校验**：全新 v26.12.12（`2febdba1`）副本按 00a → 00b → 00c → 01 → … → 37 → 38
+  逐块 `git apply --check` + `git apply`，**39 块全部干净贴上、零冲突、零 .rej**；
+  底包→补丁集规模 142 文件、+14767 / -6610（`git add -A` 后 numstat 实测）；
+  重放树与 formal `5ce4bfb5` `diff -r` 仍只差 10 个文件（`preview.yml`、`release.yml`、
+  `test1-artifact-only.yml` + 6 个身份文件 + `nb4a.properties`），两份 strings 的差异
+  只有 OwnBox→MyBox 改名，新键 `action_export_group_config` 两边都在。
+- **CI**：Formal Artifact Only run **49999540052**（head `5ce4bfb5`）completed/success。
+- **APK**：artifact `MyBox-26.12.12.1-arm64-v8a`（id `17091620579`，到期 2026-12-24 07:23 UTC），
+  26,120,073 字节，SHA256 `eccb03c5bc0e3ba7b471764c699094271a584d107cf975471b96a25cc1abf8a5`
+  （与 CI 的 sha256sums.txt 一致；同版本号重建，与上一包 26,119,332 字节 /
+  `59ab2028…` 不同），本地 `downloads/MyBox-26.12.12.1-arm64-v8a.apk`（已覆盖旧包）。
+  独立核对：manifest 包名 `com.ownbox.fork`、versionName `26.12.12.1`、versionCode `2697`；
+  证书 SHA256 `a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf`
+  （CN=OwnBox Personal）；只有 `lib/arm64-v8a/libgojni.so`，`classes.dex` + `classes2.dex`；
+  `action_export_group_config` 在 DEX 与 resources.arsc 中，「导出配置（本组）」与
+  "Export config (this group)" 在 resources.arsc 中；`com.ownbox.app` / `MyBoxTest` 均无。
+- 未真机测试，待用户装机验收：刚进页面第一次打开菜单、切换分组后、搜索时，
+  导出项恒显示「导出配置（本组）」。
 
 ## v26.12.1 换底包（2026-12-02）
 
@@ -1326,6 +1363,22 @@ URL 测速却恒「不可用」。
 | app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt | +11 / -0 | 保存/删除规则打重载标记；onResume/onPause 续静默窗口 |
 | app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt | +100 / -11 | 新门槛用例（30s/16s、大上传、8KB 边界）、规则重载窗口/静默窗口/8 秒保底/策略组对照纯函数用例 |
 | app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeQuietWiringTest.kt | +118 / -0 | 新增源码契约测试：服务 Connected 分支、路由页无弹框与静默、MainActivity 不补测、通知观望与 8 秒保底接线 |
+
+---
+
+## 38-export-menu-title.patch（正式版修复 26.12.12.1 再重出：导出菜单文案固定）
+
+4 个文件，+6 / -10（版本号不更新，无身份文件改动）。来源：formal 提交
+`5ce4bfb5`。根因：菜单 XML 默认标题「导出」与代码动态改名「导出配置（本组）」
+没对齐，首次打开菜单未触发改名。改法：新增字符串 `action_export_group_config`，
+菜单 XML 默认标题与动态改名都恒定用它，不再随分组/搜索变化。
+
+| 文件 | + / - | 说明 |
+|---|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt | +3 / -9 | `updateToolbarMenuTitles()` 导出项恒定 `setTitle(R.string.action_export_group_config)`，删搜索/全部/单组三分支 |
+| app/src/main/res/menu/add_profile_menu.xml | +1 / -1 | 默认标题 `@string/action_export` → `@string/action_export_group_config` |
+| app/src/main/res/values/strings.xml | +1 / -0 | `action_export_group_config` = "Export config (this group)" |
+| app/src/main/res/values-zh-rCN/strings.xml | +1 / -0 | `action_export_group_config` =「导出配置（本组）」 |
 
 ---
 

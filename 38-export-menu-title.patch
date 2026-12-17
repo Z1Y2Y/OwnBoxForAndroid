@@ -1,0 +1,60 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
+index 25828a8..a6fcb3f 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
+@@ -1181,15 +1181,9 @@ class ConfigurationFragment @JvmOverloads constructor(
+     private fun updateToolbarMenuTitles() {
+         if (!isToolbarInitialized || isReorderMode || isBatchMode) return
+         val isAll = isCurrentAllGroups()
+-        val isSearching = currentSearchQuery.isNotBlank()
+-        val exportItem = toolbar.menu.findItem(R.id.action_export)
+-        if (isSearching) {
+-            exportItem?.title = "导出搜索结果"
+-        } else if (isAll) {
+-            exportItem?.title = "导出配置（全部）"
+-        } else {
+-            exportItem?.title = "导出配置（本组）"
+-        }
++        // 导出项文案固定为「导出配置（本组）」，不随分组/搜索状态变化，
++        // 避免菜单 XML 默认标题「导出」在首次打开时露出。
++        toolbar.menu.findItem(R.id.action_export)?.setTitle(R.string.action_export_group_config)
+         if (isAll) {
+             toolbar.menu.findItem(R.id.action_update_subscription)?.setTitle("更新全部订阅")
+             toolbar.menu.findItem(R.id.action_connection_url_test)?.setTitle("URL 测试（全部）")
+diff --git a/app/src/main/res/menu/add_profile_menu.xml b/app/src/main/res/menu/add_profile_menu.xml
+index acfe4c4..75e25c7 100644
+--- a/app/src/main/res/menu/add_profile_menu.xml
++++ b/app/src/main/res/menu/add_profile_menu.xml
+@@ -157,7 +157,7 @@
+                     android:title="@string/update_current_subscription" />
+                 <item
+                     android:id="@+id/action_export"
+-                    android:title="@string/action_export">
++                    android:title="@string/action_export_group_config">
+                     <menu>
+                         <item
+                             android:id="@+id/action_export_clipboard"
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 65a424c..4ac25f4 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -517,6 +517,7 @@
+     <string name="profile_import_message">确认要导入配置 %s？</string>
+     <string name="no_proxies_found_in_subscription">未在此订阅内找到服务器配置</string>
+     <string name="action_export">导出</string>
++    <string name="action_export_group_config">导出配置（本组）</string>
+     <string name="clear_profiles_message">您确定要清空该分组吗\?</string>
+     <string name="remote_dns">远程 DNS</string>
+     <string name="direct_dns">直连 DNS</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index a56792a..09e1d75 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -457,6 +457,7 @@
+     <string name="copy_current_link">Copy Link</string>
+     <string name="action_export_clipboard">Export to Clipboard</string>
+     <string name="action_export">Export</string>
++    <string name="action_export_group_config">Export config (this group)</string>
+     <string name="action_import">Import from Clipboard</string>
+     <string name="action_import_file">Import from file</string>
+     <string name="scanner_toggle_flashlight">Toggle flashlight</string>
