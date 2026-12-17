@@ -1181,15 +1181,9 @@ class ConfigurationFragment @JvmOverloads constructor(
     private fun updateToolbarMenuTitles() {
         if (!isToolbarInitialized || isReorderMode || isBatchMode) return
         val isAll = isCurrentAllGroups()
-        val isSearching = currentSearchQuery.isNotBlank()
-        val exportItem = toolbar.menu.findItem(R.id.action_export)
-        if (isSearching) {
-            exportItem?.title = "导出搜索结果"
-        } else if (isAll) {
-            exportItem?.title = "导出配置（全部）"
-        } else {
-            exportItem?.title = "导出配置（本组）"
-        }
+        // 导出项文案固定为「导出配置（本组）」，不随分组/搜索状态变化，
+        // 避免菜单 XML 默认标题「导出」在首次打开时露出。
+        toolbar.menu.findItem(R.id.action_export)?.setTitle(R.string.action_export_group_config)
         if (isAll) {
             toolbar.menu.findItem(R.id.action_update_subscription)?.setTitle("更新全部订阅")
             toolbar.menu.findItem(R.id.action_connection_url_test)?.setTitle("URL 测试（全部）")

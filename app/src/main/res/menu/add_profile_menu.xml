@@ -157,7 +157,7 @@
                     android:title="@string/update_current_subscription" />
                 <item
                     android:id="@+id/action_export"
-                    android:title="@string/action_export">
+                    android:title="@string/action_export_group_config">
                     <menu>
                         <item
                             android:id="@+id/action_export_clipboard"
