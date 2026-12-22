@@ -378,6 +378,8 @@
     <string name="service_subscription">訂閱更新服務</string>
     <string name="subscription_update">訂閱更新</string>
     <string name="subscription_update_message">正在更新 %s …</string>
+    <string name="cancel_subscription_update">取消更新</string>
+    <string name="subscription_update_cancelled">已取消更新 %s</string>
     <string name="group_filter">篩選</string>
     <string name="subscription_used">已用 %s</string>
     <string name="subscription_traffic">已用 %s / 剩餘 %s</string>

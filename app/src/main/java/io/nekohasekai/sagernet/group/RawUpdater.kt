@@ -50,7 +50,14 @@ import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 import org.yaml.snakeyaml.nodes.Tag
 import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.EmptyCoroutineContext
 
 internal fun parseYamlBool(value: Any?): Boolean {
     return when (value) {
@@ -92,6 +99,7 @@ object RawUpdater : GroupUpdater() {
                 ?.bufferedReader()
                 ?.readText()
 
+            currentCoroutineContext().ensureActive()
             proxies = contentText?.let { parseRaw(contentText) }
                 ?: error(app.getString(R.string.no_proxies_found_in_subscription))
         } else {
@@ -118,6 +126,7 @@ object RawUpdater : GroupUpdater() {
             var lastException: Throwable? = null
 
             suspend fun <T> executeRequest(ua: String, useProxy: Boolean, consume: suspend (libcore.HTTPResponse) -> T): T {
+                currentCoroutineContext().ensureActive()
                 val client = Libcore.newHttpClient().apply {
                     if (useProxy) {
                         tryProxyOutbound()
@@ -128,8 +137,8 @@ object RawUpdater : GroupUpdater() {
                         "1.3" -> restrictedTLS()
                     }
                 }
-                try {
-                    val request = client.newRequest().apply {
+                val request = try {
+                    client.newRequest().apply {
                         if (DataStore.allowInsecureOnRequest) {
                             allowInsecure()
                         }
@@ -141,9 +150,56 @@ object RawUpdater : GroupUpdater() {
                             }
                         }
                     }
-                    return consume(request.execute())
+                } catch (e: Throwable) {
+                    runCatching { client.close() }
+                    throw e
+                }
+                val completed = AtomicBoolean(false)
+                val cancelled = AtomicBoolean(false)
+                var dispatched = false
+                val response = try {
+                    suspendCancellableCoroutine<libcore.HTTPResponse> { cont ->
+                        cont.invokeOnCancellation {
+                            cancelled.set(true)
+                            if (completed.get()) {
+                                runCatching { client.close() }
+                            }
+                        }
+                        Dispatchers.IO.dispatch(
+                            EmptyCoroutineContext,
+                            Runnable {
+                                val resp: libcore.HTTPResponse
+                                try {
+                                    resp = request.execute()
+                                } catch (e: Throwable) {
+                                    completed.set(true)
+                                    runCatching { client.close() }
+                                    if (!cancelled.get() && cont.isActive) {
+                                        cont.resumeWith(Result.failure(e))
+                                    }
+                                    return@Runnable
+                                }
+                                completed.set(true)
+                                if (cancelled.get()) {
+                                    runCatching { client.close() }
+                                } else {
+                                    cont.resumeWith(Result.success(resp))
+                                }
+                            }
+                        )
+                        dispatched = true
+                    }
+                } catch (e: Throwable) {
+                    if (!dispatched) {
+                        runCatching { client.close() }
+                    }
+                    throw e
+                }
+                return try {
+                    currentCoroutineContext().ensureActive()
+                    consume(response)
                 } finally {
-                    client.close()
+                    runCatching { client.close() }
                 }
             }
 
@@ -207,6 +263,7 @@ object RawUpdater : GroupUpdater() {
             }
 
             for (ua in candidateUas) {
+                currentCoroutineContext().ensureActive()
                 try {
                     val found = when (connMode) {
                         1 -> executeRequest(ua, useProxy = true, consume = ::processResponse)
@@ -215,6 +272,7 @@ object RawUpdater : GroupUpdater() {
                             try {
                                 executeRequest(ua, useProxy = true, consume = ::processResponse)
                             } catch (proxyError: Throwable) {
+                                if (proxyError is CancellationException) throw proxyError
                                 if (proxyError is HwidRejectedException) throw proxyError
                                 detectHwidErrorFromMessage(proxyError.message, DataStore.subscriptionSendHwidHeaders)?.let {
                                     throw HwidRejectedException(it)
@@ -237,6 +295,7 @@ object RawUpdater : GroupUpdater() {
                         Logs.w("Subscription returned 0 proxies with UA: $ua, trying next candidate...")
                     }
                 } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
                     if (e is HwidRejectedException) throw e
                     detectHwidErrorFromMessage(e.message, DataStore.subscriptionSendHwidHeaders)?.let {
                         throw HwidRejectedException(it)
@@ -290,7 +349,9 @@ object RawUpdater : GroupUpdater() {
         }
         proxies = proxiesMap.values.toList()
 
+        currentCoroutineContext().ensureActive()
         if (subscription.forceResolve) forceResolve(proxies, proxyGroup.id)
+        currentCoroutineContext().ensureActive()
 
         val filterMode = subscription.filterMode ?: SubscriptionFilterMode.DISABLED
         val filterRegex = subscription.filterRegex ?: ""
@@ -447,6 +508,8 @@ object RawUpdater : GroupUpdater() {
         Logs.d("toInsert profiles: ${toInsert.size}")
         Logs.d("toUpdate profiles: ${toUpdate.size}")
 
+        currentCoroutineContext().ensureActive()
+
         toInsert.forEach {
             SagerDatabase.proxyDao.addProxy(it)
         }
@@ -525,10 +588,12 @@ object RawUpdater : GroupUpdater() {
             }
         }
 
+        currentCoroutineContext().ensureActive()
         subscription.lastUpdated = (System.currentTimeMillis() / 1000).toInt()
         SagerDatabase.groupDao.updateGroup(proxyGroup)
         finishUpdate(proxyGroup)
 
+        currentCoroutineContext().ensureActive()
         userInterface?.onUpdateSuccess(
             proxyGroup, changed, added, updated, deleted, duplicate, byUser, retained
         )

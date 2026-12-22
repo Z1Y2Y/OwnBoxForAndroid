@@ -19,7 +19,11 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.*
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 @Suppress("EXPERIMENTAL_API_USAGE")
 abstract class GroupUpdater {
@@ -76,18 +80,23 @@ abstract class GroupUpdater {
                     }
                     if (results.isEmpty()) error("empty response")
                     rewriteAddress(profile, results, ipv6First)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Logs.d("Lookup ${profile.serverAddress} failed: ${e.readableMessage}", e)
                 }
-                if (groupId != null) {
+                if (groupId != null && isActive) {
                     progress.progress++
                     GroupManager.postReload(groupId)
                 }
             })
         }
 
-        lookupJobs.joinAll()
-        lookupPool.close()
+        try {
+            lookupJobs.joinAll()
+        } finally {
+            lookupPool.close()
+        }
     }
 
     protected fun rewriteAddress(
@@ -122,8 +131,16 @@ abstract class GroupUpdater {
 
     companion object {
 
+        internal class UpdateToken(val groupId: Long, val token: Long) :
+            AbstractCoroutineContextElement(UpdateToken) {
+            companion object Key : CoroutineContext.Key<UpdateToken>
+        }
+
         val updating = Collections.synchronizedSet<Long>(mutableSetOf())
         val progress = Collections.synchronizedMap<Long, Progress>(mutableMapOf())
+        private val activeJobs = Collections.synchronizedMap<Long, Job>(mutableMapOf())
+        private val activeTokens = Collections.synchronizedMap<Long, Long>(mutableMapOf())
+        private val tokenGenerator = AtomicLong(0L)
 
         fun startUpdate(proxyGroup: ProxyGroup, byUser: Boolean) {
             runOnDefaultDispatcher {
@@ -131,57 +148,130 @@ abstract class GroupUpdater {
             }
         }
 
+        fun cancelUpdate(proxyGroup: ProxyGroup): Boolean {
+            return cancelUpdate(proxyGroup.id)
+        }
+
+        fun cancelUpdate(groupId: Long): Boolean {
+            val wasUpdating: Boolean
+            val job: Job?
+            synchronized(updating) {
+                wasUpdating = updating.remove(groupId)
+                progress.remove(groupId)
+                activeTokens.remove(groupId)
+                job = activeJobs.remove(groupId)
+            }
+            job?.cancel()
+            if (wasUpdating || job != null) {
+                runOnDefaultDispatcher {
+                    GroupManager.postReload(groupId)
+                }
+            }
+            return wasUpdating || job != null
+        }
+
         suspend fun executeUpdate(proxyGroup: ProxyGroup, byUser: Boolean): Boolean {
+            val token = synchronized(updating) {
+                if (!updating.add(proxyGroup.id)) return false
+                val nextToken = tokenGenerator.incrementAndGet()
+                activeTokens[proxyGroup.id] = nextToken
+                nextToken
+            }
+
             return supervisorScope {
-                if (!updating.add(proxyGroup.id)) return@supervisorScope false
-                GroupManager.postReload(proxyGroup.id)
+                val succeeded = AtomicBoolean(false)
+                val updateJob = launch(
+                    context = UpdateToken(proxyGroup.id, token),
+                    start = CoroutineStart.LAZY
+                ) {
+                    try {
+                        GroupManager.postReload(proxyGroup.id)
 
-                val subscription = proxyGroup.subscription
-                if (subscription == null) {
-                    finishUpdate(proxyGroup)
+                        val subscription = proxyGroup.subscription
+                        if (subscription == null) {
+                            return@launch
+                        }
+                        val connected = io.nekohasekai.sagernet.bg.SubscriptionUpdater.isServiceConnectedAcrossProcesses()
+                        val connMode = DataStore.subscriptionUpdateConnectionMode
+                        val userInterface = GroupManager.userInterface
+
+                        if (connMode == 1 && !connected) {
+                            if (byUser) {
+                                userInterface?.onUpdateFailure(
+                                    proxyGroup,
+                                    app.getString(R.string.subscription_proxy_only_not_connected)
+                                )
+                            }
+                            return@launch
+                        }
+
+                        if (byUser && ((connMode != 2 && subscription.link?.startsWith("http://") == true) || subscription.updateWhenConnectedOnly) && !connected) {
+                            if (userInterface == null || !userInterface.confirm(app.getString(R.string.update_subscription_warning))) {
+                                return@launch
+                            }
+                        }
+
+                        currentCoroutineContext().ensureActive()
+                        RawUpdater.doUpdate(proxyGroup, subscription, userInterface, byUser)
+                        succeeded.set(true)
+                    } catch (_: CancellationException) {
+                        Logs.d("Subscription update cancelled for group ${proxyGroup.id}")
+                    } catch (e: Throwable) {
+                        Logs.w(e)
+                        if (byUser && isCurrentToken(proxyGroup.id, token)) {
+                            GroupManager.userInterface?.onUpdateFailure(proxyGroup, e.readableMessage)
+                        }
+                    } finally {
+                        finishUpdateInternal(proxyGroup, token)
+                    }
+                }
+
+                val shouldStart = synchronized(updating) {
+                    if (activeTokens[proxyGroup.id] == token) {
+                        activeJobs[proxyGroup.id] = updateJob
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!shouldStart) {
+                    updateJob.cancel()
                     return@supervisorScope false
                 }
-                val connected = io.nekohasekai.sagernet.bg.SubscriptionUpdater.isServiceConnectedAcrossProcesses()
-                val connMode = DataStore.subscriptionUpdateConnectionMode
-                val userInterface = GroupManager.userInterface
 
-                if (connMode == 1 && !connected) {
-                    if (byUser) {
-                        userInterface?.onUpdateFailure(
-                            proxyGroup,
-                            app.getString(R.string.subscription_proxy_only_not_connected)
-                        )
-                    }
-                    finishUpdate(proxyGroup)
-                    return@supervisorScope false
-                }
-
-                if (byUser && ((connMode != 2 && subscription.link?.startsWith("http://") == true) || subscription.updateWhenConnectedOnly) && !connected) {
-                    if (userInterface == null || !userInterface.confirm(app.getString(R.string.update_subscription_warning))) {
-                        finishUpdate(proxyGroup)
-                        return@supervisorScope false
-                    }
-                }
-
-                try {
-                    RawUpdater.doUpdate(proxyGroup, subscription, userInterface, byUser)
-                    true
-                } catch (e: Throwable) {
-                    Logs.w(e)
-                    if (byUser) {
-                        userInterface?.onUpdateFailure(proxyGroup, e.readableMessage)
-                    }
-                    finishUpdate(proxyGroup)
-                    false
-                }
+                updateJob.start()
+                updateJob.join()
+                succeeded.get()
             }
         }
 
+        private fun isCurrentToken(groupId: Long, token: Long): Boolean {
+            return synchronized(updating) {
+                activeTokens[groupId] == token
+            }
+        }
 
         suspend fun finishUpdate(proxyGroup: ProxyGroup) {
-            updating.remove(proxyGroup.id)
-            progress.remove(proxyGroup.id)
-            GroupManager.postUpdate(proxyGroup)
+            val token = currentCoroutineContext()[UpdateToken]?.takeIf { it.groupId == proxyGroup.id }?.token
+            finishUpdateInternal(proxyGroup, token)
+        }
+
+        private suspend fun finishUpdateInternal(proxyGroup: ProxyGroup, expectedToken: Long?) {
+            val shouldPost = synchronized(updating) {
+                if (expectedToken != null && activeTokens[proxyGroup.id] != expectedToken) {
+                    return@synchronized false
+                }
+                activeTokens.remove(proxyGroup.id)
+                activeJobs.remove(proxyGroup.id)
+                updating.remove(proxyGroup.id)
+                progress.remove(proxyGroup.id)
+                true
+            }
+            if (shouldPost) {
+                withContext(NonCancellable) {
+                    GroupManager.postUpdate(proxyGroup)
+                }
+            }
         }
 
     }

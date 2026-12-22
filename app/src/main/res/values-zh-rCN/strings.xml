@@ -507,6 +507,8 @@
     <string name="service_subscription">订阅更新服务</string>
     <string name="subscription_update">订阅更新</string>
     <string name="subscription_update_message">正更新 %s …</string>
+    <string name="cancel_subscription_update">取消更新</string>
+    <string name="subscription_update_cancelled">已取消更新 %s</string>
     <string name="update_subscription_warning">代理未连接, 您确定要继续更新吗\?</string>
     <string name="group_filter">筛选</string>
     <string name="subscription_used">已用 %s</string>

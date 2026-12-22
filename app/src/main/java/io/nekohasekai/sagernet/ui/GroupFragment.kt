@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.text.format.Formatter
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
@@ -570,6 +571,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         val groupTraffic = binding.groupTraffic
         val groupUser = binding.groupUser
         val editButton = binding.edit
+        val cancelUpdateButton = binding.cancelUpdate
         val optionsButton = binding.options
         val updateButton = binding.groupUpdate
         val subscriptionUpdateProgress = binding.subscriptionUpdateProgress
@@ -664,6 +666,18 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 })
             }
 
+            cancelUpdateButton.setOnClickListener {
+                if (DataStore.hapticFeedback) {
+                    it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                }
+                ConfigurationFragment.recentlyUpdatedGroupIds.remove(proxyGroup.id)
+                if (GroupUpdater.cancelUpdate(proxyGroup)) {
+                    safeSnackbar(
+                        getString(R.string.subscription_update_cancelled, proxyGroup.displayName())
+                    )
+                }
+            }
+
             updateButton.setOnClickListener {
                 GroupUpdater.startUpdate(proxyGroup, true)
             }
@@ -710,6 +724,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
                 updateButton.isInvisible = true
                 editButton.isGone = true
+                cancelUpdateButton.isVisible = true
             } else {
                 (groupName.parent as LinearLayout).apply {
                     setPadding(paddingLeft, dp2px(15), paddingRight, paddingBottom)
@@ -718,6 +733,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 subscriptionUpdateProgress.isVisible = false
                 updateButton.isInvisible = proxyGroup.type != GroupType.SUBSCRIPTION
                 editButton.isVisible = true
+                cancelUpdateButton.isGone = true
             }
 
             val subscription = proxyGroup.subscription
