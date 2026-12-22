@@ -1,0 +1,615 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt b/app/src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt
+index 7616765..84c4532 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt
+@@ -19,7 +19,11 @@ import java.net.Inet4Address
+ import java.net.Inet6Address
+ import java.net.InetAddress
+ import java.util.*
++import java.util.concurrent.atomic.AtomicBoolean
+ import java.util.concurrent.atomic.AtomicInteger
++import java.util.concurrent.atomic.AtomicLong
++import kotlin.coroutines.AbstractCoroutineContextElement
++import kotlin.coroutines.CoroutineContext
+ 
+ @Suppress("EXPERIMENTAL_API_USAGE")
+ abstract class GroupUpdater {
+@@ -76,18 +80,23 @@ abstract class GroupUpdater {
+                     }
+                     if (results.isEmpty()) error("empty response")
+                     rewriteAddress(profile, results, ipv6First)
++                } catch (e: CancellationException) {
++                    throw e
+                 } catch (e: Exception) {
+                     Logs.d("Lookup ${profile.serverAddress} failed: ${e.readableMessage}", e)
+                 }
+-                if (groupId != null) {
++                if (groupId != null && isActive) {
+                     progress.progress++
+                     GroupManager.postReload(groupId)
+                 }
+             })
+         }
+ 
+-        lookupJobs.joinAll()
+-        lookupPool.close()
++        try {
++            lookupJobs.joinAll()
++        } finally {
++            lookupPool.close()
++        }
+     }
+ 
+     protected fun rewriteAddress(
+@@ -122,8 +131,16 @@ abstract class GroupUpdater {
+ 
+     companion object {
+ 
++        internal class UpdateToken(val groupId: Long, val token: Long) :
++            AbstractCoroutineContextElement(UpdateToken) {
++            companion object Key : CoroutineContext.Key<UpdateToken>
++        }
++
+         val updating = Collections.synchronizedSet<Long>(mutableSetOf())
+         val progress = Collections.synchronizedMap<Long, Progress>(mutableMapOf())
++        private val activeJobs = Collections.synchronizedMap<Long, Job>(mutableMapOf())
++        private val activeTokens = Collections.synchronizedMap<Long, Long>(mutableMapOf())
++        private val tokenGenerator = AtomicLong(0L)
+ 
+         fun startUpdate(proxyGroup: ProxyGroup, byUser: Boolean) {
+             runOnDefaultDispatcher {
+@@ -131,57 +148,130 @@ abstract class GroupUpdater {
+             }
+         }
+ 
++        fun cancelUpdate(proxyGroup: ProxyGroup): Boolean {
++            return cancelUpdate(proxyGroup.id)
++        }
++
++        fun cancelUpdate(groupId: Long): Boolean {
++            val wasUpdating: Boolean
++            val job: Job?
++            synchronized(updating) {
++                wasUpdating = updating.remove(groupId)
++                progress.remove(groupId)
++                activeTokens.remove(groupId)
++                job = activeJobs.remove(groupId)
++            }
++            job?.cancel()
++            if (wasUpdating || job != null) {
++                runOnDefaultDispatcher {
++                    GroupManager.postReload(groupId)
++                }
++            }
++            return wasUpdating || job != null
++        }
++
+         suspend fun executeUpdate(proxyGroup: ProxyGroup, byUser: Boolean): Boolean {
++            val token = synchronized(updating) {
++                if (!updating.add(proxyGroup.id)) return false
++                val nextToken = tokenGenerator.incrementAndGet()
++                activeTokens[proxyGroup.id] = nextToken
++                nextToken
++            }
++
+             return supervisorScope {
+-                if (!updating.add(proxyGroup.id)) return@supervisorScope false
+-                GroupManager.postReload(proxyGroup.id)
++                val succeeded = AtomicBoolean(false)
++                val updateJob = launch(
++                    context = UpdateToken(proxyGroup.id, token),
++                    start = CoroutineStart.LAZY
++                ) {
++                    try {
++                        GroupManager.postReload(proxyGroup.id)
+ 
+-                val subscription = proxyGroup.subscription
+-                if (subscription == null) {
+-                    finishUpdate(proxyGroup)
+-                    return@supervisorScope false
+-                }
+-                val connected = io.nekohasekai.sagernet.bg.SubscriptionUpdater.isServiceConnectedAcrossProcesses()
+-                val connMode = DataStore.subscriptionUpdateConnectionMode
+-                val userInterface = GroupManager.userInterface
+-
+-                if (connMode == 1 && !connected) {
+-                    if (byUser) {
+-                        userInterface?.onUpdateFailure(
+-                            proxyGroup,
+-                            app.getString(R.string.subscription_proxy_only_not_connected)
+-                        )
+-                    }
+-                    finishUpdate(proxyGroup)
+-                    return@supervisorScope false
+-                }
++                        val subscription = proxyGroup.subscription
++                        if (subscription == null) {
++                            return@launch
++                        }
++                        val connected = io.nekohasekai.sagernet.bg.SubscriptionUpdater.isServiceConnectedAcrossProcesses()
++                        val connMode = DataStore.subscriptionUpdateConnectionMode
++                        val userInterface = GroupManager.userInterface
++
++                        if (connMode == 1 && !connected) {
++                            if (byUser) {
++                                userInterface?.onUpdateFailure(
++                                    proxyGroup,
++                                    app.getString(R.string.subscription_proxy_only_not_connected)
++                                )
++                            }
++                            return@launch
++                        }
+ 
+-                if (byUser && ((connMode != 2 && subscription.link?.startsWith("http://") == true) || subscription.updateWhenConnectedOnly) && !connected) {
+-                    if (userInterface == null || !userInterface.confirm(app.getString(R.string.update_subscription_warning))) {
+-                        finishUpdate(proxyGroup)
+-                        return@supervisorScope false
++                        if (byUser && ((connMode != 2 && subscription.link?.startsWith("http://") == true) || subscription.updateWhenConnectedOnly) && !connected) {
++                            if (userInterface == null || !userInterface.confirm(app.getString(R.string.update_subscription_warning))) {
++                                return@launch
++                            }
++                        }
++
++                        currentCoroutineContext().ensureActive()
++                        RawUpdater.doUpdate(proxyGroup, subscription, userInterface, byUser)
++                        succeeded.set(true)
++                    } catch (_: CancellationException) {
++                        Logs.d("Subscription update cancelled for group ${proxyGroup.id}")
++                    } catch (e: Throwable) {
++                        Logs.w(e)
++                        if (byUser && isCurrentToken(proxyGroup.id, token)) {
++                            GroupManager.userInterface?.onUpdateFailure(proxyGroup, e.readableMessage)
++                        }
++                    } finally {
++                        finishUpdateInternal(proxyGroup, token)
+                     }
+                 }
+ 
+-                try {
+-                    RawUpdater.doUpdate(proxyGroup, subscription, userInterface, byUser)
+-                    true
+-                } catch (e: Throwable) {
+-                    Logs.w(e)
+-                    if (byUser) {
+-                        userInterface?.onUpdateFailure(proxyGroup, e.readableMessage)
++                val shouldStart = synchronized(updating) {
++                    if (activeTokens[proxyGroup.id] == token) {
++                        activeJobs[proxyGroup.id] = updateJob
++                        true
++                    } else {
++                        false
+                     }
+-                    finishUpdate(proxyGroup)
+-                    false
+                 }
++                if (!shouldStart) {
++                    updateJob.cancel()
++                    return@supervisorScope false
++                }
++
++                updateJob.start()
++                updateJob.join()
++                succeeded.get()
+             }
+         }
+ 
++        private fun isCurrentToken(groupId: Long, token: Long): Boolean {
++            return synchronized(updating) {
++                activeTokens[groupId] == token
++            }
++        }
+ 
+         suspend fun finishUpdate(proxyGroup: ProxyGroup) {
+-            updating.remove(proxyGroup.id)
+-            progress.remove(proxyGroup.id)
+-            GroupManager.postUpdate(proxyGroup)
++            val token = currentCoroutineContext()[UpdateToken]?.takeIf { it.groupId == proxyGroup.id }?.token
++            finishUpdateInternal(proxyGroup, token)
++        }
++
++        private suspend fun finishUpdateInternal(proxyGroup: ProxyGroup, expectedToken: Long?) {
++            val shouldPost = synchronized(updating) {
++                if (expectedToken != null && activeTokens[proxyGroup.id] != expectedToken) {
++                    return@synchronized false
++                }
++                activeTokens.remove(proxyGroup.id)
++                activeJobs.remove(proxyGroup.id)
++                updating.remove(proxyGroup.id)
++                progress.remove(proxyGroup.id)
++                true
++            }
++            if (shouldPost) {
++                withContext(NonCancellable) {
++                    GroupManager.postUpdate(proxyGroup)
++                }
++            }
+         }
+ 
+     }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt b/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt
+index 41e993c..13a27f9 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt
+@@ -50,7 +50,14 @@ import org.yaml.snakeyaml.Yaml
+ import org.yaml.snakeyaml.constructor.SafeConstructor
+ import org.yaml.snakeyaml.nodes.Tag
+ import androidx.core.net.toUri
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.suspendCancellableCoroutine
+ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
++import java.util.concurrent.atomic.AtomicBoolean
++import kotlin.coroutines.EmptyCoroutineContext
+ 
+ internal fun parseYamlBool(value: Any?): Boolean {
+     return when (value) {
+@@ -92,6 +99,7 @@ object RawUpdater : GroupUpdater() {
+                 ?.bufferedReader()
+                 ?.readText()
+ 
++            currentCoroutineContext().ensureActive()
+             proxies = contentText?.let { parseRaw(contentText) }
+                 ?: error(app.getString(R.string.no_proxies_found_in_subscription))
+         } else {
+@@ -118,6 +126,7 @@ object RawUpdater : GroupUpdater() {
+             var lastException: Throwable? = null
+ 
+             suspend fun <T> executeRequest(ua: String, useProxy: Boolean, consume: suspend (libcore.HTTPResponse) -> T): T {
++                currentCoroutineContext().ensureActive()
+                 val client = Libcore.newHttpClient().apply {
+                     if (useProxy) {
+                         tryProxyOutbound()
+@@ -128,8 +137,8 @@ object RawUpdater : GroupUpdater() {
+                         "1.3" -> restrictedTLS()
+                     }
+                 }
+-                try {
+-                    val request = client.newRequest().apply {
++                val request = try {
++                    client.newRequest().apply {
+                         if (DataStore.allowInsecureOnRequest) {
+                             allowInsecure()
+                         }
+@@ -141,9 +150,56 @@ object RawUpdater : GroupUpdater() {
+                             }
+                         }
+                     }
+-                    return consume(request.execute())
++                } catch (e: Throwable) {
++                    runCatching { client.close() }
++                    throw e
++                }
++                val completed = AtomicBoolean(false)
++                val cancelled = AtomicBoolean(false)
++                var dispatched = false
++                val response = try {
++                    suspendCancellableCoroutine<libcore.HTTPResponse> { cont ->
++                        cont.invokeOnCancellation {
++                            cancelled.set(true)
++                            if (completed.get()) {
++                                runCatching { client.close() }
++                            }
++                        }
++                        Dispatchers.IO.dispatch(
++                            EmptyCoroutineContext,
++                            Runnable {
++                                val resp: libcore.HTTPResponse
++                                try {
++                                    resp = request.execute()
++                                } catch (e: Throwable) {
++                                    completed.set(true)
++                                    runCatching { client.close() }
++                                    if (!cancelled.get() && cont.isActive) {
++                                        cont.resumeWith(Result.failure(e))
++                                    }
++                                    return@Runnable
++                                }
++                                completed.set(true)
++                                if (cancelled.get()) {
++                                    runCatching { client.close() }
++                                } else {
++                                    cont.resumeWith(Result.success(resp))
++                                }
++                            }
++                        )
++                        dispatched = true
++                    }
++                } catch (e: Throwable) {
++                    if (!dispatched) {
++                        runCatching { client.close() }
++                    }
++                    throw e
++                }
++                return try {
++                    currentCoroutineContext().ensureActive()
++                    consume(response)
+                 } finally {
+-                    client.close()
++                    runCatching { client.close() }
+                 }
+             }
+ 
+@@ -207,6 +263,7 @@ object RawUpdater : GroupUpdater() {
+             }
+ 
+             for (ua in candidateUas) {
++                currentCoroutineContext().ensureActive()
+                 try {
+                     val found = when (connMode) {
+                         1 -> executeRequest(ua, useProxy = true, consume = ::processResponse)
+@@ -215,6 +272,7 @@ object RawUpdater : GroupUpdater() {
+                             try {
+                                 executeRequest(ua, useProxy = true, consume = ::processResponse)
+                             } catch (proxyError: Throwable) {
++                                if (proxyError is CancellationException) throw proxyError
+                                 if (proxyError is HwidRejectedException) throw proxyError
+                                 detectHwidErrorFromMessage(proxyError.message, DataStore.subscriptionSendHwidHeaders)?.let {
+                                     throw HwidRejectedException(it)
+@@ -237,6 +295,7 @@ object RawUpdater : GroupUpdater() {
+                         Logs.w("Subscription returned 0 proxies with UA: $ua, trying next candidate...")
+                     }
+                 } catch (e: Throwable) {
++                    if (e is CancellationException) throw e
+                     if (e is HwidRejectedException) throw e
+                     detectHwidErrorFromMessage(e.message, DataStore.subscriptionSendHwidHeaders)?.let {
+                         throw HwidRejectedException(it)
+@@ -290,7 +349,9 @@ object RawUpdater : GroupUpdater() {
+         }
+         proxies = proxiesMap.values.toList()
+ 
++        currentCoroutineContext().ensureActive()
+         if (subscription.forceResolve) forceResolve(proxies, proxyGroup.id)
++        currentCoroutineContext().ensureActive()
+ 
+         val filterMode = subscription.filterMode ?: SubscriptionFilterMode.DISABLED
+         val filterRegex = subscription.filterRegex ?: ""
+@@ -447,6 +508,8 @@ object RawUpdater : GroupUpdater() {
+         Logs.d("toInsert profiles: ${toInsert.size}")
+         Logs.d("toUpdate profiles: ${toUpdate.size}")
+ 
++        currentCoroutineContext().ensureActive()
++
+         toInsert.forEach {
+             SagerDatabase.proxyDao.addProxy(it)
+         }
+@@ -525,10 +588,12 @@ object RawUpdater : GroupUpdater() {
+             }
+         }
+ 
++        currentCoroutineContext().ensureActive()
+         subscription.lastUpdated = (System.currentTimeMillis() / 1000).toInt()
+         SagerDatabase.groupDao.updateGroup(proxyGroup)
+         finishUpdate(proxyGroup)
+ 
++        currentCoroutineContext().ensureActive()
+         userInterface?.onUpdateSuccess(
+             proxyGroup, changed, added, updated, deleted, duplicate, byUser, retained
+         )
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt
+index cf41eaa..91fb87c 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt
+@@ -4,6 +4,7 @@ import android.content.Intent
+ import android.os.Bundle
+ import android.text.format.Formatter
+ import android.view.Gravity
++import android.view.HapticFeedbackConstants
+ import android.view.MenuItem
+ import android.view.View
+ import android.view.ViewGroup
+@@ -570,6 +571,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+         val groupTraffic = binding.groupTraffic
+         val groupUser = binding.groupUser
+         val editButton = binding.edit
++        val cancelUpdateButton = binding.cancelUpdate
+         val optionsButton = binding.options
+         val updateButton = binding.groupUpdate
+         val subscriptionUpdateProgress = binding.subscriptionUpdateProgress
+@@ -664,6 +666,18 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+                 })
+             }
+ 
++            cancelUpdateButton.setOnClickListener {
++                if (DataStore.hapticFeedback) {
++                    it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
++                }
++                ConfigurationFragment.recentlyUpdatedGroupIds.remove(proxyGroup.id)
++                if (GroupUpdater.cancelUpdate(proxyGroup)) {
++                    safeSnackbar(
++                        getString(R.string.subscription_update_cancelled, proxyGroup.displayName())
++                    )
++                }
++            }
++
+             updateButton.setOnClickListener {
+                 GroupUpdater.startUpdate(proxyGroup, true)
+             }
+@@ -710,6 +724,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+ 
+                 updateButton.isInvisible = true
+                 editButton.isGone = true
++                cancelUpdateButton.isVisible = true
+             } else {
+                 (groupName.parent as LinearLayout).apply {
+                     setPadding(paddingLeft, dp2px(15), paddingRight, paddingBottom)
+@@ -718,6 +733,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
+                 subscriptionUpdateProgress.isVisible = false
+                 updateButton.isInvisible = proxyGroup.type != GroupType.SUBSCRIPTION
+                 editButton.isVisible = true
++                cancelUpdateButton.isGone = true
+             }
+ 
+             val subscription = proxyGroup.subscription
+diff --git a/app/src/main/res/layout/layout_group_item.xml b/app/src/main/res/layout/layout_group_item.xml
+index 7be4db0..f9cf91d 100644
+--- a/app/src/main/res/layout/layout_group_item.xml
++++ b/app/src/main/res/layout/layout_group_item.xml
+@@ -67,6 +67,18 @@
+                 android:padding="12dp"
+                 app:srcCompat="@drawable/ic_image_edit" />
+ 
++            <androidx.appcompat.widget.AppCompatImageView
++                android:id="@+id/cancel_update"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_gravity="top"
++                android:background="?attr/selectableItemBackgroundBorderless"
++                android:contentDescription="@string/cancel_subscription_update"
++                android:focusable="true"
++                android:padding="12dp"
++                android:visibility="gone"
++                app:srcCompat="@drawable/ic_navigation_close" />
++
+             <androidx.appcompat.widget.AppCompatImageView
+                 android:id="@+id/options"
+                 android:layout_width="wrap_content"
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 4ac25f4..7b7feec 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -507,6 +507,8 @@
+     <string name="service_subscription">订阅更新服务</string>
+     <string name="subscription_update">订阅更新</string>
+     <string name="subscription_update_message">正更新 %s …</string>
++    <string name="cancel_subscription_update">取消更新</string>
++    <string name="subscription_update_cancelled">已取消更新 %s</string>
+     <string name="update_subscription_warning">代理未连接, 您确定要继续更新吗\?</string>
+     <string name="group_filter">筛选</string>
+     <string name="subscription_used">已用 %s</string>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index e033f65..e8048ac 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -378,6 +378,8 @@
+     <string name="service_subscription">訂閱更新服務</string>
+     <string name="subscription_update">訂閱更新</string>
+     <string name="subscription_update_message">正在更新 %s …</string>
++    <string name="cancel_subscription_update">取消更新</string>
++    <string name="subscription_update_cancelled">已取消更新 %s</string>
+     <string name="group_filter">篩選</string>
+     <string name="subscription_used">已用 %s</string>
+     <string name="subscription_traffic">已用 %s / 剩餘 %s</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 09e1d75..9fbd9f9 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -647,6 +647,8 @@
+     <string name="service_subscription">Subscription Update Service</string>
+     <string name="subscription_update">Subscription Update</string>
+     <string name="subscription_update_message">Updating %s …</string>
++    <string name="cancel_subscription_update">Cancel update</string>
++    <string name="subscription_update_cancelled">Cancelled updating %s</string>
+     <string name="group_filter">Filter</string>
+     <string name="server_dns">Custom Server DNS</string>
+     <string name="server_dns_subscription_sum">Optional DNS used only to resolve server domains in this subscription. Leave empty to use the default behavior. Accepts https://, tls://, quic:// or host[:port].</string>
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateCancelContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateCancelContractTest.kt
+new file mode 100644
+index 0000000..ec58855
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateCancelContractTest.kt
+@@ -0,0 +1,103 @@
++package io.nekohasekai.sagernet.group
++
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import java.io.File
++
++class SubscriptionUpdateCancelContractTest {
++
++    private fun sourceFile(relative: String): File {
++        return sequenceOf(File(relative), File("app", relative), File("../app", relative))
++            .firstOrNull { it.exists() } ?: File(relative)
++    }
++
++    @Test
++    fun groupItemLayout_placesCancelButtonAtEditSlot() {
++        val layout = sourceFile("src/main/res/layout/layout_group_item.xml").readText()
++        val editIndex = layout.indexOf("android:id=\"@+id/edit\"")
++        val cancelIndex = layout.indexOf("android:id=\"@+id/cancel_update\"")
++        val optionsIndex = layout.indexOf("android:id=\"@+id/options\"")
++
++        assertTrue("edit button must exist", editIndex >= 0)
++        assertTrue("cancel_update button must exist", cancelIndex >= 0)
++        assertTrue("options button must exist", optionsIndex >= 0)
++        assertTrue(
++            "cancel_update must be placed right in the edit slot before options",
++            editIndex < cancelIndex && cancelIndex < optionsIndex
++        )
++        val cancelBlock = layout.substring(cancelIndex, optionsIndex)
++        assertTrue("cancel_update must default to gone", cancelBlock.contains("android:visibility=\"gone\""))
++        assertTrue(
++            "cancel_update must use theme-tinted close icon",
++            cancelBlock.contains("app:srcCompat=\"@drawable/ic_navigation_close\"")
++        )
++        assertTrue(
++            "cancel_update must describe cancel action",
++            cancelBlock.contains("android:contentDescription=\"@string/cancel_subscription_update\"")
++        )
++    }
++
++    @Test
++    fun groupFragment_swapsEditAndCancelButtonsDuringUpdate() {
++        val source = sourceFile("src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt").readText()
++        assertTrue(source.contains("val cancelUpdateButton = binding.cancelUpdate"))
++        assertTrue(source.contains("GroupUpdater.cancelUpdate(proxyGroup)"))
++        assertTrue(source.contains("ConfigurationFragment.recentlyUpdatedGroupIds.remove(proxyGroup.id)"))
++        assertTrue(source.contains("R.string.subscription_update_cancelled"))
++
++        val updatingStart = source.indexOf("if (proxyGroup.id in GroupUpdater.updating)")
++        val elseIndex = source.indexOf("\n            } else {\n", startIndex = updatingStart)
++        val endBindBlock = source.indexOf("val subscription = proxyGroup.subscription", startIndex = elseIndex)
++
++        assertTrue(updatingStart >= 0 && elseIndex > updatingStart && endBindBlock > elseIndex)
++        val updatingBranch = source.substring(updatingStart, elseIndex)
++        val idleBranch = source.substring(elseIndex, endBindBlock)
++
++        assertTrue("updating branch must hide editButton", updatingBranch.contains("editButton.isGone = true"))
++        assertTrue("updating branch must show cancelUpdateButton", updatingBranch.contains("cancelUpdateButton.isVisible = true"))
++        assertTrue("idle branch must show editButton", idleBranch.contains("editButton.isVisible = true"))
++        assertTrue("idle branch must hide cancelUpdateButton", idleBranch.contains("cancelUpdateButton.isGone = true"))
++    }
++
++    @Test
++    fun groupUpdater_tracksJobsAndTokensForSafeCancellation() {
++        val source = sourceFile("src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt").readText()
++        assertTrue(source.contains("fun cancelUpdate(proxyGroup: ProxyGroup): Boolean"))
++        assertTrue(source.contains("fun cancelUpdate(groupId: Long): Boolean"))
++        assertTrue(source.contains("private val activeJobs"))
++        assertTrue(source.contains("private val activeTokens"))
++        assertTrue(source.contains("CoroutineStart.LAZY"))
++        assertTrue(source.contains("withContext(NonCancellable)"))
++        assertTrue(source.contains("catch (_: CancellationException)"))
++        assertTrue(source.contains("isCurrentToken(proxyGroup.id, token)"))
++        assertTrue(source.contains("finally {\n            lookupPool.close()\n        }"))
++    }
++
++    @Test
++    fun rawUpdater_propagatesCancellationWithoutFallbackOrLateWrites() {
++        val source = sourceFile("src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt").readText()
++        assertTrue(source.contains("suspendCancellableCoroutine<libcore.HTTPResponse>"))
++        assertTrue(source.contains("Dispatchers.IO.dispatch("))
++        assertTrue(source.contains("if (proxyError is CancellationException) throw proxyError"))
++        assertTrue(source.contains("if (e is CancellationException) throw e"))
++        assertTrue(source.contains("currentCoroutineContext().ensureActive()"))
++        assertFalse(
++            "executeRequest must not block caller thread directly with return consume(request.execute())",
++            source.contains("return consume(request.execute())")
++        )
++    }
++
++    @Test
++    fun strings_defineCancelUpdateLabels() {
++        for (path in listOf(
++            "src/main/res/values/strings.xml",
++            "src/main/res/values-zh-rCN/strings.xml",
++            "src/main/res/values-zh-rTW/strings.xml",
++        )) {
++            val xml = sourceFile(path).readText()
++            assertTrue("$path missing cancel_subscription_update", xml.contains("name=\"cancel_subscription_update\""))
++            assertTrue("$path missing subscription_update_cancelled", xml.contains("name=\"subscription_update_cancelled\""))
++        }
++    }
++}

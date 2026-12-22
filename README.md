@@ -19,7 +19,7 @@ v26.12.1.27-preview `3eebbc85` 326 文件 +48854/-3693；SINGBOX_VERSION alpha.1
 换底包提交叠在 26.12.1.16 `c2302af2` 之上（树 = 底包 + 36 块补丁 + 身份），CI 结果见
 “校验结果（26.12.12）”。
 
-应用顺序不变：`00a → 00b → 00c → 01 → … → 11 → 13 → 14 → … → 31 → 33 → 34 → 35 → 36 → 37 → 38`（无 12、32；
+应用顺序不变：`00a → 00b → 00c → 01 → … → 11 → 13 → 14 → … → 31 → 33 → 34 → 35 → 36 → 37 → 38 → 39`（无 12、32；
 00 是测试版身份，正式版不贴）。
 
 ## v26.12.12.1（2026-12-13）
@@ -200,6 +200,72 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   "Export config (this group)" 在 resources.arsc 中；`com.ownbox.app` / `MyBoxTest` 均无。
 - 未真机测试，待用户装机验收：刚进页面第一次打开菜单、切换分组后、搜索时，
   导出项恒显示「导出配置（本组）」。
+
+## 26.12.12.1 三重出（2697 不变，2026-12-22）：订阅更新中可取消
+
+订阅更新一旦开始只能等它跑完（网络慢时卡很久）。本轮给更新中的分组卡片加
+取消按钮：占编辑按钮的位置（更新中编辑按钮隐藏、取消按钮显示，平时反之），
+点击真取消更新任务并弹「已取消更新 X」。版本号不更新。
+
+补丁 **39-subscription-update-cancel.patch**（8 文件，+336 / -44）：
+
+1. `GroupUpdater`：更新任务登记表（`activeJobs` + 单调递增 token）；
+   `executeUpdate` 改为 LAZY 启动的 job + token 守卫，取消/重开时旧任务的
+   finish/失败回调不会清掉新任务状态；新增 `cancelUpdate()` 立即清
+   updating/progress 并 `job.cancel()`、刷新卡片；`finishUpdate` 按 token
+   校验后在 `NonCancellable` 里发 postUpdate；forceResolve 的
+   `CancellationException` 不再被吞、lookup 池 finally 关闭。
+2. `RawUpdater`：网络请求 `request.execute()` 移到 IO 线程用
+   `suspendCancellableCoroutine` 等待，取消后协程立即返回（底层阻塞请求
+   返回后才 close client，结果丢弃）；请求前/响应后/解析后/forceResolve
+   前后/写库前/更新 `lastUpdated` 前/成功回调前都有 `ensureActive()`
+   检查点；UA 回退与代理回退不再吞 `CancellationException`。
+3. `GroupFragment` + `layout_group_item.xml`：新增 `cancel_update` 按钮
+   （`ic_navigation_close` 图标、默认 gone），更新中与编辑按钮互换显示；
+   点击遵循震动设置、清 `recentlyUpdatedGroupIds`、取消成功弹 snackbar。
+4. 字符串 `cancel_subscription_update` / `subscription_update_cancelled`
+   新增 en / zh-rCN / zh-rTW 三份，其余语言回退英文（与补丁 38 的做法
+   一致；zh-rHK 无 strings.xml）。
+5. 新增 `SubscriptionUpdateCancelContractTest`（5 用例，源码契约断言：
+   按钮位置/默认隐藏、编辑与取消互换、job/token 登记、取消传播、三份
+   字符串齐全）。
+
+审计备注（2026-12-22 同步时核对）：取消是真取消不是只藏 UI；但底层阻塞
+请求不会被立即打断，可能在后台跑到返回/超时，结果被丢弃、不写库；若取消
+恰好发生在写库循环中，插入/更新/删除循环本身不可中断，数据可能已写入，
+但 `lastUpdated` 不更新、成功回调不发；重复点取消第二次返回 false 不弹
+提示；自动更新（SubscriptionUpdater）走同一 `executeUpdate`，也能被该
+按钮取消。提交 formal `529b7b5e`（标注 patch 39），版本保持
+26.12.12.1 / 2697，补丁集增至 **40 块**。
+
+### 校验结果（26.12.12.1 / 2697 三重出）
+
+- **重放校验**：全新 v26.12.12（`2febdba1`）底包按 00a → 00b → 00c →
+  01 → … → 38 → 39 逐块 `git apply --check` + `git apply`，**40 块全部
+  干净贴上、零冲突、零 .rej**；底包→补丁集规模 145 文件、
+  +15105 / -6656（去掉补丁 39 正好复现上一轮的 142 文件 +14767 / -6610）；
+  重放树与 formal `529b7b5e` 逐文件比对仅差 10 个文件（`preview.yml`、
+  `release.yml`、`test1-artifact-only.yml` + 6 个身份文件 +
+  `nb4a.properties`），两份 strings 的差异只有 OwnBox→MyBox 改名，
+  `Constants.kt` 只有包名身份差异，代码零差异。
+- **CI**：Formal Artifact Only run **51085818328**（head `529b7b5e`）
+  completed/success；工作流期望版本仍为 26.12.12.1 / 2697，未改。
+- **APK**：artifact `MyBox-26.12.12.1-arm64-v8a`（id `17559511611`，
+  到期 2026-12-29 14:55 UTC），26,138,405 字节，SHA256
+  `e5e4285b0e979e663faf9e3b659970422e1e1f1fc9b34df95d0d5e44fb33a8c0`
+  （与 CI 的 sha256sums.txt 一致；同版本号重建，与上一包 26,120,073 字节 /
+  `eccb03c5…` 不同），本地 `downloads/MyBox-26.12.12.1-arm64-v8a.apk`
+  （已覆盖旧包）。独立核对：manifest 包名 `com.ownbox.fork`、
+  versionName `26.12.12.1`、versionCode `2697`、minSdk 21 / targetSdk 35、
+  应用名 MyBox；证书 SHA256
+  `a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf`
+  （CN=OwnBox Personal）；只有 `lib/arm64-v8a/libgojni.so`，
+  `classes.dex` + `classes2.dex`；`cancel_subscription_update` /
+  `subscription_update_cancelled` 在 DEX 与 resources.arsc 中，
+  「已取消更新」在 resources.arsc 中；`com.ownbox.app` / `MyBoxTest` 均无。
+- 未真机测试，待用户装机验收：更新中卡片出现取消按钮、点取消后立即恢复
+  编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
+  正常；更新正常完成时取消按钮消失。
 
 ## v26.12.1 换底包（2026-12-02）
 
@@ -1379,6 +1445,26 @@ URL 测速却恒「不可用」。
 | app/src/main/res/menu/add_profile_menu.xml | +1 / -1 | 默认标题 `@string/action_export` → `@string/action_export_group_config` |
 | app/src/main/res/values/strings.xml | +1 / -0 | `action_export_group_config` = "Export config (this group)" |
 | app/src/main/res/values-zh-rCN/strings.xml | +1 / -0 | `action_export_group_config` =「导出配置（本组）」 |
+
+---
+
+## 39-subscription-update-cancel.patch（正式版新增 26.12.12.1 三重出：订阅更新中可取消）
+
+8 个文件，+336 / -44（版本号不更新，无身份文件改动）。来源：formal 提交
+`529b7b5e`。更新中的分组卡片在编辑按钮位置显示取消按钮，点击真取消更新
+任务（job 取消 + token 守卫防旧任务清新状态 + 写库前 ensureActive 检查点），
+弹「已取消更新 X」。
+
+| 文件 | + / - | 说明 |
+|---|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt | +130 / -40 | `activeJobs`/`activeTokens` 登记表与 `UpdateToken`；`executeUpdate` 改 LAZY job + token 守卫；新增 `cancelUpdate()`；`finishUpdate` token 校验 + NonCancellable postUpdate；forceResolve 取消传播、lookup 池 finally 关闭 |
+| app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt | +69 / -4 | 请求移到 IO 线程 `suspendCancellableCoroutine` 等待；各阶段 `ensureActive()` 检查点；UA/代理回退不吞 `CancellationException` |
+| app/src/main/java/io/nekohasekai/sagernet/ui/GroupFragment.kt | +16 / -0 | 取消按钮点击（震动设置、清 recentlyUpdatedGroupIds、snackbar）；更新中与编辑按钮互换显示 |
+| app/src/main/res/layout/layout_group_item.xml | +12 / -0 | 新增 `cancel_update` 按钮（close 图标、默认 gone、编辑与 options 之间） |
+| app/src/main/res/values/strings.xml | +2 / -0 | `cancel_subscription_update` / `subscription_update_cancelled` |
+| app/src/main/res/values-zh-rCN/strings.xml | +2 / -0 | 「取消更新」/「已取消更新 %s」 |
+| app/src/main/res/values-zh-rTW/strings.xml | +2 / -0 | 「取消更新」/「已取消更新 %s」 |
+| app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionUpdateCancelContractTest.kt | +103 / -0 | 新增契约测试 5 用例（按钮位置、互换显示、job/token、取消传播、三份字符串） |
 
 ---
 
