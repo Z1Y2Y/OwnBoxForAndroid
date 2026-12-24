@@ -272,6 +272,8 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
 用户提出把「复测和保护自定义做成一个设置写进连通性测试的设置里」，并确认「开始吧」。
 在 26.12.12.1 基础上出 **26.12.12.2 / 2698**（nb4a VERSION_NAME 26.12.12.2、VERSION_CODE 635；
 workflow 用 `-PoverrideVersionCode=2698`），补丁集增至 **41 块**（00a–40）。
+（本节是 2698 首版记录；补丁 40 已按 2699 最终版重新生成，「超过最多复测个数就不复测」等行为
+已改，见紧接的「v26.12.12.2 / 2699」一节与下方补丁 40 小节。）
 
 - 连通性测试设置对话框（`UrlTestPreference` / `layout_urltest_preference_dialog.xml`）新增
   「失败自动复测」区：开关默认开；复测并发数默认 2（≤0/非法回退 2）；最多复测个数默认 10
@@ -315,6 +317,73 @@ workflow 用 `-PoverrideVersionCode=2698`），补丁集增至 **41 块**（00a�
 - 未真机测试，待用户装机验收：连通性测试设置里出现「失败自动复测」区与 3 个数字项；关闭开关后
   数字项变灰；组内测试第一轮有少量超时失败时自动低并发复测并刷新为可用；全失败/失败过多时不
   复测；最小化通知与弹窗显示复测进度；取消正常。
+
+## v26.12.12.2 / 2699（2026-12-24）：自动复测改进（补丁 40 最终版）
+
+对 26.12.12.2 / 2698 的自动复测做评审改进，**versionName 不变（26.12.12.2），versionCode
+2698 → 2699**（nb4a VERSION_CODE 635 → 636；workflow `-PoverrideVersionCode=2699`，与
+26.12.12.1 在同一版本名下 2696 → 2697 同一做法）。这是同一功能的迭代，**不新增补丁号**：
+改动并入 `40-url-test-auto-retry.patch`，补丁 40 只记最终形态（同补丁 30 折叠 .10–.12），
+补丁集仍为 **41 块**（00a–40）。
+
+1. **只复测偶发错误**：新增纯函数 `isTransientUrlTestError(error)`。证书（x509 / certificate /
+   unknown authority / self-signed / expired / 主机名不符）、认证（authenticat / unauthorized /
+   forbidden / invalid user / password）、NXDOMAIN / no such host、connection refused、
+   unsupported / plugin / unknown method、配置错误一律不复测（永久标记优先判定）；超时 /
+   deadline / i/o timeout / EOF / connection reset / broken pipe / 网络不可达 / no route /
+   HTTP2·QUIC 断流与空闲超时 / AWG handshake wait timeout / 「URL test timeout」属偶发。
+   **未识别的错误按偶发处理**（保守，保持 2698 对所有 status 3 都复测的行为）。只有 status 3
+   且偶发的进候补，`eligibleFailureCount` 只计这些；`Protocols.genFriendlyMsg` 依赖
+   app context、不是纯函数，故未直接复用，关键词与其分类对齐。
+2. **超过上限只复测前 N 个**：不再「超过最多复测个数就整轮不复测」，而是复测前 N 个
+   （N = 最多复测个数，0 = 不限）。候补排序 `orderUrlTestRetryCandidates`：本轮前曾成功
+   （上次 status 1 且 ping>0）的优先、上次延迟低的优先，再按组内原顺序。失败占比上限语义
+   不变（偶发失败数 >5 且占比超限视为整网异常、整轮不复测，≤5 免除；0/100=不限）；
+   `planUrlTestRetry` 返回 `retryCount = min(候补数, N)`。
+3. **复测前等待 1500 ms**：`UrlTestRetryDefaults.RETRY_DELAY_MS`，可取消的 `delay`，取消
+   对话框会取消 mainJob 立即结束等待。
+4. **共用测试路径**：第一轮与复测共用 `runBatchUrlTest(urlTest, profile, workerId, stage)`
+   （置 status 0、`withTimeoutOrNull` doTest、PluginNotFound/Cancellation/Exception 分支、
+   DB `updatePingResult`、`recordProfileTestTimestamp`、小组件刷新、`postUpdate`）。第一轮
+   行为与 trace 日志逐字不变（stage = `batch`）；复测轮 stage = `retry`，也有 dispatch/result 日志。
+5. **复测进度独立计数**：弹窗与最小化通知在复测阶段显示「重试 x / y」，进度条 0 → y
+   （不再把总数跳成 proxyN + retryN）。`connection_test_retry_progress` 四个 locale 均改为
+   「重试/重試/Retry」。
+6. **排队复测的节点不再显示红色失败**：复测开始时把入队节点内存 status 置 0 并 `postUpdate`，
+   `order.record(id, 0, 0)` 让其回到实时排序的待测区（`LiveLatencyOrder.record` 对 status 0
+   改为移除结果 = pending），复测结果出来后才落位；DB 保留第一轮结果直到被复测结果覆盖，
+   取消时 `reloadProfiles` 从 DB 恢复。不复测时一切不变。
+7. **设置说明文字**：最多复测个数下「0 = 不限；超过时只重试前 N 个」，失败占比下「失败超过
+   5 个且占比超过此值时视为网络异常，不重试；0 或 100 = 不限」，开关下「只重试超时、断流等
+   偶发错误，证书/认证等错误不重试」（en / zh-rCN / zh-rHK / zh-rTW）。同时把该区中文标签
+   「复测/複測」统一为「重试/重試」，与进度文字一致。
+- 测试：`UrlTestRetryPolicyTest` 11 → 17 用例（「超过最多就跳过」改为「只复测前 N 个」，新增
+  占比上限优先于前 N、偶发/永久错误分类、未知/空错误按偶发、候补排序、延迟常量），
+  `UrlTestRetrySettingsContractTest` 4 → 6 用例（偶发分类与前 N 接线、延迟位置、共用测试路径、
+  复测独立进度与 pending 回归、四份 locale 与新布局 ID），`LiveLatencyOrderTest` +1
+  （status 0 回到待测区）。源码树共 542 个 `@Test`（较 2698 +9）。
+- 提交：formal `f1a1e794`（代码/测试/布局/字符串 + nb4a VERSION_CODE 636）+ `d7f03a3a`
+  （workflow 期望 2699）；formal 历史不改写。
+
+### 校验结果（26.12.12.2 / 2699）
+
+- **重放校验**：全新 v26.12.12（`2febdba1`）底包按 00a → 00b → 00c → 01 → … → 39 → 40（最终版）
+  逐块 `git apply --check` + `git apply`（不含测试身份 00），**41 块全部干净贴上、零冲突、零 .rej**；
+  重放树与 formal `d7f03a3a` 逐文件比对仅差 10 个文件（`preview.yml`、`release.yml`、
+  `test1-artifact-only.yml` + 6 个身份文件 + `nb4a.properties`），与 2698 时相同，差异中不含任何
+  retry / urltest 相关行。
+- **CI**：Formal Artifact Only run **51572063949**（head `d7f03a3a`）completed/success：libcore 因
+  workflow 文件哈希变化重建并通过；`app:testPreviewDebugUnitTest` 通过；APK 构建/签名/身份/ABI
+  自检全过（versionName 26.12.12.2、versionCode 2699、signerSHA256 a9094d2f…、ABI arm64-v8a）。
+- **APK**：artifact `MyBox-26.12.12.2-arm64-v8a`（id `17763665449`，到期 2026-12-31 19:16 CST），
+  26,152,961 字节，SHA256 `f4e13aefd78235c25c5f43f4c451b137739fe897bb898ba0d6b65a474f5d9e22`
+  （与 CI 的 sha256sums.txt 一致）。独立核对：只有 `lib/arm64-v8a/libgojni.so`、`classes.dex` +
+  `classes2.dex`；Manifest 含 versionCode 2699；resources.arsc 含「只重试超时、断流等偶发错误」
+  「重试 %1$d / %2$d」「重試 %1$d / %2$d」「失败自动重试」；DEX 含 `isTransientUrlTestError` /
+  `orderUrlTestRetryCandidates` / `runBatchUrlTest` / `UrlTestRetryCandidate` / `beginRetry`。
+- 未真机测试，待用户装机验收：证书/密码错误的节点不再被复测；失败多于「最多复测个数」时只复测
+  前 N 个（之前可用的先测）；第一轮结束约 1.5 秒后开始复测，期间可取消；复测阶段弹窗/通知显示
+  「重试 x / y」；排队复测的节点在列表里不再先沉底标红；设置里显示三条说明文字。
 
 ## v26.12.1 换底包（2026-12-02）
 
@@ -1517,28 +1586,33 @@ URL 测速却恒「不可用」。
 
 ---
 
-## 40-url-test-auto-retry.patch（正式版新增 26.12.12.2：URL 测试失败自动复测与设置项）
+## 40-url-test-auto-retry.patch（正式版新增 26.12.12.2，最终版 2699：URL 测试失败自动复测与设置项）
 
-13 个文件，+647 / -43（版本号不更新，无身份文件改动；nb4a.properties 的 26.12.12.2 / 635 与
-workflow 2698 只在 formal）。来源：formal 提交 `4d64c1c1`。连通性测试设置对话框新增「失败自动
-复测」区（开关默认开；并发默认 2；最多默认 10=不限；失败占比默认 30，0/100=不限），`urlTest()`
-第一轮不变，仅对 status==3 的超时/网络失败按纯函数 `planUrlTestRetry` 决策做低并发第二轮复测。
+15 个文件，+1009 / -80（版本号不更新，无身份文件改动；nb4a.properties 的 26.12.12.2 / 636 与
+workflow 2699 只在 formal）。来源：formal 提交 `4d64c1c1`（2698 首版）+ `f1a1e794`（2699 改进），
+两次迭代合并为一块，本节与补丁文件只记 2699 最终形态（同补丁 30 的做法）。连通性测试设置对话框
+新增「失败自动重试」区（开关默认开；并发默认 2；最多默认 10，0=不限、超过只重试前 N 个；失败
+占比默认 30，0/100=不限；附三条说明文字），`urlTest()` 第一轮行为不变，仅对 status==3 且
+`isTransientUrlTestError` 判为偶发的失败，按 `planUrlTestRetry` 决策、`orderUrlTestRetryCandidates`
+排序取前 N 个，等待 1500 ms 后低并发第二轮复测；两轮共用 `runBatchUrlTest`；复测进度独立计数。
 
 | 文件 | + / - | 说明 |
 |---|---|---|
 | app/src/main/java/io/nekohasekai/sagernet/Constants.kt | +4 / -0 | 4 个 DataStore key：`connectionTestRetryEnabled` / `Concurrent` / `MaxCount` / `FailPercent` |
 | app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | +12 / -0 | 4 个 typed 属性，默认值读 `test_settings_defaults.xml` 资源 |
-| app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt | +160 / -43 | `TestDialog` 抽出 `profileLine`、新增 `beginRetry` / `updateRetry`（复测进度与通知）；`urlTest()` 第一轮统计 passed/status==3 候补，`planUrlTestRetry` 决策后按 `min(并发, 候补数)` 复测同一 `targetUrl`，写回 DB/时间戳/小组件/postUpdate |
-| app/src/main/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicy.kt | +55 / -0 | 新增纯函数策略：默认常量、`normalizeUrlTestRetry*` 非法值回退、`planUrlTestRetry` 决策（关闭/空/全失败/超过最多/失败数>5 且占比超限跳过，≤5 名免除占比） |
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt | +221 / -80 | `TestDialog` 抽出 `profileLine`，`beginRetry(queuedIds)`（入队节点 `order.record(id,0,0)` 回待测区、进度「重试 0 / y」）/ `updateRetry`（进度与通知 0..y）；新增共用 `runBatchUrlTest`（两轮同一测试/落库/小组件/postUpdate 路径，第一轮 trace 日志不变）；`urlTest()` 记录本轮前延迟与原顺序、只收偶发 status 3 候补、排序取前 N、内存置 status 0 + postUpdate、可取消 `delay(RETRY_DELAY_MS)`、`min(并发, N)` 复测同一 `targetUrl` |
+| app/src/main/java/io/nekohasekai/sagernet/ui/LiveLatencyOrder.kt | +5 / -0 | `record` 遇 status 0 移除结果（回到 pending），排队复测的节点不沉底 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicy.kt | +147 / -0 | 纯函数策略：默认常量（含 `RETRY_DELAY_MS` 1500）、`normalizeUrlTestRetry*` 非法值回退、`isTransientUrlTestError`（永久标记优先，未知按偶发）、`UrlTestRetryCandidate` + `orderUrlTestRetryCandidates`、`planUrlTestRetry`（关闭/空/全失败/失败数>5 且占比超限跳过，≤5 免占比；`retryCount = min(候补, N)`） |
 | app/src/main/java/moe/matsuri/nb4a/ui/UrlTestPreference.kt | +43 / -0 | 绑定/保存复测开关与 3 个数字项；关闭开关时禁用并变灰数字项 |
-| app/src/main/res/layout/layout_urltest_preference_dialog.xml | +104 / -0 | 新增 `retry_layout`（默认 gone，避免影响共用该布局的 `LinkOrContentPreference`）、`switch_retry_enabled`、3 个数字输入框 |
-| app/src/main/res/values/strings.xml | +6 / -0 | `connection_test_retry_{section,enabled,concurrent,max_count,fail_percent,progress}` 英文 |
-| app/src/main/res/values-zh-rCN/strings.xml | +6 / -0 | 同上简体中文 |
-| app/src/main/res/values-zh-rTW/strings.xml | +6 / -0 | 同上繁体中文（保持 CRLF） |
-| app/src/main/res/values-zh-rHK/strings.xml | +6 / -0 | 同上繁体中文（香港） |
+| app/src/main/res/layout/layout_urltest_preference_dialog.xml | +134 / -0 | 新增 `retry_layout`（默认 gone，避免影响共用该布局的 `LinkOrContentPreference`）、`switch_retry_enabled`、`retry_scope_note`、3 个数字输入框、`retry_max_count_hint` / `retry_fail_percent_hint` |
+| app/src/main/res/values/strings.xml | +9 / -0 | `connection_test_retry_{section,enabled,concurrent,max_count,fail_percent,progress,max_count_hint,fail_percent_hint,scope_note}` 英文 |
+| app/src/main/res/values-zh-rCN/strings.xml | +9 / -0 | 同上简体中文（「重试」） |
+| app/src/main/res/values-zh-rTW/strings.xml | +9 / -0 | 同上繁体中文（「重試」，保持 CRLF） |
+| app/src/main/res/values-zh-rHK/strings.xml | +9 / -0 | 同上繁体中文（香港） |
 | app/src/main/res/values/test_settings_defaults.xml | +4 / -0 | `default_connection_test_retry_*` = true / 2 / 10 / 30 |
-| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicyTest.kt | +113 / -0 | 新增 11 个纯函数单测（禁用/空/全失败/≤5 免占比/>5 超限与未超限/恰好等于上限/超最多/最多=0 不限/占比 0 与 100 不免除/非法设置回退） |
-| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt | +128 / -0 | 新增 4 个契约测试（默认资源、布局 ID 与默认隐藏、DataStore/配置页接线与 status 2 排除、三份 locale 字符串） |
+| app/src/test/java/io/nekohasekai/sagernet/ui/LiveLatencyOrderTest.kt | +12 / -0 | 新增 1 用例：status 0 回到待测区、复测成功后前移 |
+| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicyTest.kt | +197 / -0 | 17 个纯函数单测（决策边界、只复测前 N、占比上限优先、偶发/永久分类、未知按偶发、候补排序、延迟常量、非法设置回退） |
+| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt | +194 / -0 | 6 个契约测试（默认资源、布局 ID 与默认隐藏、DataStore/配置页接线与偶发分类/前 N/延迟位置、共用测试路径、复测独立进度与 pending、四份 locale 字符串） |
 
 ---
 
