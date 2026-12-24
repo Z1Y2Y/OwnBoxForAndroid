@@ -68,6 +68,10 @@ object Key {
     const val CONNECTION_TEST_URL = "connectionTestURL"
     const val CONNECTION_TEST_CONCURRENT = "connectionTestConcurrent"
     const val CONNECTION_TEST_TIMEOUT = "connectionTestTimeout"
+    const val CONNECTION_TEST_RETRY_ENABLED = "connectionTestRetryEnabled"
+    const val CONNECTION_TEST_RETRY_CONCURRENT = "connectionTestRetryConcurrent"
+    const val CONNECTION_TEST_RETRY_MAX_COUNT = "connectionTestRetryMaxCount"
+    const val CONNECTION_TEST_RETRY_FAIL_PERCENT = "connectionTestRetryFailPercent"
 
     const val SPEED_TEST_MODE = "speedTestMode"
     const val SPEED_TEST_TIMEOUT_MS = "speedTestTimeoutMs"

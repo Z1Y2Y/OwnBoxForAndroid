@@ -2460,4 +2460,10 @@
     <string name="route_node_failed_dialog_hint">These route rules point at a node that just failed the connectivity test. Tap a rule to edit it right away:</string>
     <string name="route_node_flash_text">Route node unreachable: %1$d rule(s) (%2$s). Tap to review.</string>
     <string name="route_node_flash_close">Close</string>
+    <string name="connection_test_retry_section">Auto-retry failures</string>
+    <string name="connection_test_retry_enabled">Auto-retry failed nodes</string>
+    <string name="connection_test_retry_concurrent">Retry concurrency</string>
+    <string name="connection_test_retry_max_count">Max retries (0 = unlimited)</string>
+    <string name="connection_test_retry_fail_percent">Failure limit % (0/100 = no cap)</string>
+    <string name="connection_test_retry_progress">Retry %1$d / %2$d</string>
 </resources>

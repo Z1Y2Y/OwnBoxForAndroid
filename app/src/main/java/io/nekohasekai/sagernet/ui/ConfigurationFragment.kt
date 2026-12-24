@@ -4355,6 +4355,8 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         var proxyN = 0
         val finishedN = AtomicInteger(0)
+        private var retryN = 0
+        private val retriedN = AtomicInteger(0)
 
         fun update(profile: ProxyEntity) {
             runOnMainDispatcher {
@@ -4372,58 +4374,95 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (status >= 1) return@runOnMainDispatcher
                 if (!isAdded) return@runOnMainDispatcher
 
-                // refresh dialog
-
-                var profileStatusText: String? = null
-                var profileStatusColor = 0
-
-                when (profile.status) {
-                    -1 -> {
-                        profileStatusText = profile.error
-                        profileStatusColor = context.getColorAttr(android.R.attr.textColorSecondary)
-                    }
-
-                    0 -> {
-                        profileStatusText = getString(R.string.connection_test_testing)
-                        profileStatusColor = context.getColorAttr(android.R.attr.textColorSecondary)
-                    }
-
-                    1 -> {
-                        profileStatusText = getString(R.string.available, profile.ping)
-                        profileStatusColor = context.getColour(R.color.material_green_500)
-                    }
-
-                    2 -> {
-                        profileStatusText = profile.error
-                        profileStatusColor = context.getColour(R.color.material_red_500)
-                    }
-
-                    3 -> {
-                        val err = profile.error ?: ""
-                        val msg = Protocols.genFriendlyMsg(err)
-                        profileStatusText = if (msg != err) msg else getString(R.string.unavailable)
-                        profileStatusColor = context.getColour(R.color.material_red_500)
-                    }
-                }
-
-                val text = SpannableStringBuilder().apply {
-                    append(profile.displayName())
-                    append("\n")
-                    append(
-                        profile.displayType(),
-                        ForegroundColorSpan(context.getProtocolColor(profile.type)),
-                        SPAN_EXCLUSIVE_EXCLUSIVE
-                    )
-                    append(" ")
-                    append(
-                        profileStatusText,
-                        ForegroundColorSpan(profileStatusColor),
-                        SPAN_EXCLUSIVE_EXCLUSIVE
-                    )
-                }
-
-                binding.nowTesting.text = text
+                binding.nowTesting.text = profileLine(profile, context)
                 binding.progress.text = "$progress / $proxyN"
+            }
+        }
+
+        fun beginRetry(count: Int) {
+            runOnMainDispatcher {
+                if (dialogStatus.get() == 2) return@runOnMainDispatcher
+                retryN = count
+                retriedN.set(0)
+                notification?.updateNotification(
+                    finishedN.get(),
+                    proxyN + retryN,
+                    false
+                )
+            }
+        }
+
+        fun updateRetry(profile: ProxyEntity) {
+            runOnMainDispatcher {
+                if (dialogStatus.get() == 2) return@runOnMainDispatcher
+                order.record(profile.id, profile.status, profile.ping)
+                scheduleSort()
+                val progress = retriedN.addAndGet(1)
+                val status = dialogStatus.get()
+                val detail = context?.getString(R.string.connection_test_retry_progress, progress, retryN)
+                    ?: "$progress / $retryN"
+                notification?.updateNotification(
+                    finishedN.get() + progress,
+                    proxyN + retryN,
+                    progress >= retryN || status == 2,
+                    detail
+                )
+                if (status >= 1) return@runOnMainDispatcher
+                if (!isAdded) return@runOnMainDispatcher
+                val context = context ?: return@runOnMainDispatcher
+
+                binding.nowTesting.text = profileLine(profile, context)
+                binding.progress.text = detail
+            }
+        }
+
+        private fun profileLine(profile: ProxyEntity, context: Context): SpannableStringBuilder {
+            var profileStatusText: String? = null
+            var profileStatusColor = 0
+
+            when (profile.status) {
+                -1 -> {
+                    profileStatusText = profile.error
+                    profileStatusColor = context.getColorAttr(android.R.attr.textColorSecondary)
+                }
+
+                0 -> {
+                    profileStatusText = getString(R.string.connection_test_testing)
+                    profileStatusColor = context.getColorAttr(android.R.attr.textColorSecondary)
+                }
+
+                1 -> {
+                    profileStatusText = getString(R.string.available, profile.ping)
+                    profileStatusColor = context.getColour(R.color.material_green_500)
+                }
+
+                2 -> {
+                    profileStatusText = profile.error
+                    profileStatusColor = context.getColour(R.color.material_red_500)
+                }
+
+                3 -> {
+                    val err = profile.error ?: ""
+                    val msg = Protocols.genFriendlyMsg(err)
+                    profileStatusText = if (msg != err) msg else getString(R.string.unavailable)
+                    profileStatusColor = context.getColour(R.color.material_red_500)
+                }
+            }
+
+            return SpannableStringBuilder().apply {
+                append(profile.displayName())
+                append("\n")
+                append(
+                    profile.displayType(),
+                    ForegroundColorSpan(context.getProtocolColor(profile.type)),
+                    SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                append(" ")
+                append(
+                    profileStatusText,
+                    ForegroundColorSpan(profileStatusColor),
+                    SPAN_EXCLUSIVE_EXCLUSIVE
+                )
             }
         }
 
@@ -4474,12 +4513,17 @@ class ConfigurationFragment @JvmOverloads constructor(
         val displayName = if (targetProfileIds != null) "$baseName (${targetProfileIds.size})" else baseName
         val targetUrl = if (isAll) DataStore.connectionTestURL else DataStore.groupUrlTestUrl(group.id)
         val service = (activity as? MainActivity)?.connection?.service
+        val retryEnabled = DataStore.connectionTestRetryEnabled
+        val retryConcurrency = normalizeUrlTestRetryConcurrent(DataStore.connectionTestRetryConcurrent)
+        val retryMaxCount = normalizeUrlTestRetryMaxCount(DataStore.connectionTestRetryMaxCount)
+        val retryFailPercent = normalizeUrlTestRetryFailPercent(DataStore.connectionTestRetryFailPercent)
         Logs.d(
             "URLTestTrace batch=start isAll=$isAll groupId=${group.id} group=${group.name} " +
                     "concurrent=${DataStore.connectionTestConcurrent} timeout=${DataStore.connectionTestTimeout}ms " +
                     "link=$targetUrl serviceState=${DataStore.serviceState} " +
                     "currentProfile=${DataStore.currentProfile} network=${SagerNet.underlyingNetwork} " +
-                    "targetProfiles=${targetProfileIds?.size}"
+                    "targetProfiles=${targetProfileIds?.size} retryEnabled=$retryEnabled " +
+                    "retryConcurrent=$retryConcurrency retryMax=$retryMaxCount retryFailPercent=$retryFailPercent"
         )
 
         val mainJob = runOnDefaultDispatcher {
@@ -4495,6 +4539,8 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
             test.proxyN = profilesList.size
             val profiles = ConcurrentLinkedQueue(profilesList)
+            val passedCount = AtomicInteger(0)
+            val roundOneFailures = ConcurrentLinkedQueue<ProxyEntity>()
             Logs.d("URLTestTrace batch=loaded profiles=${profilesList.size}")
             repeat(DataStore.connectionTestConcurrent) { workerId ->
                 testJobs.add(launch(Dispatchers.IO) {
@@ -4541,6 +4587,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                             Logs.w(e)
                         }
 
+                        if (profile.status == 1) {
+                            passedCount.incrementAndGet()
+                        } else if (profile.status == 3) {
+                            roundOneFailures.add(profile)
+                        }
                         test.update(profile)
                     }
                 })
@@ -4548,6 +4599,72 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             testJobs.joinAll()
             Logs.d("URLTestTrace batch=finished profiles=${profilesList.size}")
+
+            val retryCandidates = roundOneFailures.toList()
+            val retryPlan = planUrlTestRetry(
+                enabled = retryEnabled,
+                totalCount = profilesList.size,
+                passedCount = passedCount.get(),
+                eligibleFailureCount = retryCandidates.size,
+                maxRetryCount = retryMaxCount,
+                failPercentLimit = retryFailPercent,
+            )
+            Logs.d(
+                "URLTestTrace batch=retryDecision enabled=$retryEnabled total=${profilesList.size} " +
+                        "passed=${passedCount.get()} eligible=${retryCandidates.size} " +
+                        "max=$retryMaxCount failPercent=$retryFailPercent should=${retryPlan.shouldRetry}"
+            )
+            if (retryPlan.shouldRetry) {
+                val retryWorkers = minOf(retryConcurrency, retryCandidates.size).coerceAtLeast(1)
+                val retryQueue = ConcurrentLinkedQueue(retryCandidates)
+                val retryJobs = mutableListOf<Job>()
+                test.beginRetry(retryCandidates.size)
+                Logs.d(
+                    "URLTestTrace batch=retryStart profiles=${retryCandidates.size} " +
+                            "concurrent=$retryWorkers"
+                )
+                repeat(retryWorkers) { workerId ->
+                    retryJobs.add(launch(Dispatchers.IO) {
+                        val urlTest = UrlTest(targetUrl, service)
+                        while (isActive) {
+                            val profile = retryQueue.poll() ?: break
+                            profile.status = 0
+                            try {
+                                val result = kotlinx.coroutines.withTimeoutOrNull(urlTest.totalTimeoutMillis(profile)) {
+                                    urlTest.doTest(profile)
+                                } ?: throw java.util.concurrent.TimeoutException("URL test timeout")
+                                profile.status = 1
+                                profile.ping = result
+                                profile.error = null
+                            } catch (e: PluginManager.PluginNotFoundException) {
+                                profile.status = 2
+                                profile.error = e.readableMessage
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                profile.status = 3
+                                profile.error = e.readableMessage
+                            }
+
+                            if (!isActive) break
+                            try {
+                                SagerDatabase.proxyDao.updatePingResult(profile.id, profile.status, profile.ping, profile.error)
+                                DataStore.recordProfileTestTimestamp(profile.id)
+                                if (profile.id == DataStore.selectedProxy) {
+                                    io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application)
+                                }
+                                ProfileManager.postUpdate(profile, false)
+                            } catch (e: Exception) {
+                                Logs.w(e)
+                            }
+
+                            test.updateRetry(profile)
+                        }
+                    })
+                }
+                retryJobs.joinAll()
+                Logs.d("URLTestTrace batch=retryFinished profiles=${retryCandidates.size}")
+            }
 
             runOnMainDispatcher {
                 test.cancel()

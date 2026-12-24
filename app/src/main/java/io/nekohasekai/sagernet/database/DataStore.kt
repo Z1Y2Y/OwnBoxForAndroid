@@ -457,6 +457,18 @@ object DataStore : OnPreferenceDataStoreChangeListener {
         SagerNet.application.getString(R.string.default_connection_test_concurrent).toInt()
     }
     var connectionTestTimeout by configurationStore.int(Key.CONNECTION_TEST_TIMEOUT) { 3000 }
+    var connectionTestRetryEnabled by configurationStore.boolean(Key.CONNECTION_TEST_RETRY_ENABLED) {
+        SagerNet.application.getString(R.string.default_connection_test_retry_enabled).toBoolean()
+    }
+    var connectionTestRetryConcurrent by configurationStore.int(Key.CONNECTION_TEST_RETRY_CONCURRENT) {
+        SagerNet.application.getString(R.string.default_connection_test_retry_concurrent).toInt()
+    }
+    var connectionTestRetryMaxCount by configurationStore.int(Key.CONNECTION_TEST_RETRY_MAX_COUNT) {
+        SagerNet.application.getString(R.string.default_connection_test_retry_max_count).toInt()
+    }
+    var connectionTestRetryFailPercent by configurationStore.int(Key.CONNECTION_TEST_RETRY_FAIL_PERCENT) {
+        SagerNet.application.getString(R.string.default_connection_test_retry_fail_percent).toInt()
+    }
     var speedTestMode by configurationStore.string(Key.SPEED_TEST_MODE) {
         SagerNet.application.getString(R.string.default_speed_test_mode)
     }
