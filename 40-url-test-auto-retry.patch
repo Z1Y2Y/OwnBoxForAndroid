@@ -1,0 +1,889 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+index 0d147f76..b86ea6e6 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+@@ -68,6 +68,10 @@ object Key {
+     const val CONNECTION_TEST_URL = "connectionTestURL"
+     const val CONNECTION_TEST_CONCURRENT = "connectionTestConcurrent"
+     const val CONNECTION_TEST_TIMEOUT = "connectionTestTimeout"
++    const val CONNECTION_TEST_RETRY_ENABLED = "connectionTestRetryEnabled"
++    const val CONNECTION_TEST_RETRY_CONCURRENT = "connectionTestRetryConcurrent"
++    const val CONNECTION_TEST_RETRY_MAX_COUNT = "connectionTestRetryMaxCount"
++    const val CONNECTION_TEST_RETRY_FAIL_PERCENT = "connectionTestRetryFailPercent"
+ 
+     const val SPEED_TEST_MODE = "speedTestMode"
+     const val SPEED_TEST_TIMEOUT_MS = "speedTestTimeoutMs"
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+index 7e13a294..b7a35617 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+@@ -457,6 +457,18 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+         SagerNet.application.getString(R.string.default_connection_test_concurrent).toInt()
+     }
+     var connectionTestTimeout by configurationStore.int(Key.CONNECTION_TEST_TIMEOUT) { 3000 }
++    var connectionTestRetryEnabled by configurationStore.boolean(Key.CONNECTION_TEST_RETRY_ENABLED) {
++        SagerNet.application.getString(R.string.default_connection_test_retry_enabled).toBoolean()
++    }
++    var connectionTestRetryConcurrent by configurationStore.int(Key.CONNECTION_TEST_RETRY_CONCURRENT) {
++        SagerNet.application.getString(R.string.default_connection_test_retry_concurrent).toInt()
++    }
++    var connectionTestRetryMaxCount by configurationStore.int(Key.CONNECTION_TEST_RETRY_MAX_COUNT) {
++        SagerNet.application.getString(R.string.default_connection_test_retry_max_count).toInt()
++    }
++    var connectionTestRetryFailPercent by configurationStore.int(Key.CONNECTION_TEST_RETRY_FAIL_PERCENT) {
++        SagerNet.application.getString(R.string.default_connection_test_retry_fail_percent).toInt()
++    }
+     var speedTestMode by configurationStore.string(Key.SPEED_TEST_MODE) {
+         SagerNet.application.getString(R.string.default_speed_test_mode)
+     }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
+index a6fcb3f4..cbb177be 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
+@@ -4355,6 +4355,8 @@ class ConfigurationFragment @JvmOverloads constructor(
+ 
+         var proxyN = 0
+         val finishedN = AtomicInteger(0)
++        private var retryN = 0
++        private val retriedN = AtomicInteger(0)
+ 
+         fun update(profile: ProxyEntity) {
+             runOnMainDispatcher {
+@@ -4372,58 +4374,95 @@ class ConfigurationFragment @JvmOverloads constructor(
+                 if (status >= 1) return@runOnMainDispatcher
+                 if (!isAdded) return@runOnMainDispatcher
+ 
+-                // refresh dialog
++                binding.nowTesting.text = profileLine(profile, context)
++                binding.progress.text = "$progress / $proxyN"
++            }
++        }
+ 
+-                var profileStatusText: String? = null
+-                var profileStatusColor = 0
++        fun beginRetry(count: Int) {
++            runOnMainDispatcher {
++                if (dialogStatus.get() == 2) return@runOnMainDispatcher
++                retryN = count
++                retriedN.set(0)
++                notification?.updateNotification(
++                    finishedN.get(),
++                    proxyN + retryN,
++                    false
++                )
++            }
++        }
+ 
+-                when (profile.status) {
+-                    -1 -> {
+-                        profileStatusText = profile.error
+-                        profileStatusColor = context.getColorAttr(android.R.attr.textColorSecondary)
+-                    }
++        fun updateRetry(profile: ProxyEntity) {
++            runOnMainDispatcher {
++                if (dialogStatus.get() == 2) return@runOnMainDispatcher
++                order.record(profile.id, profile.status, profile.ping)
++                scheduleSort()
++                val progress = retriedN.addAndGet(1)
++                val status = dialogStatus.get()
++                val detail = context?.getString(R.string.connection_test_retry_progress, progress, retryN)
++                    ?: "$progress / $retryN"
++                notification?.updateNotification(
++                    finishedN.get() + progress,
++                    proxyN + retryN,
++                    progress >= retryN || status == 2,
++                    detail
++                )
++                if (status >= 1) return@runOnMainDispatcher
++                if (!isAdded) return@runOnMainDispatcher
++                val context = context ?: return@runOnMainDispatcher
+ 
+-                    0 -> {
+-                        profileStatusText = getString(R.string.connection_test_testing)
+-                        profileStatusColor = context.getColorAttr(android.R.attr.textColorSecondary)
+-                    }
++                binding.nowTesting.text = profileLine(profile, context)
++                binding.progress.text = detail
++            }
++        }
+ 
+-                    1 -> {
+-                        profileStatusText = getString(R.string.available, profile.ping)
+-                        profileStatusColor = context.getColour(R.color.material_green_500)
+-                    }
++        private fun profileLine(profile: ProxyEntity, context: Context): SpannableStringBuilder {
++            var profileStatusText: String? = null
++            var profileStatusColor = 0
+ 
+-                    2 -> {
+-                        profileStatusText = profile.error
+-                        profileStatusColor = context.getColour(R.color.material_red_500)
+-                    }
++            when (profile.status) {
++                -1 -> {
++                    profileStatusText = profile.error
++                    profileStatusColor = context.getColorAttr(android.R.attr.textColorSecondary)
++                }
+ 
+-                    3 -> {
+-                        val err = profile.error ?: ""
+-                        val msg = Protocols.genFriendlyMsg(err)
+-                        profileStatusText = if (msg != err) msg else getString(R.string.unavailable)
+-                        profileStatusColor = context.getColour(R.color.material_red_500)
+-                    }
++                0 -> {
++                    profileStatusText = getString(R.string.connection_test_testing)
++                    profileStatusColor = context.getColorAttr(android.R.attr.textColorSecondary)
+                 }
+ 
+-                val text = SpannableStringBuilder().apply {
+-                    append(profile.displayName())
+-                    append("\n")
+-                    append(
+-                        profile.displayType(),
+-                        ForegroundColorSpan(context.getProtocolColor(profile.type)),
+-                        SPAN_EXCLUSIVE_EXCLUSIVE
+-                    )
+-                    append(" ")
+-                    append(
+-                        profileStatusText,
+-                        ForegroundColorSpan(profileStatusColor),
+-                        SPAN_EXCLUSIVE_EXCLUSIVE
+-                    )
++                1 -> {
++                    profileStatusText = getString(R.string.available, profile.ping)
++                    profileStatusColor = context.getColour(R.color.material_green_500)
+                 }
+ 
+-                binding.nowTesting.text = text
+-                binding.progress.text = "$progress / $proxyN"
++                2 -> {
++                    profileStatusText = profile.error
++                    profileStatusColor = context.getColour(R.color.material_red_500)
++                }
++
++                3 -> {
++                    val err = profile.error ?: ""
++                    val msg = Protocols.genFriendlyMsg(err)
++                    profileStatusText = if (msg != err) msg else getString(R.string.unavailable)
++                    profileStatusColor = context.getColour(R.color.material_red_500)
++                }
++            }
++
++            return SpannableStringBuilder().apply {
++                append(profile.displayName())
++                append("\n")
++                append(
++                    profile.displayType(),
++                    ForegroundColorSpan(context.getProtocolColor(profile.type)),
++                    SPAN_EXCLUSIVE_EXCLUSIVE
++                )
++                append(" ")
++                append(
++                    profileStatusText,
++                    ForegroundColorSpan(profileStatusColor),
++                    SPAN_EXCLUSIVE_EXCLUSIVE
++                )
+             }
+         }
+ 
+@@ -4474,12 +4513,17 @@ class ConfigurationFragment @JvmOverloads constructor(
+         val displayName = if (targetProfileIds != null) "$baseName (${targetProfileIds.size})" else baseName
+         val targetUrl = if (isAll) DataStore.connectionTestURL else DataStore.groupUrlTestUrl(group.id)
+         val service = (activity as? MainActivity)?.connection?.service
++        val retryEnabled = DataStore.connectionTestRetryEnabled
++        val retryConcurrency = normalizeUrlTestRetryConcurrent(DataStore.connectionTestRetryConcurrent)
++        val retryMaxCount = normalizeUrlTestRetryMaxCount(DataStore.connectionTestRetryMaxCount)
++        val retryFailPercent = normalizeUrlTestRetryFailPercent(DataStore.connectionTestRetryFailPercent)
+         Logs.d(
+             "URLTestTrace batch=start isAll=$isAll groupId=${group.id} group=${group.name} " +
+                     "concurrent=${DataStore.connectionTestConcurrent} timeout=${DataStore.connectionTestTimeout}ms " +
+                     "link=$targetUrl serviceState=${DataStore.serviceState} " +
+                     "currentProfile=${DataStore.currentProfile} network=${SagerNet.underlyingNetwork} " +
+-                    "targetProfiles=${targetProfileIds?.size}"
++                    "targetProfiles=${targetProfileIds?.size} retryEnabled=$retryEnabled " +
++                    "retryConcurrent=$retryConcurrency retryMax=$retryMaxCount retryFailPercent=$retryFailPercent"
+         )
+ 
+         val mainJob = runOnDefaultDispatcher {
+@@ -4495,6 +4539,8 @@ class ConfigurationFragment @JvmOverloads constructor(
+             }
+             test.proxyN = profilesList.size
+             val profiles = ConcurrentLinkedQueue(profilesList)
++            val passedCount = AtomicInteger(0)
++            val roundOneFailures = ConcurrentLinkedQueue<ProxyEntity>()
+             Logs.d("URLTestTrace batch=loaded profiles=${profilesList.size}")
+             repeat(DataStore.connectionTestConcurrent) { workerId ->
+                 testJobs.add(launch(Dispatchers.IO) {
+@@ -4541,6 +4587,11 @@ class ConfigurationFragment @JvmOverloads constructor(
+                             Logs.w(e)
+                         }
+ 
++                        if (profile.status == 1) {
++                            passedCount.incrementAndGet()
++                        } else if (profile.status == 3) {
++                            roundOneFailures.add(profile)
++                        }
+                         test.update(profile)
+                     }
+                 })
+@@ -4549,6 +4600,72 @@ class ConfigurationFragment @JvmOverloads constructor(
+             testJobs.joinAll()
+             Logs.d("URLTestTrace batch=finished profiles=${profilesList.size}")
+ 
++            val retryCandidates = roundOneFailures.toList()
++            val retryPlan = planUrlTestRetry(
++                enabled = retryEnabled,
++                totalCount = profilesList.size,
++                passedCount = passedCount.get(),
++                eligibleFailureCount = retryCandidates.size,
++                maxRetryCount = retryMaxCount,
++                failPercentLimit = retryFailPercent,
++            )
++            Logs.d(
++                "URLTestTrace batch=retryDecision enabled=$retryEnabled total=${profilesList.size} " +
++                        "passed=${passedCount.get()} eligible=${retryCandidates.size} " +
++                        "max=$retryMaxCount failPercent=$retryFailPercent should=${retryPlan.shouldRetry}"
++            )
++            if (retryPlan.shouldRetry) {
++                val retryWorkers = minOf(retryConcurrency, retryCandidates.size).coerceAtLeast(1)
++                val retryQueue = ConcurrentLinkedQueue(retryCandidates)
++                val retryJobs = mutableListOf<Job>()
++                test.beginRetry(retryCandidates.size)
++                Logs.d(
++                    "URLTestTrace batch=retryStart profiles=${retryCandidates.size} " +
++                            "concurrent=$retryWorkers"
++                )
++                repeat(retryWorkers) { workerId ->
++                    retryJobs.add(launch(Dispatchers.IO) {
++                        val urlTest = UrlTest(targetUrl, service)
++                        while (isActive) {
++                            val profile = retryQueue.poll() ?: break
++                            profile.status = 0
++                            try {
++                                val result = kotlinx.coroutines.withTimeoutOrNull(urlTest.totalTimeoutMillis(profile)) {
++                                    urlTest.doTest(profile)
++                                } ?: throw java.util.concurrent.TimeoutException("URL test timeout")
++                                profile.status = 1
++                                profile.ping = result
++                                profile.error = null
++                            } catch (e: PluginManager.PluginNotFoundException) {
++                                profile.status = 2
++                                profile.error = e.readableMessage
++                            } catch (e: CancellationException) {
++                                throw e
++                            } catch (e: Exception) {
++                                profile.status = 3
++                                profile.error = e.readableMessage
++                            }
++
++                            if (!isActive) break
++                            try {
++                                SagerDatabase.proxyDao.updatePingResult(profile.id, profile.status, profile.ping, profile.error)
++                                DataStore.recordProfileTestTimestamp(profile.id)
++                                if (profile.id == DataStore.selectedProxy) {
++                                    io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application)
++                                }
++                                ProfileManager.postUpdate(profile, false)
++                            } catch (e: Exception) {
++                                Logs.w(e)
++                            }
++
++                            test.updateRetry(profile)
++                        }
++                    })
++                }
++                retryJobs.joinAll()
++                Logs.d("URLTestTrace batch=retryFinished profiles=${retryCandidates.size}")
++            }
++
+             runOnMainDispatcher {
+                 test.cancel()
+             }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicy.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicy.kt
+new file mode 100644
+index 00000000..654551fd
+--- /dev/null
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicy.kt
+@@ -0,0 +1,55 @@
++package io.nekohasekai.sagernet.ui
++
++internal object UrlTestRetryDefaults {
++    const val CONCURRENT = 2
++    const val MAX_COUNT = 10
++    const val FAIL_PERCENT = 30
++
++    // Small groups get a retry even when the failure share is over the cap.
++    const val PERCENT_CAP_MIN_FAILURES = 5
++}
++
++internal data class UrlTestRetryPlan(
++    val shouldRetry: Boolean,
++    val retryCount: Int,
++)
++
++internal fun normalizeUrlTestRetryConcurrent(value: Int?): Int =
++    if (value != null && value >= 1) value else UrlTestRetryDefaults.CONCURRENT
++
++internal fun normalizeUrlTestRetryMaxCount(value: Int?): Int =
++    if (value != null && value >= 0) value else UrlTestRetryDefaults.MAX_COUNT
++
++internal fun normalizeUrlTestRetryFailPercent(value: Int?): Int =
++    if (value != null && value in 0..100) value else UrlTestRetryDefaults.FAIL_PERCENT
++
++/**
++ * Decide whether a second, low-concurrency pass should retry the transient URL-test
++ * failures from round one.
++ *
++ * Percentage limits only apply to batches with more than five eligible failures, so a
++ * small group where most nodes failed transiently still gets one more chance. A limit
++ * of 0 or 100 disables the percentage cap; maxRetryCount 0 means unlimited.
++ */
++internal fun planUrlTestRetry(
++    enabled: Boolean,
++    totalCount: Int,
++    passedCount: Int,
++    eligibleFailureCount: Int,
++    maxRetryCount: Int,
++    failPercentLimit: Int,
++): UrlTestRetryPlan {
++    if (!enabled || eligibleFailureCount <= 0 || passedCount <= 0) {
++        return UrlTestRetryPlan(false, 0)
++    }
++    if (maxRetryCount > 0 && eligibleFailureCount > maxRetryCount) {
++        return UrlTestRetryPlan(false, 0)
++    }
++    if (failPercentLimit in 1..99 &&
++        eligibleFailureCount > UrlTestRetryDefaults.PERCENT_CAP_MIN_FAILURES &&
++        eligibleFailureCount.toLong() * 100L > totalCount.toLong() * failPercentLimit.toLong()
++    ) {
++        return UrlTestRetryPlan(false, 0)
++    }
++    return UrlTestRetryPlan(true, eligibleFailureCount)
++}
+diff --git a/app/src/main/java/moe/matsuri/nb4a/ui/UrlTestPreference.kt b/app/src/main/java/moe/matsuri/nb4a/ui/UrlTestPreference.kt
+index 9b42a769..b0e23681 100644
+--- a/app/src/main/java/moe/matsuri/nb4a/ui/UrlTestPreference.kt
++++ b/app/src/main/java/moe/matsuri/nb4a/ui/UrlTestPreference.kt
+@@ -2,13 +2,18 @@ package moe.matsuri.nb4a.ui
+ 
+ import android.content.Context
+ import android.util.AttributeSet
++import android.view.View
+ import android.widget.EditText
+ import android.widget.LinearLayout
+ import androidx.core.content.res.TypedArrayUtils
+ import androidx.core.view.isVisible
+ import androidx.preference.EditTextPreference
++import com.google.android.material.switchmaterial.SwitchMaterial
+ import io.nekohasekai.sagernet.R
+ import io.nekohasekai.sagernet.database.DataStore
++import io.nekohasekai.sagernet.ui.normalizeUrlTestRetryConcurrent
++import io.nekohasekai.sagernet.ui.normalizeUrlTestRetryFailPercent
++import io.nekohasekai.sagernet.ui.normalizeUrlTestRetryMaxCount
+ 
+ class UrlTestPreference
+ @JvmOverloads
+@@ -24,6 +29,11 @@ constructor(
+ 
+     var concurrent: EditText? = null
+     var timeout: EditText? = null
++    var retryEnabledSwitch: SwitchMaterial? = null
++    var retryFieldsLayout: View? = null
++    var retryConcurrent: EditText? = null
++    var retryMaxCount: EditText? = null
++    var retryFailPercent: EditText? = null
+ 
+     init {
+         dialogLayoutResource = R.layout.layout_urltest_preference_dialog
+@@ -39,6 +49,23 @@ constructor(
+             }
+             it.rootView.findViewById<LinearLayout>(R.id.concurrent_layout)?.isVisible = true
+             it.rootView.findViewById<LinearLayout>(R.id.timeout_layout)?.isVisible = true
++
++            it.rootView.findViewById<LinearLayout>(R.id.retry_layout)?.isVisible = true
++            retryFieldsLayout = it.rootView.findViewById(R.id.retry_fields_layout)
++            retryConcurrent = it.rootView.findViewById<EditText>(R.id.edit_retry_concurrent)?.apply {
++                setText(DataStore.connectionTestRetryConcurrent.toString())
++            }
++            retryMaxCount = it.rootView.findViewById<EditText>(R.id.edit_retry_max_count)?.apply {
++                setText(DataStore.connectionTestRetryMaxCount.toString())
++            }
++            retryFailPercent = it.rootView.findViewById<EditText>(R.id.edit_retry_fail_percent)?.apply {
++                setText(DataStore.connectionTestRetryFailPercent.toString())
++            }
++            retryEnabledSwitch = it.rootView.findViewById<SwitchMaterial>(R.id.switch_retry_enabled)?.apply {
++                isChecked = DataStore.connectionTestRetryEnabled
++                setOnCheckedChangeListener { _, checked -> setRetryFieldsEnabled(checked) }
++            }
++            setRetryFieldsEnabled(DataStore.connectionTestRetryEnabled)
+         }
+ 
+         setOnPreferenceChangeListener { _, _ ->
+@@ -56,8 +83,24 @@ constructor(
+                 }
+                 DataStore.connectionTestTimeout = newTimeout
+             }
++            retryEnabledSwitch?.let {
++                DataStore.connectionTestRetryEnabled = it.isChecked
++            }
++            DataStore.connectionTestRetryConcurrent =
++                normalizeUrlTestRetryConcurrent(retryConcurrent?.text?.toString()?.toIntOrNull())
++            DataStore.connectionTestRetryMaxCount =
++                normalizeUrlTestRetryMaxCount(retryMaxCount?.text?.toString()?.toIntOrNull())
++            DataStore.connectionTestRetryFailPercent =
++                normalizeUrlTestRetryFailPercent(retryFailPercent?.text?.toString()?.toIntOrNull())
+             true
+         }
+     }
+ 
++    private fun setRetryFieldsEnabled(enabled: Boolean) {
++        retryFieldsLayout?.alpha = if (enabled) 1f else 0.38f
++        retryConcurrent?.isEnabled = enabled
++        retryMaxCount?.isEnabled = enabled
++        retryFailPercent?.isEnabled = enabled
++    }
++
+ }
+diff --git a/app/src/main/res/layout/layout_urltest_preference_dialog.xml b/app/src/main/res/layout/layout_urltest_preference_dialog.xml
+index 3905b9b9..f897768b 100644
+--- a/app/src/main/res/layout/layout_urltest_preference_dialog.xml
++++ b/app/src/main/res/layout/layout_urltest_preference_dialog.xml
+@@ -80,5 +80,109 @@
+             </LinearLayout>
+ 
+         </com.google.android.material.textfield.TextInputLayout>
++
++        <LinearLayout
++            android:id="@+id/retry_layout"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginStart="20dp"
++            android:layout_marginLeft="20dp"
++            android:layout_marginTop="16dp"
++            android:layout_marginEnd="20dp"
++            android:layout_marginRight="20dp"
++            android:layout_marginBottom="8dp"
++            android:orientation="vertical"
++            android:visibility="gone">
++
++            <TextView
++                style="?android:attr/textAppearanceSmall"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:text="@string/connection_test_retry_section"
++                android:textColor="?android:attr/textColorSecondary" />
++
++            <com.google.android.material.switchmaterial.SwitchMaterial
++                android:id="@+id/switch_retry_enabled"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:minHeight="48dp"
++                android:text="@string/connection_test_retry_enabled" />
++
++            <LinearLayout
++                android:id="@+id/retry_fields_layout"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:orientation="vertical">
++
++                <LinearLayout
++                    android:id="@+id/retry_concurrent_layout"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content">
++
++                    <TextView
++                        style="?android:attr/textAppearanceSmall"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:text="@string/connection_test_retry_concurrent"
++                        android:textColor="?android:attr/textColorSecondary" />
++
++                    <com.google.android.material.textfield.TextInputEditText
++                        android:id="@+id/edit_retry_concurrent"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:inputType="number"
++                        android:minHeight="48dp"
++                        android:paddingTop="12dp"
++                        android:singleLine="true"
++                        android:typeface="monospace" />
++                </LinearLayout>
++
++                <LinearLayout
++                    android:id="@+id/retry_max_count_layout"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content">
++
++                    <TextView
++                        style="?android:attr/textAppearanceSmall"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:text="@string/connection_test_retry_max_count"
++                        android:textColor="?android:attr/textColorSecondary" />
++
++                    <com.google.android.material.textfield.TextInputEditText
++                        android:id="@+id/edit_retry_max_count"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:inputType="number"
++                        android:minHeight="48dp"
++                        android:paddingTop="12dp"
++                        android:singleLine="true"
++                        android:typeface="monospace" />
++                </LinearLayout>
++
++                <LinearLayout
++                    android:id="@+id/retry_fail_percent_layout"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content">
++
++                    <TextView
++                        style="?android:attr/textAppearanceSmall"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:text="@string/connection_test_retry_fail_percent"
++                        android:textColor="?android:attr/textColorSecondary" />
++
++                    <com.google.android.material.textfield.TextInputEditText
++                        android:id="@+id/edit_retry_fail_percent"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:inputType="number"
++                        android:minHeight="48dp"
++                        android:paddingTop="12dp"
++                        android:singleLine="true"
++                        android:typeface="monospace" />
++                </LinearLayout>
++            </LinearLayout>
++        </LinearLayout>
+     </LinearLayout>
+ </ScrollView>
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 7b7feeca..8715911a 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -2381,4 +2381,10 @@
+     <string name="route_node_failed_dialog_hint">下列路由规则指向的节点没有通过连通性检测，点击规则可直接修改：</string>
+     <string name="route_node_flash_text">路由节点连接失败：%1$d 条规则（%2$s），点击查看</string>
+     <string name="route_node_flash_close">关闭</string>
++    <string name="connection_test_retry_section">失败自动复测</string>
++    <string name="connection_test_retry_enabled">自动复测失败节点</string>
++    <string name="connection_test_retry_concurrent">复测并发数</string>
++    <string name="connection_test_retry_max_count">最多复测个数（0=不限）</string>
++    <string name="connection_test_retry_fail_percent">失败占比上限 %（0/100=不限）</string>
++    <string name="connection_test_retry_progress">复测 %1$d / %2$d</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
+index d0e70861..af8894a4 100644
+--- a/app/src/main/res/values-zh-rHK/strings.xml
++++ b/app/src/main/res/values-zh-rHK/strings.xml
+@@ -357,4 +357,10 @@
+     <string name="route_node_failed_dialog_hint">下列路由規則指向的節點未通過連通性檢測，點擊規則可直接修改：</string>
+     <string name="route_node_flash_text">路由節點連線失敗：%1$d 條規則（%2$s），點擊查看</string>
+     <string name="route_node_flash_close">關閉</string>
++    <string name="connection_test_retry_section">失敗自動複測</string>
++    <string name="connection_test_retry_enabled">自動複測失敗節點</string>
++    <string name="connection_test_retry_concurrent">複測並發數</string>
++    <string name="connection_test_retry_max_count">最多複測個數（0=不限）</string>
++    <string name="connection_test_retry_fail_percent">失敗佔比上限 %（0/100=不限）</string>
++    <string name="connection_test_retry_progress">複測 %1$d / %2$d</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index e8048ac9..dcfe581d 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -1107,4 +1107,10 @@
+     <string name="route_node_failed_dialog_hint">下列路由規則指向的節點未通過連通性檢測，點擊規則可直接修改：</string>
+     <string name="route_node_flash_text">路由節點連線失敗：%1$d 條規則（%2$s），點擊查看</string>
+     <string name="route_node_flash_close">關閉</string>
++    <string name="connection_test_retry_section">失敗自動複測</string>
++    <string name="connection_test_retry_enabled">自動複測失敗節點</string>
++    <string name="connection_test_retry_concurrent">複測並發數</string>
++    <string name="connection_test_retry_max_count">最多複測個數（0=不限）</string>
++    <string name="connection_test_retry_fail_percent">失敗佔比上限 %（0/100=不限）</string>
++    <string name="connection_test_retry_progress">複測 %1$d / %2$d</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 9fbd9f9a..cd73814e 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2460,4 +2460,10 @@
+     <string name="route_node_failed_dialog_hint">These route rules point at a node that just failed the connectivity test. Tap a rule to edit it right away:</string>
+     <string name="route_node_flash_text">Route node unreachable: %1$d rule(s) (%2$s). Tap to review.</string>
+     <string name="route_node_flash_close">Close</string>
++    <string name="connection_test_retry_section">Auto-retry failures</string>
++    <string name="connection_test_retry_enabled">Auto-retry failed nodes</string>
++    <string name="connection_test_retry_concurrent">Retry concurrency</string>
++    <string name="connection_test_retry_max_count">Max retries (0 = unlimited)</string>
++    <string name="connection_test_retry_fail_percent">Failure limit % (0/100 = no cap)</string>
++    <string name="connection_test_retry_progress">Retry %1$d / %2$d</string>
+ </resources>
+diff --git a/app/src/main/res/values/test_settings_defaults.xml b/app/src/main/res/values/test_settings_defaults.xml
+index 6b00fb28..517b1434 100644
+--- a/app/src/main/res/values/test_settings_defaults.xml
++++ b/app/src/main/res/values/test_settings_defaults.xml
+@@ -3,6 +3,10 @@
+     <!-- Shared by preference XML and DataStore missing-key fallbacks. -->
+     <string name="default_connection_test_url" translatable="false">https://cp.cloudflare.com/generate_204</string>
+     <string name="default_connection_test_concurrent" translatable="false">10</string>
++    <string name="default_connection_test_retry_enabled" translatable="false">true</string>
++    <string name="default_connection_test_retry_concurrent" translatable="false">2</string>
++    <string name="default_connection_test_retry_max_count" translatable="false">10</string>
++    <string name="default_connection_test_retry_fail_percent" translatable="false">30</string>
+     <string name="default_speed_test_mode" translatable="false">simple_download</string>
+     <string name="default_speed_test_timeout_ms" translatable="false">8000</string>
+     <string name="default_speed_test_server_list_url" translatable="false">https://www.speedtest.net/api/js/servers</string>
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicyTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicyTest.kt
+new file mode 100644
+index 00000000..38afa609
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicyTest.kt
+@@ -0,0 +1,113 @@
++package io.nekohasekai.sagernet.ui
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class UrlTestRetryPolicyTest {
++
++    private fun plan(
++        enabled: Boolean = true,
++        total: Int = 20,
++        passed: Int = 15,
++        eligible: Int = 2,
++        maxRetry: Int = 10,
++        failPercent: Int = 30,
++    ) = planUrlTestRetry(
++        enabled = enabled,
++        totalCount = total,
++        passedCount = passed,
++        eligibleFailureCount = eligible,
++        maxRetryCount = maxRetry,
++        failPercentLimit = failPercent,
++    )
++
++    @Test
++    fun disabledSkipsRetry() {
++        val result = plan(enabled = false)
++        assertFalse(result.shouldRetry)
++        assertEquals(0, result.retryCount)
++    }
++
++    @Test
++    fun noEligibleFailuresSkipsRetry() {
++        assertFalse(plan(eligible = 0).shouldRetry)
++    }
++
++    @Test
++    fun allFailedGroupSkipsRetry() {
++        assertFalse(plan(total = 5, passed = 0, eligible = 5).shouldRetry)
++    }
++
++    @Test
++    fun smallGroupUpToFiveFailuresIsExemptFromPercentCap() {
++        // 3 / 5 = 60% > 30%, but a batch with at most five eligible failures is exempt.
++        val result = plan(total = 5, passed = 2, eligible = 3, failPercent = 30)
++        assertTrue(result.shouldRetry)
++        assertEquals(3, result.retryCount)
++
++        // Even a 1% cap does not block the small-group retry.
++        assertTrue(plan(total = 5, passed = 2, eligible = 3, failPercent = 1).shouldRetry)
++    }
++
++    @Test
++    fun moreThanFiveFailuresOverPercentCapSkipsRetry() {
++        // 9 / 20 = 45% > 30%.
++        assertFalse(plan(total = 20, passed = 11, eligible = 9, maxRetry = 0, failPercent = 30).shouldRetry)
++    }
++
++    @Test
++    fun moreThanFiveFailuresUnderPercentCapRetries() {
++        // 8 / 100 = 8% <= 30%.
++        val result = plan(total = 100, passed = 92, eligible = 8, maxRetry = 0, failPercent = 30)
++        assertTrue(result.shouldRetry)
++        assertEquals(8, result.retryCount)
++    }
++
++    @Test
++    fun failureShareExactlyAtCapRetries() {
++        // 6 / 20 = 30%, the rule only skips when strictly over the cap.
++        assertTrue(plan(total = 20, passed = 14, eligible = 6, maxRetry = 0, failPercent = 30).shouldRetry)
++    }
++
++    @Test
++    fun overMaxRetryCountSkipsRetry() {
++        assertFalse(plan(total = 100, passed = 95, eligible = 5, maxRetry = 4).shouldRetry)
++        assertTrue(plan(total = 100, passed = 95, eligible = 5, maxRetry = 5).shouldRetry)
++    }
++
++    @Test
++    fun maxRetryCountZeroMeansUnlimited() {
++        val result = plan(total = 10, passed = 1, eligible = 9, maxRetry = 0, failPercent = 0)
++        assertTrue(result.shouldRetry)
++        assertEquals(9, result.retryCount)
++    }
++
++    @Test
++    fun zeroOrHundredPercentLimitDisablesTheCap() {
++        assertTrue(plan(total = 100, passed = 10, eligible = 90, maxRetry = 0, failPercent = 0).shouldRetry)
++        assertTrue(plan(total = 100, passed = 10, eligible = 90, maxRetry = 0, failPercent = 100).shouldRetry)
++    }
++
++    @Test
++    fun invalidPreferenceValuesFallBackToDefaults() {
++        assertEquals(2, normalizeUrlTestRetryConcurrent(null))
++        assertEquals(2, normalizeUrlTestRetryConcurrent(0))
++        assertEquals(2, normalizeUrlTestRetryConcurrent(-3))
++        assertEquals(1, normalizeUrlTestRetryConcurrent(1))
++        assertEquals(7, normalizeUrlTestRetryConcurrent(7))
++
++        assertEquals(10, normalizeUrlTestRetryMaxCount(null))
++        assertEquals(10, normalizeUrlTestRetryMaxCount(-1))
++        assertEquals(0, normalizeUrlTestRetryMaxCount(0))
++        assertEquals(15, normalizeUrlTestRetryMaxCount(15))
++
++        assertEquals(30, normalizeUrlTestRetryFailPercent(null))
++        assertEquals(30, normalizeUrlTestRetryFailPercent(-1))
++        assertEquals(30, normalizeUrlTestRetryFailPercent(101))
++        assertEquals(0, normalizeUrlTestRetryFailPercent(0))
++        assertEquals(100, normalizeUrlTestRetryFailPercent(100))
++        assertEquals(30, normalizeUrlTestRetryFailPercent(30))
++    }
++}
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt
+new file mode 100644
+index 00000000..f9cbcb51
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt
+@@ -0,0 +1,128 @@
++package io.nekohasekai.sagernet.ui
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import java.io.File
++import javax.xml.parsers.DocumentBuilderFactory
++
++class UrlTestRetrySettingsContractTest {
++
++    @Test
++    fun retryDefaultsMatchTheSettledSpecification() {
++        val defaults = stringResources("src/main/res/values/test_settings_defaults.xml")
++        assertEquals("true", defaults["default_connection_test_retry_enabled"])
++        assertEquals("2", defaults["default_connection_test_retry_concurrent"])
++        assertEquals("10", defaults["default_connection_test_retry_max_count"])
++        assertEquals("30", defaults["default_connection_test_retry_fail_percent"])
++    }
++
++    @Test
++    fun urlTestDialogContainsRetrySectionHiddenByDefault() {
++        val layout = sourceFile("src/main/res/layout/layout_urltest_preference_dialog.xml").readText()
++        val requiredIds = listOf(
++            "retry_layout",
++            "switch_retry_enabled",
++            "retry_fields_layout",
++            "edit_retry_concurrent",
++            "edit_retry_max_count",
++            "edit_retry_fail_percent",
++        )
++        requiredIds.forEach { id ->
++            assertTrue("missing $id in URL test dialog layout", layout.contains("@+id/$id"))
++        }
++        val retryStart = layout.indexOf("@+id/retry_layout")
++        val retryTagEnd = layout.indexOf(">", retryStart)
++        assertTrue(retryStart >= 0 && retryTagEnd > retryStart)
++        assertTrue(
++            "retry section must stay gone for other preferences sharing the layout",
++            layout.substring(retryStart, retryTagEnd).contains("android:visibility=\"gone\""),
++        )
++    }
++
++    @Test
++    fun retrySettingsAreWiredIntoPreferenceDataStoreAndUrlTest() {
++        val preference = sourceFile("src/main/java/moe/matsuri/nb4a/ui/UrlTestPreference.kt").readText()
++        val fragment = sourceFile("src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt").readText()
++        val dataStore = sourceFile("src/main/java/io/nekohasekai/sagernet/database/DataStore.kt").readText()
++        val constants = sourceFile("src/main/java/io/nekohasekai/sagernet/Constants.kt").readText()
++
++        assertTrue(preference.contains("DataStore.connectionTestRetryEnabled"))
++        assertTrue(preference.contains("normalizeUrlTestRetryConcurrent("))
++        assertTrue(preference.contains("normalizeUrlTestRetryMaxCount("))
++        assertTrue(preference.contains("normalizeUrlTestRetryFailPercent("))
++        assertTrue(preference.contains("setRetryFieldsEnabled(checked)"))
++
++        listOf(
++            "connectionTestRetryEnabled",
++            "connectionTestRetryConcurrent",
++            "connectionTestRetryMaxCount",
++            "connectionTestRetryFailPercent",
++        ).forEach { key ->
++            assertTrue("Constants.kt missing $key", constants.contains(key))
++            assertTrue("DataStore.kt missing $key", dataStore.contains(key))
++        }
++        listOf(
++            "default_connection_test_retry_enabled",
++            "default_connection_test_retry_concurrent",
++            "default_connection_test_retry_max_count",
++            "default_connection_test_retry_fail_percent",
++        ).forEach { resource ->
++            assertTrue("DataStore.kt must read $resource", dataStore.contains("R.string.$resource"))
++        }
++
++        val urlTest = fragment
++            .substringAfter("fun urlTest(targetProfileIds:")
++            .substringBefore("fun tcpPingTest(")
++        // Round one stays at the original full concurrency.
++        assertTrue(urlTest.contains("repeat(DataStore.connectionTestConcurrent)"))
++        assertTrue(urlTest.contains("planUrlTestRetry("))
++        assertTrue(urlTest.contains("else if (profile.status == 3)"))
++        assertTrue(urlTest.contains("minOf(retryConcurrency, retryCandidates.size)"))
++        assertTrue(urlTest.contains("test.updateRetry(profile)"))
++        assertTrue(urlTest.contains("test.beginRetry(retryCandidates.size)"))
++        assertFalse("PluginNotFound (status 2) must not enter the retry queue", urlTest.contains("else if (profile.status == 2)"))
++    }
++
++    @Test
++    fun retryLabelsExistInAllSpecificallyUpdatedLocales() {
++        val requiredKeys = listOf(
++            "connection_test_retry_section",
++            "connection_test_retry_enabled",
++            "connection_test_retry_concurrent",
++            "connection_test_retry_max_count",
++            "connection_test_retry_fail_percent",
++            "connection_test_retry_progress",
++        )
++        listOf(
++            "src/main/res/values/strings.xml",
++            "src/main/res/values-zh-rCN/strings.xml",
++            "src/main/res/values-zh-rTW/strings.xml",
++        ).forEach { path ->
++            val xml = sourceFile(path).readText()
++            requiredKeys.forEach { key ->
++                assertTrue("$path missing $key", xml.contains("name=\"$key\""))
++            }
++        }
++    }
++
++    private fun stringResources(relative: String): Map<String, String> {
++        val document = DocumentBuilderFactory.newInstance()
++            .newDocumentBuilder()
++            .parse(sourceFile(relative))
++        val strings = document.getElementsByTagName("string")
++        return buildMap {
++            for (index in 0 until strings.length) {
++                val node = strings.item(index)
++                put(node.attributes.getNamedItem("name").nodeValue, node.textContent.trim())
++            }
++        }
++    }
++
++    private fun sourceFile(relative: String): File {
++        return sequenceOf(File(relative), File("app", relative), File("../app", relative))
++            .firstOrNull(File::isFile)
++            ?: error("Cannot locate project file: $relative")
++    }
++}
