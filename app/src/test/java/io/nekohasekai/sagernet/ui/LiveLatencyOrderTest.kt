@@ -44,4 +44,16 @@ class LiveLatencyOrderTest {
         assertEquals(3L, LiveLatencyOrder.sorted(nodes, run.snapshot()).last())
         assertEquals(nodes, LiveLatencyOrder.sorted(nodes, LiveLatencyOrder().snapshot()))
     }
+
+    @Test
+    fun nodeQueuedForRetryRejoinsPendingInsteadOfSinkingAsFailure() {
+        run.record(5, 1, 50)
+        run.record(4, 3, 0)
+        assertEquals(listOf(5L, 3L, 2L, 1L, 4L), LiveLatencyOrder.sorted(nodes, run.snapshot()))
+        // Retry start marks it testing (status 0): it is pending again until the retry result lands.
+        run.record(4, 0, 0)
+        assertEquals(listOf(5L, 4L, 3L, 2L, 1L), LiveLatencyOrder.sorted(nodes, run.snapshot()))
+        run.record(4, 1, 30)
+        assertEquals(4L, LiveLatencyOrder.sorted(nodes, run.snapshot()).first())
+    }
 }

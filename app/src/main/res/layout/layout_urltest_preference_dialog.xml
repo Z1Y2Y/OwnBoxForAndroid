@@ -108,6 +108,16 @@
                 android:minHeight="48dp"
                 android:text="@string/connection_test_retry_enabled" />
 
+            <TextView
+                android:id="@+id/retry_scope_note"
+                style="?android:attr/textAppearanceSmall"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="4dp"
+                android:text="@string/connection_test_retry_scope_note"
+                android:textColor="?android:attr/textColorSecondary"
+                android:textSize="12sp" />
+
             <LinearLayout
                 android:id="@+id/retry_fields_layout"
                 android:layout_width="match_parent"
@@ -160,6 +170,16 @@
                         android:typeface="monospace" />
                 </LinearLayout>
 
+                <TextView
+                    android:id="@+id/retry_max_count_hint"
+                    style="?android:attr/textAppearanceSmall"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="4dp"
+                    android:text="@string/connection_test_retry_max_count_hint"
+                    android:textColor="?android:attr/textColorSecondary"
+                    android:textSize="12sp" />
+
                 <LinearLayout
                     android:id="@+id/retry_fail_percent_layout"
                     android:layout_width="match_parent"
@@ -182,6 +202,16 @@
                         android:singleLine="true"
                         android:typeface="monospace" />
                 </LinearLayout>
+
+                <TextView
+                    android:id="@+id/retry_fail_percent_hint"
+                    style="?android:attr/textAppearanceSmall"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="4dp"
+                    android:text="@string/connection_test_retry_fail_percent_hint"
+                    android:textColor="?android:attr/textColorSecondary"
+                    android:textSize="12sp" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

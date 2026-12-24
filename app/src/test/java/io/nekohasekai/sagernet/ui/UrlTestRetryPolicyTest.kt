@@ -72,9 +72,93 @@ class UrlTestRetryPolicyTest {
     }
 
     @Test
-    fun overMaxRetryCountSkipsRetry() {
-        assertFalse(plan(total = 100, passed = 95, eligible = 5, maxRetry = 4).shouldRetry)
-        assertTrue(plan(total = 100, passed = 95, eligible = 5, maxRetry = 5).shouldRetry)
+    fun overMaxRetryCountRetriesOnlyTheFirstN() {
+        val capped = plan(total = 100, passed = 95, eligible = 5, maxRetry = 4)
+        assertTrue(capped.shouldRetry)
+        assertEquals(4, capped.retryCount)
+        val exact = plan(total = 100, passed = 95, eligible = 5, maxRetry = 5)
+        assertTrue(exact.shouldRetry)
+        assertEquals(5, exact.retryCount)
+        val under = plan(total = 100, passed = 95, eligible = 3, maxRetry = 10)
+        assertEquals(3, under.retryCount)
+    }
+
+    @Test
+    fun percentCapStillWinsOverFirstN() {
+        // 9 / 20 = 45% > 30%: a whole-network anomaly is not rescued by retrying only the first N.
+        val result = plan(total = 20, passed = 11, eligible = 9, maxRetry = 3, failPercent = 30)
+        assertFalse(result.shouldRetry)
+        assertEquals(0, result.retryCount)
+    }
+
+    @Test
+    fun transientErrorsAreRetried() {
+        listOf(
+            "URL test timeout",
+            "context deadline exceeded",
+            "Get \"https://www.gstatic.com/generate_204\": dial tcp 1.2.3.4:443: i/o timeout",
+            "net/http: TLS handshake timeout",
+            "EOF",
+            "unexpected EOF",
+            "read tcp 10.0.0.2:5555->1.2.3.4:443: read: connection reset by peer",
+            "write: broken pipe",
+            "dial udp: connect: network is unreachable",
+            "dial tcp: connect: no route to host",
+            "http2: stream reset",
+            "timeout: no recent network activity",
+            "awg: handshake wait timeout",
+            "java.util.concurrent.TimeoutException: URL test timeout",
+        ).forEach { error ->
+            assertTrue("should retry: $error", isTransientUrlTestError(error))
+        }
+    }
+
+    @Test
+    fun permanentErrorsAreNotRetried() {
+        listOf(
+            "x509: certificate signed by unknown authority",
+            "tls: failed to verify certificate: x509: certificate has expired or is not yet valid",
+            "x509: certificate is valid for a.example, not b.example",
+            "authentication failed",
+            "401 Unauthorized",
+            "invalid user",
+            "wrong password",
+            "dial tcp: lookup bad.example: no such host",
+            "NXDOMAIN",
+            "dial tcp 1.2.3.4:443: connect: connection refused",
+            "unsupported protocol",
+            "plugin obfs-local not found",
+            "invalid config: missing server",
+        ).forEach { error ->
+            assertFalse("should not retry: $error", isTransientUrlTestError(error))
+        }
+    }
+
+    @Test
+    fun unknownOrBlankErrorsStayRetriedLikeBefore() {
+        assertTrue(isTransientUrlTestError(null))
+        assertTrue(isTransientUrlTestError(""))
+        assertTrue(isTransientUrlTestError("something odd happened"))
+    }
+
+    @Test
+    fun retryCandidatesPreferLastKnownGoodThenOriginalOrder() {
+        val ordered = orderUrlTestRetryCandidates(
+            listOf(
+                UrlTestRetryCandidate(id = 10, originalIndex = 0, previousPing = null),
+                UrlTestRetryCandidate(id = 11, originalIndex = 1, previousPing = 300),
+                UrlTestRetryCandidate(id = 12, originalIndex = 2, previousPing = null),
+                UrlTestRetryCandidate(id = 13, originalIndex = 3, previousPing = 80),
+                UrlTestRetryCandidate(id = 14, originalIndex = 4, previousPing = 0),
+                UrlTestRetryCandidate(id = 15, originalIndex = 5, previousPing = 80),
+            )
+        ).map { it.id }
+        assertEquals(listOf(13L, 15L, 11L, 10L, 12L, 14L), ordered)
+    }
+
+    @Test
+    fun retryDelayIsShortAndPositive() {
+        assertEquals(1500L, UrlTestRetryDefaults.RETRY_DELAY_MS)
     }
 
     @Test

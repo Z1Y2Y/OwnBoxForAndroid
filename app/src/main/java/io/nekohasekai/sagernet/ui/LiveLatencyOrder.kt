@@ -5,6 +5,11 @@ internal class LiveLatencyOrder {
     private val results = HashMap<Long, Int>()
 
     fun record(id: Long, status: Int, ping: Int) {
+        // Status 0 (testing / queued for retry) rejoins the pending block instead of sinking as a failure.
+        if (status == 0) {
+            results.remove(id)
+            return
+        }
         results[id] = if (status == 1 && ping > 0) ping else FAILED
     }
 

@@ -1107,10 +1107,13 @@
     <string name="route_node_failed_dialog_hint">下列路由規則指向的節點未通過連通性檢測，點擊規則可直接修改：</string>
     <string name="route_node_flash_text">路由節點連線失敗：%1$d 條規則（%2$s），點擊查看</string>
     <string name="route_node_flash_close">關閉</string>
-    <string name="connection_test_retry_section">失敗自動複測</string>
-    <string name="connection_test_retry_enabled">自動複測失敗節點</string>
-    <string name="connection_test_retry_concurrent">複測並發數</string>
-    <string name="connection_test_retry_max_count">最多複測個數（0=不限）</string>
+    <string name="connection_test_retry_section">失敗自動重試</string>
+    <string name="connection_test_retry_enabled">自動重試失敗節點</string>
+    <string name="connection_test_retry_concurrent">重試並發數</string>
+    <string name="connection_test_retry_max_count">最多重試個數（0=不限）</string>
     <string name="connection_test_retry_fail_percent">失敗佔比上限 %（0/100=不限）</string>
-    <string name="connection_test_retry_progress">複測 %1$d / %2$d</string>
+    <string name="connection_test_retry_progress">重試 %1$d / %2$d</string>
+    <string name="connection_test_retry_max_count_hint">0 = 不限；超過時只重試前 N 個</string>
+    <string name="connection_test_retry_fail_percent_hint">失敗超過 5 個且佔比超過此值時視為網路異常，不重試；0 或 100 = 不限</string>
+    <string name="connection_test_retry_scope_note">只重試逾時、斷流等偶發錯誤，憑證/認證等錯誤不重試</string>
 </resources>

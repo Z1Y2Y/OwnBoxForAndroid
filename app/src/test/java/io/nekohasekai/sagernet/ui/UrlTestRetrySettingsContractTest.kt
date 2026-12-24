@@ -28,6 +28,9 @@ class UrlTestRetrySettingsContractTest {
             "edit_retry_concurrent",
             "edit_retry_max_count",
             "edit_retry_fail_percent",
+            "retry_max_count_hint",
+            "retry_fail_percent_hint",
+            "retry_scope_note",
         )
         requiredIds.forEach { id ->
             assertTrue("missing $id in URL test dialog layout", layout.contains("@+id/$id"))
@@ -79,10 +82,69 @@ class UrlTestRetrySettingsContractTest {
         assertTrue(urlTest.contains("repeat(DataStore.connectionTestConcurrent)"))
         assertTrue(urlTest.contains("planUrlTestRetry("))
         assertTrue(urlTest.contains("else if (profile.status == 3)"))
-        assertTrue(urlTest.contains("minOf(retryConcurrency, retryCandidates.size)"))
+        assertTrue(
+            "only transient status-3 failures enter the retry queue",
+            urlTest.contains("isTransientUrlTestError(profile.error)"),
+        )
+        assertTrue(urlTest.contains("orderUrlTestRetryCandidates("))
+        assertTrue("retry only the first N", urlTest.contains(".take(retryPlan.retryCount)"))
+        assertTrue(urlTest.contains("minOf(retryConcurrency, retryProfiles.size)"))
         assertTrue(urlTest.contains("test.updateRetry(profile)"))
-        assertTrue(urlTest.contains("test.beginRetry(retryCandidates.size)"))
+        assertTrue(urlTest.contains("test.beginRetry(retryProfiles.map { it.id })"))
         assertFalse("PluginNotFound (status 2) must not enter the retry queue", urlTest.contains("else if (profile.status == 2)"))
+
+        // Cancellable pause before the retry pass.
+        val delayAt = urlTest.indexOf("delay(UrlTestRetryDefaults.RETRY_DELAY_MS)")
+        assertTrue(delayAt >= 0)
+        assertTrue(delayAt > urlTest.indexOf("test.beginRetry("))
+        assertTrue(delayAt < urlTest.indexOf("repeat(retryWorkers)"))
+    }
+
+    @Test
+    fun roundOneAndRetryShareOneTestPath() {
+        val fragment = sourceFile("src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt").readText()
+        val shared = fragment
+            .substringAfter("private suspend fun runBatchUrlTest(")
+            .substringBefore("fun urlTestSingle(")
+        listOf(
+            "profile.status = 0",
+            "withTimeoutOrNull(urlTest.totalTimeoutMillis(profile))",
+            "TimeoutException(\"URL test timeout\")",
+            "catch (e: PluginManager.PluginNotFoundException)",
+            "catch (e: CancellationException)",
+            "SagerDatabase.proxyDao.updatePingResult(",
+            "DataStore.recordProfileTestTimestamp(profile.id)",
+            "OwnBoxWidgetProvider.updateWidgets(",
+            "ProfileManager.postUpdate(profile, false)",
+            "URLTestTrace \$stage=dispatch",
+            "URLTestTrace \$stage=result",
+        ).forEach { needle ->
+            assertTrue("shared URL test path missing $needle", shared.contains(needle))
+        }
+
+        val urlTest = fragment
+            .substringAfter("fun urlTest(targetProfileIds:")
+            .substringBefore("fun tcpPingTest(")
+        assertTrue(urlTest.contains("runBatchUrlTest(urlTest, profile, workerId, \"batch\")"))
+        assertTrue(urlTest.contains("runBatchUrlTest(urlTest, profile, workerId, \"retry\")"))
+        assertEquals(
+            "neither round should keep its own copy of the test body",
+            0,
+            Regex("urlTest\\.doTest\\(profile\\)").findAll(urlTest).count(),
+        )
+    }
+
+    @Test
+    fun retryProgressHasItsOwnCounterAndQueuedNodesRejoinPending() {
+        val fragment = sourceFile("src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt").readText()
+        val dialog = fragment
+            .substringAfter("fun beginRetry(")
+            .substringBefore("private fun profileLine(")
+        assertTrue(dialog.contains("order.record(it, 0, 0)"))
+        assertTrue(dialog.contains("updateNotification(0, retryN, false, detail)"))
+        assertFalse("retry progress must not jump to proxyN + retryN", dialog.contains("proxyN + retryN"))
+        val order = sourceFile("src/main/java/io/nekohasekai/sagernet/ui/LiveLatencyOrder.kt").readText()
+        assertTrue(order.contains("if (status == 0)"))
     }
 
     @Test
@@ -94,10 +156,14 @@ class UrlTestRetrySettingsContractTest {
             "connection_test_retry_max_count",
             "connection_test_retry_fail_percent",
             "connection_test_retry_progress",
+            "connection_test_retry_max_count_hint",
+            "connection_test_retry_fail_percent_hint",
+            "connection_test_retry_scope_note",
         )
         listOf(
             "src/main/res/values/strings.xml",
             "src/main/res/values-zh-rCN/strings.xml",
+            "src/main/res/values-zh-rHK/strings.xml",
             "src/main/res/values-zh-rTW/strings.xml",
         ).forEach { path ->
             val xml = sourceFile(path).readText()

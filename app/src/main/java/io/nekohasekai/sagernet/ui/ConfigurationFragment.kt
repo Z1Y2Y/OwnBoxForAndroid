@@ -155,6 +155,7 @@ import io.nekohasekai.sagernet.widget.SmoothFastScrollRecyclerView
 import io.nekohasekai.sagernet.widget.UndoSnackbarManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -4379,16 +4380,21 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
         }
 
-        fun beginRetry(count: Int) {
+        // The retry pass has its own counter (0..retryN); queued nodes rejoin the pending
+        // block of the live order (status 0) until their retry result lands.
+        fun beginRetry(queuedIds: List<Long>) {
             runOnMainDispatcher {
                 if (dialogStatus.get() == 2) return@runOnMainDispatcher
-                retryN = count
+                retryN = queuedIds.size
                 retriedN.set(0)
-                notification?.updateNotification(
-                    finishedN.get(),
-                    proxyN + retryN,
-                    false
-                )
+                queuedIds.forEach { order.record(it, 0, 0) }
+                scheduleSort()
+                val detail = context?.getString(R.string.connection_test_retry_progress, 0, retryN)
+                    ?: "0 / $retryN"
+                notification?.updateNotification(0, retryN, false, detail)
+                if (dialogStatus.get() >= 1) return@runOnMainDispatcher
+                if (!isAdded) return@runOnMainDispatcher
+                binding.progress.text = detail
             }
         }
 
@@ -4402,8 +4408,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val detail = context?.getString(R.string.connection_test_retry_progress, progress, retryN)
                     ?: "$progress / $retryN"
                 notification?.updateNotification(
-                    finishedN.get() + progress,
-                    proxyN + retryN,
+                    progress,
+                    retryN,
                     progress >= retryN || status == 2,
                     detail
                 )
@@ -4466,6 +4472,60 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
         }
 
+    }
+
+    /**
+     * Test one profile in a URL-test batch and persist the result. Shared by round one and
+     * the retry pass. [stage] is the trace tag ("batch" for round one, "retry" for the retry
+     * pass). Returns false when the calling worker's coroutine is no longer active, in which
+     * case nothing was persisted and the worker should stop.
+     */
+    private suspend fun runBatchUrlTest(
+        urlTest: UrlTest,
+        profile: ProxyEntity,
+        workerId: Int,
+        stage: String,
+    ): Boolean {
+        profile.status = 0
+        Logs.d(
+            "URLTestTrace $stage=dispatch worker=$workerId profileId=${profile.id} " +
+                    "profile=${profile.displayName()} isCurrent=${profile.id == DataStore.currentProfile}"
+        )
+
+        try {
+            val result = kotlinx.coroutines.withTimeoutOrNull(urlTest.totalTimeoutMillis(profile)) {
+                urlTest.doTest(profile)
+            } ?: throw java.util.concurrent.TimeoutException("URL test timeout")
+            profile.status = 1
+            profile.ping = result
+            profile.error = null
+            Logs.d("URLTest ${profile.displayName()}: done, ping=${result}ms")
+        } catch (e: PluginManager.PluginNotFoundException) {
+            profile.status = 2
+            profile.error = e.readableMessage
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            profile.status = 3
+            profile.error = e.readableMessage
+            Logs.w(
+                "URLTestTrace $stage=result worker=$workerId profileId=${profile.id} " +
+                        "profile=${profile.displayName()} failed error=${e.readableMessage}"
+            )
+        }
+
+        if (!currentCoroutineContext().isActive) return false
+        try {
+            SagerDatabase.proxyDao.updatePingResult(profile.id, profile.status, profile.ping, profile.error)
+            DataStore.recordProfileTestTimestamp(profile.id)
+            if (profile.id == DataStore.selectedProxy) {
+                io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application)
+            }
+            ProfileManager.postUpdate(profile, false)
+        } catch (e: Exception) {
+            Logs.w(e)
+        }
+        return true
     }
 
     fun urlTestSingle(profile: ProxyEntity) {
@@ -4539,58 +4599,30 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
             test.proxyN = profilesList.size
             val profiles = ConcurrentLinkedQueue(profilesList)
+            // Last known good latency before this run, used to pick which failures to retry first.
+            val previousPing = profilesList.associate { profile ->
+                profile.id to profile.ping.takeIf { profile.status == 1 && it > 0 }
+            }
+            val originalIndex = profilesList.withIndex().associate { (index, profile) -> profile.id to index }
             val passedCount = AtomicInteger(0)
             val roundOneFailures = ConcurrentLinkedQueue<ProxyEntity>()
+            val nonTransientFailures = AtomicInteger(0)
             Logs.d("URLTestTrace batch=loaded profiles=${profilesList.size}")
             repeat(DataStore.connectionTestConcurrent) { workerId ->
                 testJobs.add(launch(Dispatchers.IO) {
                     val urlTest = UrlTest(targetUrl, service)
                     while (isActive) {
                         val profile = profiles.poll() ?: break
-                        profile.status = 0
-                        Logs.d(
-                            "URLTestTrace batch=dispatch worker=$workerId profileId=${profile.id} " +
-                                    "profile=${profile.displayName()} isCurrent=${profile.id == DataStore.currentProfile}"
-                        )
-
-                        try {
-                            val result = kotlinx.coroutines.withTimeoutOrNull(urlTest.totalTimeoutMillis(profile)) {
-                                urlTest.doTest(profile)
-                            } ?: throw java.util.concurrent.TimeoutException("URL test timeout")
-                            profile.status = 1
-                            profile.ping = result
-                            profile.error = null
-                            Logs.d("URLTest ${profile.displayName()}: done, ping=${result}ms")
-                        } catch (e: PluginManager.PluginNotFoundException) {
-                            profile.status = 2
-                            profile.error = e.readableMessage
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            profile.status = 3
-                            profile.error = e.readableMessage
-                            Logs.w(
-                                "URLTestTrace batch=result worker=$workerId profileId=${profile.id} " +
-                                        "profile=${profile.displayName()} failed error=${e.readableMessage}"
-                            )
-                        }
-
-                        if (!isActive) break
-                        try {
-                            SagerDatabase.proxyDao.updatePingResult(profile.id, profile.status, profile.ping, profile.error)
-                            DataStore.recordProfileTestTimestamp(profile.id)
-                            if (profile.id == DataStore.selectedProxy) {
-                                io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application)
-                            }
-                            ProfileManager.postUpdate(profile, false)
-                        } catch (e: Exception) {
-                            Logs.w(e)
-                        }
+                        if (!runBatchUrlTest(urlTest, profile, workerId, "batch")) break
 
                         if (profile.status == 1) {
                             passedCount.incrementAndGet()
                         } else if (profile.status == 3) {
-                            roundOneFailures.add(profile)
+                            if (isTransientUrlTestError(profile.error)) {
+                                roundOneFailures.add(profile)
+                            } else {
+                                nonTransientFailures.incrementAndGet()
+                            }
                         }
                         test.update(profile)
                     }
@@ -4600,7 +4632,15 @@ class ConfigurationFragment @JvmOverloads constructor(
             testJobs.joinAll()
             Logs.d("URLTestTrace batch=finished profiles=${profilesList.size}")
 
-            val retryCandidates = roundOneFailures.toList()
+            val retryCandidates = orderUrlTestRetryCandidates(
+                roundOneFailures.map { profile ->
+                    UrlTestRetryCandidate(
+                        id = profile.id,
+                        originalIndex = originalIndex[profile.id] ?: Int.MAX_VALUE,
+                        previousPing = previousPing[profile.id],
+                    )
+                }
+            )
             val retryPlan = planUrlTestRetry(
                 enabled = retryEnabled,
                 totalCount = profilesList.size,
@@ -4612,58 +4652,42 @@ class ConfigurationFragment @JvmOverloads constructor(
             Logs.d(
                 "URLTestTrace batch=retryDecision enabled=$retryEnabled total=${profilesList.size} " +
                         "passed=${passedCount.get()} eligible=${retryCandidates.size} " +
-                        "max=$retryMaxCount failPercent=$retryFailPercent should=${retryPlan.shouldRetry}"
+                        "nonTransient=${nonTransientFailures.get()} max=$retryMaxCount " +
+                        "failPercent=$retryFailPercent should=${retryPlan.shouldRetry} count=${retryPlan.retryCount}"
             )
-            if (retryPlan.shouldRetry) {
-                val retryWorkers = minOf(retryConcurrency, retryCandidates.size).coerceAtLeast(1)
-                val retryQueue = ConcurrentLinkedQueue(retryCandidates)
+            if (retryPlan.shouldRetry && isActive) {
+                val failuresById = roundOneFailures.associateBy { it.id }
+                val retryProfiles = retryCandidates
+                    .take(retryPlan.retryCount)
+                    .mapNotNull { failuresById[it.id] }
+                val retryWorkers = minOf(retryConcurrency, retryProfiles.size).coerceAtLeast(1)
+                val retryQueue = ConcurrentLinkedQueue(retryProfiles)
                 val retryJobs = mutableListOf<Job>()
-                test.beginRetry(retryCandidates.size)
+                // Queued nodes show as testing (status 0) rather than as red failures; the DB
+                // keeps the round-one result until the retry result replaces it.
+                retryProfiles.forEach { profile ->
+                    profile.status = 0
+                    ProfileManager.postUpdate(profile, false)
+                }
+                test.beginRetry(retryProfiles.map { it.id })
                 Logs.d(
-                    "URLTestTrace batch=retryStart profiles=${retryCandidates.size} " +
-                            "concurrent=$retryWorkers"
+                    "URLTestTrace batch=retryStart profiles=${retryProfiles.size} " +
+                            "concurrent=$retryWorkers delay=${UrlTestRetryDefaults.RETRY_DELAY_MS}ms"
                 )
+                // Cancellable: cancelling the dialog cancels mainJob and ends this wait.
+                delay(UrlTestRetryDefaults.RETRY_DELAY_MS)
                 repeat(retryWorkers) { workerId ->
                     retryJobs.add(launch(Dispatchers.IO) {
                         val urlTest = UrlTest(targetUrl, service)
                         while (isActive) {
                             val profile = retryQueue.poll() ?: break
-                            profile.status = 0
-                            try {
-                                val result = kotlinx.coroutines.withTimeoutOrNull(urlTest.totalTimeoutMillis(profile)) {
-                                    urlTest.doTest(profile)
-                                } ?: throw java.util.concurrent.TimeoutException("URL test timeout")
-                                profile.status = 1
-                                profile.ping = result
-                                profile.error = null
-                            } catch (e: PluginManager.PluginNotFoundException) {
-                                profile.status = 2
-                                profile.error = e.readableMessage
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                profile.status = 3
-                                profile.error = e.readableMessage
-                            }
-
-                            if (!isActive) break
-                            try {
-                                SagerDatabase.proxyDao.updatePingResult(profile.id, profile.status, profile.ping, profile.error)
-                                DataStore.recordProfileTestTimestamp(profile.id)
-                                if (profile.id == DataStore.selectedProxy) {
-                                    io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application)
-                                }
-                                ProfileManager.postUpdate(profile, false)
-                            } catch (e: Exception) {
-                                Logs.w(e)
-                            }
-
+                            if (!runBatchUrlTest(urlTest, profile, workerId, "retry")) break
                             test.updateRetry(profile)
                         }
                     })
                 }
                 retryJobs.joinAll()
-                Logs.d("URLTestTrace batch=retryFinished profiles=${retryCandidates.size}")
+                Logs.d("URLTestTrace batch=retryFinished profiles=${retryProfiles.size}")
             }
 
             runOnMainDispatcher {
