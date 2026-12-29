@@ -309,6 +309,22 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   package com.ownbox.fork、label MyBox、versionName 26.12.12.3、versionCode 2700、arm64-v8a，证书 SHA256 `a9094d2f…`。
 - 未真机测试。
 
+## 26.12.12.3 / 2700 补丁 40 修订（2026-12-29，不改版本号）
+
+用户反馈：组内 URL 测试后被复测的节点仍报超时，随后单独测同一节点却正常；要求「跟这个功能之前的补丁合并，不更新版本」。
+**补丁 40 已修订，不改版本号**（仍为 26.12.12.3 / 2700，nb4a VERSION_CODE 637，workflow 不动；同 versionCode 可覆盖安装）。
+补丁集仍为 **53 块**（00a–52）。改动见下方补丁 40 小节：复测前等第一轮 `TestInstance` 全部关闭（≤8 s）再等 2000 ms、
+复测默认串行（用户已设 >1 仍照用）、复测单次超时 `max(5000, min(2×t, t+5000))`、偶发失败 800 ms 后每节点再试一次（最多 2 次，
+只落库最终结果）、逐次 trace 记录所用超时与等待实例关闭时长。说明文字不含这些数字，四份 locale 字符串未改。
+
+- formal HEAD `214f001d`（`e9060112` 之上 1 个提交，快进推送）。
+- **重放校验**：全新 v26.12.12（`2febdba1`）按 00a → … → 39 → 40（修订版）→ 41 → … → 52 逐块 `git apply`，**53 块全部干净贴上**；
+  41–52 无需重新生成（只有 45 动 ConfigurationFragment，未碰复测代码）。重放树与 formal `214f001d` 仅差已知 10 个非代码文件。
+- **CI**：Formal Artifact Only run **52479473254**（head `214f001d`）一次通过（含 `app:testPreviewDebugUnitTest`，测试源 @Test 605 个）。
+- **APK**：artifact `MyBox-26.12.12.3-arm64-v8a`（id `18127032324`），26,548,313 字节，SHA256
+  `0d2e9c804ee1e6950ce8cc3add682ccd4283cbfee23501bc1591cafa9de819d4`（与 CI sha256sums.txt 一致）；manifest versionName 26.12.12.3、versionCode 2700、package com.ownbox.fork。
+- 未真机测试。
+
 ## v26.12.12.2（2026-12-24）：URL 测试失败自动复测与设置项
 
 用户提出把「复测和保护自定义做成一个设置写进连通性测试的设置里」，并确认「开始吧」。
@@ -1628,33 +1644,43 @@ URL 测速却恒「不可用」。
 
 ---
 
-## 40-url-test-auto-retry.patch（正式版新增 26.12.12.2，最终版 2699：URL 测试失败自动复测与设置项）
+## 40-url-test-auto-retry.patch（正式版新增 26.12.12.2，最终版 2699，26.12.12.3/2700 修订：URL 测试失败自动复测与设置项）
 
-15 个文件，+1009 / -80（版本号不更新，无身份文件改动；nb4a.properties 的 26.12.12.2 / 636 与
-workflow 2699 只在 formal）。来源：formal 提交 `4d64c1c1`（2698 首版）+ `f1a1e794`（2699 改进），
-两次迭代合并为一块，本节与补丁文件只记 2699 最终形态（同补丁 30 的做法）。连通性测试设置对话框
-新增「失败自动重试」区（开关默认开；并发默认 2；最多默认 10，0=不限、超过只重试前 N 个；失败
-占比默认 30，0/100=不限；附三条说明文字），`urlTest()` 第一轮行为不变，仅对 status==3 且
-`isTransientUrlTestError` 判为偶发的失败，按 `planUrlTestRetry` 决策、`orderUrlTestRetryCandidates`
-排序取前 N 个，等待 1500 ms 后低并发第二轮复测；两轮共用 `runBatchUrlTest`；复测进度独立计数。
+17 个文件，+1163 / -83（版本号不更新，无身份文件改动）。来源：formal 提交 `4d64c1c1`（2698 首版）+
+`f1a1e794`（2699 改进）+ `214f001d`（2700 修订，不改版本号），三次迭代合并为一块，本节与补丁文件只记
+最终形态（同补丁 30 的做法）。连通性测试设置对话框新增「失败自动重试」区（开关默认开；并发默认 **1**；
+最多默认 10，0=不限、超过只重试前 N 个；失败占比默认 30，0/100=不限；附三条说明文字），`urlTest()`
+第一轮行为不变，仅对 status==3 且 `isTransientUrlTestError` 判为偶发的失败，按 `planUrlTestRetry` 决策、
+`orderUrlTestRetryCandidates` 排序取前 N 个；复测前先等第一轮所有 `TestInstance` 关闭（`TestInstance.liveCount`
+归零，每 100 ms 轮询，最多 8 s，可取消），再等 **2000 ms**；复测默认串行，单次请求超时用
+`urlTestRetryTimeoutMillis(timeout) = max(5000, min(2×timeout, timeout+5000))`（`UrlTest` 新增 `timeoutOverride`，
+`totalTimeoutMillis` 同步用它）；复测中节点再次偶发失败时等 800 ms 立即再试一次（每节点最多 2 次，只落库最终结果）；
+每次复测尝试写 trace（所用超时、等待实例关闭的时长、剩余实例数）。两轮共用 `runBatchUrlTest`；复测进度独立计数。
+
+2700 修订缘由：用户反馈组内测试后复测的节点仍超时，但随后单独测同一节点正常。代码路径相同（都走
+`UrlTest.doTest → TestInstance`），差别在条件：第一轮超时的实例在外层 `withTimeoutOrNull` 放弃后仍在后台
+`close()`（`suspendCoroutine` 不可取消），原先 1500 ms 后以并发 2、同样超时立刻复测，与这些未关闭的隔离 box
+抢资源；单测则在空闲内核上独自运行。
 
 | 文件 | + / - | 说明 |
 |---|---|---|
 | app/src/main/java/io/nekohasekai/sagernet/Constants.kt | +4 / -0 | 4 个 DataStore key：`connectionTestRetryEnabled` / `Concurrent` / `MaxCount` / `FailPercent` |
 | app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | +12 / -0 | 4 个 typed 属性，默认值读 `test_settings_defaults.xml` 资源 |
-| app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt | +221 / -80 | `TestDialog` 抽出 `profileLine`，`beginRetry(queuedIds)`（入队节点 `order.record(id,0,0)` 回待测区、进度「重试 0 / y」）/ `updateRetry`（进度与通知 0..y）；新增共用 `runBatchUrlTest`（两轮同一测试/落库/小组件/postUpdate 路径，第一轮 trace 日志不变）；`urlTest()` 记录本轮前延迟与原顺序、只收偶发 status 3 候补、排序取前 N、内存置 status 0 + postUpdate、可取消 `delay(RETRY_DELAY_MS)`、`min(并发, N)` 复测同一 `targetUrl` |
+| app/src/main/java/io/nekohasekai/sagernet/bg/proto/TestInstance.kt | +11 / -2 | 伴生 `liveInstances`（`doTest` 启动时 +1，`finally` 中 `close()` 完成后 -1），公开 `TestInstance.liveCount`；close trace 带剩余实例数 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/proto/UrlTest.kt | +3 / -1 | 构造参数 `timeoutOverride: Int? = null`，`timeout` 公开并优先用覆盖值，`totalTimeoutMillis` 随之变长 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt | +261 / -80 | `TestDialog` 抽出 `profileLine`，`beginRetry(queuedIds)`（入队节点 `order.record(id,0,0)` 回待测区、进度「重试 0 / y」）/ `updateRetry`（进度与通知 0..y）；新增共用 `runBatchUrlTest`（两轮同一测试/落库/小组件/postUpdate 路径，第一轮 trace 日志不变）；`urlTest()` 记录本轮前延迟与原顺序、只收偶发 status 3 候补、排序取前 N、内存置 status 0 + postUpdate、可取消 `delay(RETRY_DELAY_MS)`、等第一轮 `TestInstance.liveCount` 归零（100 ms 轮询、8 s 上限）后可取消 `delay(RETRY_DELAY_MS)`、`min(并发, N)` 以 `UrlTest(targetUrl, service, retryTimeout)` 复测同一 `targetUrl`；`runBatchUrlTest` 增 `maxAttempts`/`liveWaitMs`，复测偶发失败等 800 ms 再试一次、只落库最终结果、逐次 trace |
 | app/src/main/java/io/nekohasekai/sagernet/ui/LiveLatencyOrder.kt | +5 / -0 | `record` 遇 status 0 移除结果（回到 pending），排队复测的节点不沉底 |
-| app/src/main/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicy.kt | +147 / -0 | 纯函数策略：默认常量（含 `RETRY_DELAY_MS` 1500）、`normalizeUrlTestRetry*` 非法值回退、`isTransientUrlTestError`（永久标记优先，未知按偶发）、`UrlTestRetryCandidate` + `orderUrlTestRetryCandidates`、`planUrlTestRetry`（关闭/空/全失败/失败数>5 且占比超限跳过，≤5 免占比；`retryCount = min(候补, N)`） |
+| app/src/main/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicy.kt | +181 / -0 | 纯函数策略：默认常量（`CONCURRENT` 1、`RETRY_DELAY_MS` 2000、`INSTANCE_DRAIN_POLL_MS` 100 / `INSTANCE_DRAIN_MAX_WAIT_MS` 8000、`RETRY_TIMEOUT_MIN_MS` 5000、`MAX_ATTEMPTS_PER_NODE` 2、`SECOND_ATTEMPT_DELAY_MS` 800）、`urlTestRetryTimeoutMillis`、`shouldRetryAttemptAgain`、`normalizeUrlTestRetry*` 非法值回退、`isTransientUrlTestError`（永久标记优先，未知按偶发）、`UrlTestRetryCandidate` + `orderUrlTestRetryCandidates`、`planUrlTestRetry`（关闭/空/全失败/失败数>5 且占比超限跳过，≤5 免占比；`retryCount = min(候补, N)`） |
 | app/src/main/java/moe/matsuri/nb4a/ui/UrlTestPreference.kt | +43 / -0 | 绑定/保存复测开关与 3 个数字项；关闭开关时禁用并变灰数字项 |
 | app/src/main/res/layout/layout_urltest_preference_dialog.xml | +134 / -0 | 新增 `retry_layout`（默认 gone，避免影响共用该布局的 `LinkOrContentPreference`）、`switch_retry_enabled`、`retry_scope_note`、3 个数字输入框、`retry_max_count_hint` / `retry_fail_percent_hint` |
 | app/src/main/res/values/strings.xml | +9 / -0 | `connection_test_retry_{section,enabled,concurrent,max_count,fail_percent,progress,max_count_hint,fail_percent_hint,scope_note}` 英文 |
 | app/src/main/res/values-zh-rCN/strings.xml | +9 / -0 | 同上简体中文（「重试」） |
 | app/src/main/res/values-zh-rTW/strings.xml | +9 / -0 | 同上繁体中文（「重試」，保持 CRLF） |
 | app/src/main/res/values-zh-rHK/strings.xml | +9 / -0 | 同上繁体中文（香港） |
-| app/src/main/res/values/test_settings_defaults.xml | +4 / -0 | `default_connection_test_retry_*` = true / 2 / 10 / 30 |
+| app/src/main/res/values/test_settings_defaults.xml | +4 / -0 | `default_connection_test_retry_*` = true / 1 / 10 / 30 |
 | app/src/test/java/io/nekohasekai/sagernet/ui/LiveLatencyOrderTest.kt | +12 / -0 | 新增 1 用例：status 0 回到待测区、复测成功后前移 |
-| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicyTest.kt | +197 / -0 | 17 个纯函数单测（决策边界、只复测前 N、占比上限优先、偶发/永久分类、未知按偶发、候补排序、延迟常量、非法设置回退） |
-| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt | +194 / -0 | 6 个契约测试（默认资源、布局 ID 与默认隐藏、DataStore/配置页接线与偶发分类/前 N/延迟位置、共用测试路径、复测独立进度与 pending、四份 locale 字符串） |
+| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicyTest.kt | +234 / -0 | 21 个纯函数单测（决策边界、只复测前 N、占比上限优先、偶发/永久分类、未知按偶发、候补排序、延迟/等待实例常量、默认串行、复测超时公式、第二次尝试条件、非法设置回退） |
+| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt | +223 / -0 | 7 个契约测试（默认资源、布局 ID 与默认隐藏、DataStore/配置页接线与偶发分类/前 N/等实例关闭在延迟前/复测超时与第二次尝试、TestInstance 计数在 close 后递减与 UrlTest 超时覆盖、共用测试路径、复测独立进度与 pending、四份 locale 字符串） |
 
 ---
 
