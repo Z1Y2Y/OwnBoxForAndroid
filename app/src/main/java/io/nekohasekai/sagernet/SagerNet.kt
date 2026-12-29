@@ -30,6 +30,7 @@ import io.nekohasekai.sagernet.ui.MainActivity
 import io.nekohasekai.sagernet.utils.*
 import kotlinx.coroutines.DEBUG_PROPERTY_NAME
 import kotlinx.coroutines.DEBUG_PROPERTY_VALUE_ON
+import kotlinx.coroutines.Job
 import libcore.Libcore
 import moe.matsuri.nb4a.NativeInterface
 import moe.matsuri.nb4a.net.LocalResolverImpl
@@ -53,6 +54,80 @@ class SagerNet : Application(),
     val process: String = JavaUtil.getProcessName()
     private val isMainProcess = process == BuildConfig.APPLICATION_ID
     val isBgProcess = process.endsWith(":bg")
+
+    private val mainProcessNetworkKey = Any()
+    private val mainNetworkToggleMutex = kotlinx.coroutines.sync.Mutex()
+    private var startedActivityCount = 0
+    @Volatile
+    private var mainNetworkDesired = false
+    private var mainNetworkStopJob: Job? = null
+
+    private fun scheduleMainNetworkListener(active: Boolean) {
+        if (active) {
+            mainNetworkStopJob?.cancel()
+            mainNetworkStopJob = null
+            synchronized(this@SagerNet) {
+                if (mainNetworkDesired) return
+                mainNetworkDesired = true
+            }
+            runOnDefaultDispatcher {
+                mainNetworkToggleMutex.lock()
+                try {
+                    if (mainNetworkDesired) {
+                        DefaultNetworkListener.start(mainProcessNetworkKey) {
+                            underlyingNetwork = it
+                        }
+                    }
+                } finally {
+                    mainNetworkToggleMutex.unlock()
+                }
+            }
+        } else {
+            mainNetworkStopJob?.cancel()
+            mainNetworkStopJob = runOnDefaultDispatcher {
+                kotlinx.coroutines.delay(2_000L)
+                mainNetworkToggleMutex.lock()
+                try {
+                    val shouldStop = synchronized(this@SagerNet) {
+                        if (mainNetworkDesired && startedActivityCount == 0) {
+                            mainNetworkDesired = false
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldStop) {
+                        DefaultNetworkListener.stop(mainProcessNetworkKey)
+                    }
+                } finally {
+                    mainNetworkToggleMutex.unlock()
+                }
+            }
+        }
+    }
+
+    private fun registerMainNetworkLifecycle() {
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) {}
+            override fun onActivityStarted(activity: Activity) {
+                synchronized(this@SagerNet) { startedActivityCount++ }
+                scheduleMainNetworkListener(active = true)
+            }
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {
+                val count = synchronized(this@SagerNet) {
+                    startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
+                    startedActivityCount
+                }
+                if (count == 0) {
+                    scheduleMainNetworkListener(active = false)
+                }
+            }
+            override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -98,8 +173,7 @@ class SagerNet : Application(),
             if (isBgProcess) {
                 // 常驻注册默认网络监听：预热 DefaultNetworkListener 的 network 缓存，
                 // 使本进程 box 的接口监视器 Start 即同步拿到默认接口
-                // （主进程已在下方 isMainProcess 分支做同样的事；
-                //  竞态背景见 NativeInterface.startDefaultInterfaceMonitor 批注）。
+                // （竞态背景见 NativeInterface.startDefaultInterfaceMonitor 批注）。
                 runOnDefaultDispatcher {
                     DefaultNetworkListener.start(this@SagerNet) {
                         underlyingNetwork = it
@@ -128,6 +202,7 @@ class SagerNet : Application(),
             }
             AppLocale.apply()
             AppIconManager.init(this)
+            registerMainNetworkLifecycle()
             runOnDefaultDispatcher {
                 runCatching {
                     // Reconcile only a now-missing ID after interruption between
@@ -135,10 +210,6 @@ class SagerNet : Application(),
                     DataStore.clearRemovedSelection(DataStore.selectedProxy)
                     DataStore.migrateProfilesOnAppUpdate()
                 }.onFailure { Logs.w(it) }
-
-                DefaultNetworkListener.start(this) {
-                    underlyingNetwork = it
-                }
 
                 updateNotificationChannels()
                 runCatching {

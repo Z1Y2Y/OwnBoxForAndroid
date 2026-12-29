@@ -25,6 +25,13 @@ object PackageCache {
     lateinit var installedPluginPackages: Map<String, PackageInfo>
     lateinit var installedApps: Map<String, ApplicationInfo>
     lateinit var packageMap: Map<String, Int>
+    private val stale = AtomicBoolean(false)
+    private val reloadLock = Any()
+    private val bgReloadLock = Any()
+    private var bgReloadJob: kotlinx.coroutines.Job? = null
+
+    internal fun isStale(): Boolean = stale.get()
+
     val uidMap = HashMap<Int, HashSet<String>>()
     val loaded = Mutex(true)
     var registerd = AtomicBoolean(false)
@@ -34,70 +41,84 @@ object PackageCache {
         if (registerd.getAndSet(true)) return
         reload()
         app.listenForPackageChanges(false) {
-            reload()
             labelCache.clear()
+            if (SagerNet.application.isBgProcess) {
+                synchronized(bgReloadLock) {
+                    bgReloadJob?.cancel()
+                    bgReloadJob = io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher {
+                        kotlinx.coroutines.delay(2_000L)
+                        reload()
+                    }
+                }
+            } else {
+                // Defer full PackageManager scans until the main process actually needs fresh package info.
+                stale.set(true)
+            }
         }
         loaded.unlock()
     }
 
     @SuppressLint("InlinedApi")
     fun reload() {
-        val installed = if (SagerNet.application.isBgProcess) {
-            installedPackages = emptyMap()
-            installedPluginPackages = emptyMap()
-            try {
-                app.packageManager.getInstalledApplications(0)
-            } catch (t: Throwable) {
-                Logs.e(t)
-                emptyList()
-            }
-        } else {
-            val rawPackageInfo = try {
-                app.packageManager.getInstalledPackages(
-                    PackageManager.MATCH_UNINSTALLED_PACKAGES
-                            or PackageManager.GET_PERMISSIONS
-                            or PackageManager.GET_PROVIDERS
-                            or PackageManager.GET_META_DATA
-                )
-            } catch (t: Throwable) {
-                Logs.e(t)
-                try {
-                    app.packageManager.getInstalledPackages(0)
-                } catch (t2: Throwable) {
-                    Logs.e(t2)
-                    emptyList()
-                }
-            }
-
-            installedPackages = rawPackageInfo.filter {
-                when (it.packageName) {
-                    "android" -> true
-                    else -> it.requestedPermissions?.contains(Manifest.permission.INTERNET) == true
-                }
-            }.associateBy { it.packageName }
-
-            installedPluginPackages = rawPackageInfo.filter {
-                Plugins.isExe(it)
-            }.associateBy { it.packageName }
-
-            try {
-                app.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
-            } catch (t: Throwable) {
-                Logs.e(t)
+        synchronized(reloadLock) {
+            stale.set(false)
+            val installed = if (SagerNet.application.isBgProcess) {
+                installedPackages = emptyMap()
+                installedPluginPackages = emptyMap()
                 try {
                     app.packageManager.getInstalledApplications(0)
-                } catch (t2: Throwable) {
-                    Logs.e(t2)
+                } catch (t: Throwable) {
+                    Logs.e(t)
                     emptyList()
                 }
+            } else {
+                val rawPackageInfo = try {
+                    app.packageManager.getInstalledPackages(
+                        PackageManager.MATCH_UNINSTALLED_PACKAGES
+                                or PackageManager.GET_PERMISSIONS
+                                or PackageManager.GET_PROVIDERS
+                                or PackageManager.GET_META_DATA
+                    )
+                } catch (t: Throwable) {
+                    Logs.e(t)
+                    try {
+                        app.packageManager.getInstalledPackages(0)
+                    } catch (t2: Throwable) {
+                        Logs.e(t2)
+                        emptyList()
+                    }
+                }
+
+                installedPackages = rawPackageInfo.filter {
+                    when (it.packageName) {
+                        "android" -> true
+                        else -> it.requestedPermissions?.contains(Manifest.permission.INTERNET) == true
+                    }
+                }.associateBy { it.packageName }
+
+                installedPluginPackages = rawPackageInfo.filter {
+                    Plugins.isExe(it)
+                }.associateBy { it.packageName }
+
+                try {
+                    app.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+                } catch (t: Throwable) {
+                    Logs.e(t)
+                    try {
+                        app.packageManager.getInstalledApplications(0)
+                    } catch (t2: Throwable) {
+                        Logs.e(t2)
+                        emptyList()
+                    }
+                }
             }
-        }
-        installedApps = installed.associateBy { it.packageName }
-        packageMap = installed.associate { it.packageName to it.uid }
-        uidMap.clear()
-        for (info in installed) {
-            val uid = info.uid
-            uidMap.getOrPut(uid) { HashSet() }.add(info.packageName)
+            installedApps = installed.associateBy { it.packageName }
+            packageMap = installed.associate { it.packageName to it.uid }
+            uidMap.clear()
+            for (info in installed) {
+                val uid = info.uid
+                uidMap.getOrPut(uid) { HashSet() }.add(info.packageName)
+            }
         }
     }
 
@@ -106,6 +127,11 @@ object PackageCache {
 
     fun awaitLoadSync() {
         if (::packageMap.isInitialized) {
+            if (stale.get()) {
+                synchronized(reloadLock) {
+                    if (stale.get()) reload()
+                }
+            }
             return
         }
         if (!registerd.get()) {
@@ -127,6 +153,11 @@ object PackageCache {
                 loaded.withLock {
                     // just await
                 }
+            }
+        }
+        if (stale.get()) {
+            synchronized(reloadLock) {
+                if (stale.get()) reload()
             }
         }
     }

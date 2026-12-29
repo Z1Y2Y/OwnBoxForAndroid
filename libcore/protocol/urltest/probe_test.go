@@ -183,3 +183,26 @@ func TestCancelledBatchDoesNotModifyOutboundHistory(t *testing.T) {
 		t.Fatalf("cancelled measurement changed outbound history: got %#v, want delay 123ms", got)
 	}
 }
+
+type countingProbeOutbound struct {
+	*testMockOutbound
+	dials atomic.Int32
+}
+
+func (o *countingProbeOutbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	o.dials.Add(1)
+	return (&net.Dialer{}).DialContext(ctx, network, destination.String())
+}
+
+func TestProbeOutboundSkipsFallbackWhenContextCanceled(t *testing.T) {
+	ob := &countingProbeOutbound{testMockOutbound: newTestOutbound("m-cancel")}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := ProbeOutbound(ctx, ob, "http://127.0.0.1:1/generate_204", 3*time.Second); err == nil {
+		t.Fatalf("expected error on canceled context")
+	}
+	if dials := ob.dials.Load(); dials > 1 {
+		t.Fatalf("expected canceled ProbeOutbound not to dial fallback URL, got %d dials", dials)
+	}
+}

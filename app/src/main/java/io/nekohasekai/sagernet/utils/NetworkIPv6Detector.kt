@@ -155,9 +155,15 @@ object NetworkIPv6Detector {
             ?: NetworkIpCapabilities(hasIPv4 = true, hasPublicIPv6 = false)
     }
 
+    @Volatile
+    private var lastSyncedPublicIPv6: Boolean? = null
+
     fun syncToCore(lp: LinkProperties? = null): NetworkIpCapabilities {
         val caps = if (lp != null) inspectLinkProperties(lp) else inspectDefaultPhysicalNetwork()
-        runCatching { Libcore.setDirectNetworkIPv6Available(caps.hasPublicIPv6) }
+        if (lastSyncedPublicIPv6 != caps.hasPublicIPv6) {
+            runCatching { Libcore.setDirectNetworkIPv6Available(caps.hasPublicIPv6) }
+                .onSuccess { lastSyncedPublicIPv6 = caps.hasPublicIPv6 }
+        }
         return caps
     }
 }

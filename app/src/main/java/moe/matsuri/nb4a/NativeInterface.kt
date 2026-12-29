@@ -458,9 +458,7 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
                         data.notification?.refresh(newTitle)
                         ProfileManager.postUpdate(id, true)
                         activeProfile.let { ProfileManager.postUpdate(it.id, true) }
-                        data.binder.broadcast { b ->
-                            b.cbSelectorUpdate(activeProfile.id)
-                        }
+                        data.binder.broadcastSelectorUpdate(activeProfile.id)
                     }
                     return@runOnDefaultDispatcher
                 }
@@ -479,9 +477,7 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
                 }
                 DataStore.currentProfile = id
                 // post binder
-                data.binder.broadcast { b ->
-                    b.cbSelectorUpdate(id)
-                }
+                data.binder.broadcastSelectorUpdate(id)
             }
         }
     }

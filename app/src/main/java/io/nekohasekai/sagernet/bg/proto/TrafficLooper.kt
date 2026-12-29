@@ -34,9 +34,18 @@ class TrafficLooper
     private var job: Job? = null
     private var lastSpeedSnapshot: SpeedDisplayData? = null
     private var wakeupSignal: CompletableDeferred<Unit>? = null
+    // Patch 53: one wake-lock setting per session; performance mode is pushed
+    // by SWITCH_PERFORMANCE_MODE instead of being read on every tick.
+    private val wakeLockEnabled = DataStore.acquireWakeLock
+    @Volatile
+    private var performanceModeCached = DataStore.performancePriorityMode
 
     fun triggerWakeup() {
         wakeupSignal?.complete(Unit)
+    }
+
+    fun updatePerformanceMode(enabled: Boolean) {
+        performanceModeCached = enabled
     }
 
     suspend fun postLastSnapshotSpeed() {
@@ -263,7 +272,7 @@ class TrafficLooper
                 TrafficDataBatch(ArrayList(it))
             }
             data.binder.broadcast { callback ->
-                if (data.binder.callbackIdMap[callback] ==
+                if (data.binder.callbackIdOf(callback) ==
                     SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
                 ) {
                     batches.forEach { callback.cbTrafficUpdate(it) }
@@ -291,11 +300,19 @@ class TrafficLooper
         val prevProfileBytes = HashMap<Long, Pair<Long, Long>>()
         val profileMetaCache = HashMap<Long, Pair<String, String>>()
         var lastAppDrainMs = 0L
+        // Patch 53: wake-lock tiered saving. Without "acquire wake lock" the
+        // app-traffic drain, stats flush and profile persist run less often.
+        val appDrainIntervalMs = if (wakeLockEnabled) 5_000L else 15_000L
+        val statsFlushIntervalMs = if (wakeLockEnabled) 30_000L else 60_000L
+        val profileFlushIntervalMs = if (wakeLockEnabled) 10_000L else 30_000L
+        var lastSeenMainRx = 0L
+        var lastSeenMainTx = 0L
+        var lastSeenBypassRx = 0L
+        var lastSeenBypassTx = 0L
+        var lastActiveTraffic = true
 
         while (currentCoroutineContext().isActive) {
-            val isForegroundUI = data.binder.callbackIdMap.containsValue(
-                SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
-            )
+            val isForegroundUI = data.binder.hasForegroundCallback()
             val becameForeground = isForegroundUI && !lastForegroundUI
             lastForegroundUI = isForegroundUI
             val isInteractive = SagerNet.power.isInteractive
@@ -319,6 +336,11 @@ class TrafficLooper
                     prevMainTx = 0L
                     prevBypassRx = 0L
                     prevBypassTx = 0L
+                    lastSeenMainRx = 0L
+                    lastSeenMainTx = 0L
+                    lastSeenBypassRx = 0L
+                    lastSeenBypassTx = 0L
+                    lastActiveTraffic = true
                     prevProfileBytes.clear()
                     idMap.clear()
                     tagMap.clear()
@@ -413,13 +435,28 @@ class TrafficLooper
 
                 // Periodic DB persistence (every 10s)
                 val now = System.currentTimeMillis()
-                LiveStatsRecorder.record(
-                    proxyDown = mainRxRate,
-                    proxyUp = mainTxRate,
-                    directDown = itemBypass.rxRate,
-                    directUp = itemBypass.txRate,
-                    box = proxy.box,
-                )
+                val seenBypassRx = itemBypass.rx
+                val seenBypassTx = itemBypass.tx
+                val hasAnyByteDelta = mainRx > lastSeenMainRx || mainTx > lastSeenMainTx ||
+                    seenBypassRx > lastSeenBypassRx || seenBypassTx > lastSeenBypassTx
+                lastSeenMainRx = mainRx
+                lastSeenMainTx = mainTx
+                lastSeenBypassRx = seenBypassRx
+                lastSeenBypassTx = seenBypassTx
+                val hasActiveRate = mainRxRate > 0L || mainTxRate > 0L ||
+                    itemBypass.rxRate > 0L || itemBypass.txRate > 0L
+                lastActiveTraffic = hasActiveRate || hasAnyByteDelta
+                // Patch 53: skip the core memory/connection queries for the live
+                // chart while the screen is off and nothing is flowing.
+                if (isInteractive || isForegroundUI || lastActiveTraffic) {
+                    LiveStatsRecorder.record(
+                        proxyDown = mainRxRate,
+                        proxyUp = mainTxRate,
+                        directDown = itemBypass.rxRate,
+                        directUp = itemBypass.txRate,
+                        box = proxy.box,
+                    )
+                }
 
                 val dProxyRx = if (mainRx >= prevMainRx) mainRx - prevMainRx else 0L
                 val dProxyTx = if (mainTx >= prevMainTx) mainTx - prevMainTx else 0L
@@ -498,7 +535,7 @@ class TrafficLooper
                     }
                 }
 
-                if (now - lastAppDrainMs >= 5_000L) {
+                if (now - lastAppDrainMs >= appDrainIntervalMs) {
                     lastAppDrainMs = now
                     runCatching {
                         proxy.box.drainAppTrafficDeltaJSON()
@@ -506,9 +543,9 @@ class TrafficLooper
                         TrafficStatsRecorder.recordAppDeltasJson(json)
                     }
                 }
-                TrafficStatsRecorder.flushToDb(force = false)
+                TrafficStatsRecorder.flushToDb(force = false, intervalMs = statsFlushIntervalMs)
 
-                if (profileTrafficStatistics && now - lastFlushTime >= 10_000L) {
+                if (profileTrafficStatistics && now - lastFlushTime >= profileFlushIntervalMs) {
                     lastFlushTime = now
                     idMap.forEach { (id, item) ->
                         if (id > 0L && (item.rx != item.lastSavedRx || item.tx != item.lastSavedTx)) {
@@ -550,13 +587,9 @@ class TrafficLooper
                     transmittingIds = transmittingIds,
                     routeTrafficTotals = routeTrafficTotals,
                 )
-                if (data.state == BaseService.State.Connected
-                    && data.binder.callbackIdMap.containsValue(
-                        SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
-                    )
-                ) {
+                if (data.state == BaseService.State.Connected && data.binder.hasForegroundCallback()) {
                     data.binder.broadcast { callback ->
-                        if (data.binder.callbackIdMap[callback] ==
+                        if (data.binder.callbackIdOf(callback) ==
                             SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
                         ) {
                             callback.cbSpeedUpdate(loopSnapshot.speed)
@@ -582,9 +615,7 @@ class TrafficLooper
                     val newTitle = ActiveOutboundTracker.formatNotificationTitle(proxy.profile)
                     proxy.displayProfileName = newTitle
                     data.notification?.refresh(newTitle)
-                    data.binder.broadcast { cb ->
-                        cb.cbSelectorUpdate(proxy.profile.id)
-                    }
+                    data.binder.broadcastSelectorUpdate(proxy.profile.id)
                 }
                 loopSnapshot
             }
@@ -613,11 +644,22 @@ class TrafficLooper
             // Avoid periodic forced GC which causes CPU page faults and prevents deep sleep.
             // When screen is off, suspend polling up to 5 minutes to let SoC enter Doze/C-states;
             // when screen turns on, triggerWakeup() wakes this coroutine immediately.
+            // Patch 53: without the wake lock, a live notification backs off to 15 s
+            // while no traffic flows and the no-notification background tier is 30 s.
+            val performance = performanceModeCached
             val nextDelay = when {
                 isForegroundUI -> baseDelayMs
-                !isInteractive -> if (DataStore.performancePriorityMode) 60000L else 300000L
-                data.notification?.listenPostSpeed == true -> if (DataStore.performancePriorityMode) 3000L else 6000L
-                else -> if (DataStore.performancePriorityMode) 5000L else 15000L
+                !isInteractive -> if (performance) 60000L else 300000L
+                data.notification?.listenPostSpeed == true -> when {
+                    performance -> 3000L
+                    wakeLockEnabled || lastActiveTraffic -> 6000L
+                    else -> 15000L
+                }
+                else -> when {
+                    performance -> 5000L
+                    wakeLockEnabled -> 15000L
+                    else -> 30000L
+                }
             }
             lastDelayMs = nextDelay
             withTimeoutOrNull(nextDelay) {

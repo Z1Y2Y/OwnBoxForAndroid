@@ -60,6 +60,13 @@ func probeOutboundWithFallback(parentCtx context.Context, detour adapter.Outboun
 		return delay, nil
 	}
 
+	// 备选地址重试（若上下文已取消则跳过，避免无效拨号）
+	if parentCtx.Err() != nil {
+		if err != nil {
+			return 0, err
+		}
+		return 0, parentCtx.Err()
+	}
 	fbDelay, fbErr := probeSingleURL(parentCtx, detour, fallbackLink, fallbackTimeout)
 	if fbErr == nil && fbDelay > 0 {
 		return fbDelay, nil
@@ -70,6 +77,8 @@ func probeOutboundWithFallback(parentCtx context.Context, detour adapter.Outboun
 	}
 	return 0, fbErr
 }
+
+var probeTLSSessionCache = tls.NewLRUClientSessionCache(64)
 
 func probeSingleURL(parentCtx context.Context, detour adapter.Outbound, link string, timeout time.Duration) (uint16, error) {
 	linkURL, err := url.Parse(link)
@@ -97,8 +106,9 @@ func probeSingleURL(parentCtx context.Context, detour adapter.Outbound, link str
 			return detour.DialContext(dialCtx, network, M.ParseSocksaddr(addr))
 		},
 		TLSClientConfig: &tls.Config{
-			ServerName: hostname,
-			NextProtos: []string{"h2", "http/1.1"},
+			ServerName:         hostname,
+			NextProtos:         []string{"h2", "http/1.1"},
+			ClientSessionCache: probeTLSSessionCache,
 		},
 		ForceAttemptHTTP2: true,
 		DisableKeepAlives: false,
