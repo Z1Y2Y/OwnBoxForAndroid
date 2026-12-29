@@ -1,0 +1,2750 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt b/app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt
+index f6d6da2c..446b3db5 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt
+@@ -30,6 +30,7 @@ import io.nekohasekai.sagernet.ui.MainActivity
+ import io.nekohasekai.sagernet.utils.*
+ import kotlinx.coroutines.DEBUG_PROPERTY_NAME
+ import kotlinx.coroutines.DEBUG_PROPERTY_VALUE_ON
++import kotlinx.coroutines.Job
+ import libcore.Libcore
+ import moe.matsuri.nb4a.NativeInterface
+ import moe.matsuri.nb4a.net.LocalResolverImpl
+@@ -54,6 +55,80 @@ class SagerNet : Application(),
+     private val isMainProcess = process == BuildConfig.APPLICATION_ID
+     val isBgProcess = process.endsWith(":bg")
+ 
++    private val mainProcessNetworkKey = Any()
++    private val mainNetworkToggleMutex = kotlinx.coroutines.sync.Mutex()
++    private var startedActivityCount = 0
++    @Volatile
++    private var mainNetworkDesired = false
++    private var mainNetworkStopJob: Job? = null
++
++    private fun scheduleMainNetworkListener(active: Boolean) {
++        if (active) {
++            mainNetworkStopJob?.cancel()
++            mainNetworkStopJob = null
++            synchronized(this@SagerNet) {
++                if (mainNetworkDesired) return
++                mainNetworkDesired = true
++            }
++            runOnDefaultDispatcher {
++                mainNetworkToggleMutex.lock()
++                try {
++                    if (mainNetworkDesired) {
++                        DefaultNetworkListener.start(mainProcessNetworkKey) {
++                            underlyingNetwork = it
++                        }
++                    }
++                } finally {
++                    mainNetworkToggleMutex.unlock()
++                }
++            }
++        } else {
++            mainNetworkStopJob?.cancel()
++            mainNetworkStopJob = runOnDefaultDispatcher {
++                kotlinx.coroutines.delay(2_000L)
++                mainNetworkToggleMutex.lock()
++                try {
++                    val shouldStop = synchronized(this@SagerNet) {
++                        if (mainNetworkDesired && startedActivityCount == 0) {
++                            mainNetworkDesired = false
++                            true
++                        } else {
++                            false
++                        }
++                    }
++                    if (shouldStop) {
++                        DefaultNetworkListener.stop(mainProcessNetworkKey)
++                    }
++                } finally {
++                    mainNetworkToggleMutex.unlock()
++                }
++            }
++        }
++    }
++
++    private fun registerMainNetworkLifecycle() {
++        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
++            override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) {}
++            override fun onActivityStarted(activity: Activity) {
++                synchronized(this@SagerNet) { startedActivityCount++ }
++                scheduleMainNetworkListener(active = true)
++            }
++            override fun onActivityResumed(activity: Activity) {}
++            override fun onActivityPaused(activity: Activity) {}
++            override fun onActivityStopped(activity: Activity) {
++                val count = synchronized(this@SagerNet) {
++                    startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
++                    startedActivityCount
++                }
++                if (count == 0) {
++                    scheduleMainNetworkListener(active = false)
++                }
++            }
++            override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) {}
++            override fun onActivityDestroyed(activity: Activity) {}
++        })
++    }
++
+     override fun onCreate() {
+         super.onCreate()
+ 
+@@ -98,8 +173,7 @@ class SagerNet : Application(),
+             if (isBgProcess) {
+                 // 常驻注册默认网络监听：预热 DefaultNetworkListener 的 network 缓存，
+                 // 使本进程 box 的接口监视器 Start 即同步拿到默认接口
+-                // （主进程已在下方 isMainProcess 分支做同样的事；
+-                //  竞态背景见 NativeInterface.startDefaultInterfaceMonitor 批注）。
++                // （竞态背景见 NativeInterface.startDefaultInterfaceMonitor 批注）。
+                 runOnDefaultDispatcher {
+                     DefaultNetworkListener.start(this@SagerNet) {
+                         underlyingNetwork = it
+@@ -128,6 +202,7 @@ class SagerNet : Application(),
+             }
+             AppLocale.apply()
+             AppIconManager.init(this)
++            registerMainNetworkLifecycle()
+             runOnDefaultDispatcher {
+                 runCatching {
+                     // Reconcile only a now-missing ID after interruption between
+@@ -136,10 +211,6 @@ class SagerNet : Application(),
+                     DataStore.migrateProfilesOnAppUpdate()
+                 }.onFailure { Logs.w(it) }
+ 
+-                DefaultNetworkListener.start(this) {
+-                    underlyingNetwork = it
+-                }
+-
+                 updateNotificationChannels()
+                 runCatching {
+                     SubscriptionUpdater.reconfigureUpdater()
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
+index 119daf52..50f6565d 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
+@@ -144,6 +144,7 @@ class BaseService {
+                 Action.SWITCH_PERFORMANCE_MODE -> {
+                     val enabled = DataStore.performancePriorityMode
+                     Logs.i("BaseService: SWITCH_PERFORMANCE_MODE received, enabled=$enabled")
++                    proxy?.looper?.updatePerformanceMode(enabled)
+                     if (!enabled) {
+                         Libcore.forceGc()
+                         System.gc()
+@@ -243,31 +244,44 @@ class BaseService {
+ 
+     class Binder(private var data: Data? = null) : ISagerNetService.Stub(), CoroutineScope,
+         AutoCloseable {
++        private val callbackLock = Any()
++
+         private val callbacks = object : RemoteCallbackList<ISagerNetServiceCallback>() {
+             override fun onCallbackDied(callback: ISagerNetServiceCallback?, cookie: Any?) {
+                 super.onCallbackDied(callback, cookie)
+                 if (callback != null) {
+-                    callbackIdMap.remove(callback)
++                    synchronized(callbackLock) {
++                        callbackIdMap.remove(callback.asBinder())
++                    }
+                 }
+             }
+         }
+ 
+-        val callbackIdMap = ConcurrentHashMap<ISagerNetServiceCallback, Int>()
++        val callbackIdMap = ConcurrentHashMap<IBinder, Int>()
+ 
+         override val coroutineContext = Dispatchers.Main.immediate + Job()
+ 
+         override fun getState(): Int = (data?.state ?: State.Idle).ordinal
+         override fun getProfileName(): String = data?.proxy?.displayProfileName ?: "Idle"
+ 
++        fun hasForegroundCallback(): Boolean =
++            callbackIdMap.containsValue(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND)
++
++        fun callbackIdOf(cb: ISagerNetServiceCallback): Int? =
++            callbackIdMap[cb.asBinder()]
++
+         override fun registerCallback(cb: ISagerNetServiceCallback, id: Int) {
+             if (id == SagerConnection.CONNECTION_ID_RESTART_BG) {
+                 Runtime.getRuntime().exit(0)
+                 return
+             }
+-            if (!callbackIdMap.contains(cb)) {
+-                callbacks.register(cb)
++            val token = cb.asBinder()
++            synchronized(callbackLock) {
++                val isNew = callbackIdMap.put(token, id) == null
++                if (isNew) {
++                    callbacks.register(cb)
++                }
+             }
+-            callbackIdMap[cb] = id
+             if (id == SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND) {
+                 data?.proxy?.looper?.triggerWakeup()
+             }
+@@ -292,9 +306,23 @@ class BaseService {
+             }
+         }
+ 
++        suspend fun broadcastSelectorUpdate(id: Long) {
++            broadcast { cb ->
++                when (callbackIdOf(cb)) {
++                    SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND,
++                    SagerConnection.CONNECTION_ID_TILE,
++                    SagerConnection.CONNECTION_ID_STRATEGY_FOREGROUND,
++                    -> cb.cbSelectorUpdate(id)
++                }
++            }
++        }
++
+         override fun unregisterCallback(cb: ISagerNetServiceCallback) {
+-            callbackIdMap.remove(cb)
+-            callbacks.unregister(cb)
++            val token = cb.asBinder()
++            synchronized(callbackLock) {
++                callbackIdMap.remove(token)
++                callbacks.unregister(cb)
++            }
+         }
+ 
+         override fun resetTraffic(profileIds: LongArray) {
+@@ -758,9 +786,7 @@ class BaseService {
+                                     proxy.looper?.triggerWakeup()
+                                     data.notification?.refresh(newTitle)
+                                     runCatching { io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(SagerNet.application) }
+-                                    data.binder.broadcast { cb ->
+-                                        cb.cbSelectorUpdate(newProfileId)
+-                                    }
++                                    data.binder.broadcastSelectorUpdate(newProfileId)
+                                 }
+                             }
+                             return
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/SagerConnection.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/SagerConnection.kt
+index b8e218e4..74669ea5 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/SagerConnection.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/SagerConnection.kt
+@@ -34,6 +34,7 @@ class SagerConnection(
+         const val CONNECTION_ID_MAIN_ACTIVITY_BACKGROUND = 3
+         const val CONNECTION_ID_RESTART_BG = 4
+         const val CONNECTION_ID_CONNECTIVITY_TEST = 5
++        const val CONNECTION_ID_STRATEGY_FOREGROUND = 6
+ 
+         var restartingApp = false
+     }
+@@ -60,6 +61,7 @@ class SagerConnection(
+ 
+     private var connectionActive = false
+     private var callbackRegistered = false
++    private var lastRegisteredConnectionId: Int? = null
+     private var callback: Callback? = null
+     private val serviceCallback = object : ISagerNetServiceCallback.Stub() {
+ 
+@@ -112,8 +114,13 @@ class SagerConnection(
+ 
+     fun updateConnectionId(id: Int) {
+         connectionId = id
++        val currentService = service
++        if (!callbackRegistered || currentService == null || lastRegisteredConnectionId == id) {
++            return
++        }
+         try {
+-            service?.registerCallback(serviceCallback, id)
++            currentService.registerCallback(serviceCallback, id)
++            lastRegisteredConnectionId = id
+         } catch (e: Exception) {
+             e.printStackTrace()
+         }
+@@ -128,6 +135,7 @@ class SagerConnection(
+             check(!callbackRegistered)
+             service.registerCallback(serviceCallback, connectionId)
+             callbackRegistered = true
++            lastRegisteredConnectionId = connectionId
+         } catch (e: RemoteException) {
+             e.printStackTrace()
+         }
+@@ -144,6 +152,7 @@ class SagerConnection(
+     override fun binderDied() {
+         service = null
+         callbackRegistered = false
++        lastRegisteredConnectionId = null
+         if (!restartingApp) {
+             callback?.also { runOnMainDispatcher { it.onBinderDied() } }
+         }
+@@ -156,6 +165,7 @@ class SagerConnection(
+         } catch (_: RemoteException) {
+         }
+         callbackRegistered = false
++        lastRegisteredConnectionId = null
+     }
+ 
+     fun connect(context: Context, callback: Callback?) {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/ServiceNotification.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/ServiceNotification.kt
+index 9624af06..02b1e00d 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/ServiceNotification.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/ServiceNotification.kt
+@@ -89,12 +89,44 @@ class ServiceNotification(
+                 profileName
+             }
+         }
+-    }
+ 
+-    var listenPostSpeed = true
++        internal fun shouldNotifyStandard(
++            last: StandardNotificationRender?,
++            next: StandardNotificationRender,
++            elapsedMs: Long,
++            refreshIntervalMs: Long = 30_000L,
++        ): Boolean = last == null || last != next || elapsedMs >= refreshIntervalMs
++
++        internal fun shouldNotifyLive(
++            last: LiveNotificationRender?,
++            next: LiveNotificationRender,
++        ): Boolean = last == null || last != next
++    }
++
++    internal data class StandardNotificationRender(
++        val title: String,
++        val contentText: String,
++        val subText: String,
++        val showDirect: Boolean,
++    )
++
++    /** Patch 53: the fully formatted live-update texts, compared to skip identical re-posts. */
++    internal data class LiveNotificationRender(
++        val title: String,
++        val collapsed: String,
++        val expandedTitle: String,
++        val content: String,
++        val subText: String,
++        val showCapsule: Boolean,
++    )
++
++    @Volatile var listenPostSpeed = true
+ 
+     private val connectStartTime = System.currentTimeMillis()
+     private var lastStats: SpeedDisplayData = SpeedDisplayData()
++    @Volatile private var lastStandardRender: StandardNotificationRender? = null
++    @Volatile private var lastLiveRender: LiveNotificationRender? = null
++    private var lastStandardAt = 0L
+     private data class ToolboxSpeed(val requestId: String, val direct: Boolean, val tx: Long, val rx: Long)
+     private var toolboxSpeed: ToolboxSpeed? = null
+     private var toolboxSpeedExpiry: Job? = null
+@@ -114,8 +146,28 @@ class ServiceNotification(
+     @Volatile
+     private var egressProbeJob: Job? = null
+ 
++    // Patch 53: preferences read on every speed tick are cached and reloaded on
++    // the explicit refresh paths (REFRESH_NOTIFICATION, title refresh, connect,
++    // configuration change) instead of hitting the store each second.
++    @Volatile private var cachedLiveUpdateEnabled = DataStore.liveUpdateEnabled
++    @Volatile private var cachedLiveUpdateShowCapsule = DataStore.liveUpdateShowCapsule
++    @Volatile private var cachedShowDirectSpeed = DataStore.showDirectSpeed
++    @Volatile private var cachedSelectedAppIcon = DataStore.selectedAppIcon
++    @Volatile private var cachedLiveTemplates = LiveUpdateFormatter.getTemplates()
++    @Volatile private var cachedSpeedInterval = DataStore.speedInterval
++
++    private fun reloadPreferences() {
++        cachedLiveUpdateEnabled = DataStore.liveUpdateEnabled
++        cachedLiveUpdateShowCapsule = DataStore.liveUpdateShowCapsule
++        cachedShowDirectSpeed = DataStore.showDirectSpeed
++        cachedSelectedAppIcon = DataStore.selectedAppIcon
++        cachedLiveTemplates = LiveUpdateFormatter.getTemplates()
++        cachedSpeedInterval = DataStore.speedInterval
++        OwnBoxWidgetHelper.refreshPreferences()
++    }
++
+     private fun resolveActiveAppIcon(ctx: Context): AppIcon =
+-        AppIcon.fromName(DataStore.selectedAppIcon) ?: AppIconManager.current(ctx)
++        AppIcon.fromName(cachedSelectedAppIcon) ?: AppIconManager.current(ctx)
+ 
+     private fun resolveLiveUpdateDarkMode(ctx: Context): Boolean {
+         return when (resolveActiveAppIcon(ctx)) {
+@@ -243,7 +295,7 @@ class ServiceNotification(
+ 
+     suspend fun postStateUpdate(state: BaseService.State) {
+         if (state == BaseService.State.Suspended || service.data.isSmartStopped) return
+-        if (DataStore.liveUpdateEnabled) {
++        if (cachedLiveUpdateEnabled) {
+             postNotificationSpeedUpdate(lastStats)
+             if (state == BaseService.State.Connected) {
+                 probeEgress()
+@@ -338,54 +390,58 @@ class ServiceNotification(
+         lastShowCapsule = showCapsule
+     }
+ 
+-    private fun applyStandardSpeedContent(target: NotificationCompat.Builder, stats: SpeedDisplayData) {
+-        if (showDirectSpeed) {
+-            val speedDetail = (service as Context).getString(
+-                R.string.speed_detail, service.getString(
+-                    R.string.speed, Formatter.formatFileSize(service, stats.txRateProxy)
+-                ), service.getString(
+-                    R.string.speed, Formatter.formatFileSize(service, stats.rxRateProxy)
+-                ), service.getString(
++    private fun formatStandardSpeedContent(stats: SpeedDisplayData, direct: Boolean): StandardNotificationRender {
++        val ctx = service as Context
++        val subText = ctx.getString(
++            R.string.traffic,
++            Formatter.formatFileSize(ctx, stats.txTotal),
++            Formatter.formatFileSize(ctx, stats.rxTotal),
++        )
++        val contentText = if (direct) {
++            ctx.getString(
++                R.string.speed_detail, ctx.getString(
++                    R.string.speed, Formatter.formatFileSize(ctx, stats.txRateProxy)
++                ), ctx.getString(
++                    R.string.speed, Formatter.formatFileSize(ctx, stats.rxRateProxy)
++                ), ctx.getString(
+                     R.string.speed,
+-                    Formatter.formatFileSize(service, stats.txRateDirect)
+-                ), service.getString(
++                    Formatter.formatFileSize(ctx, stats.txRateDirect)
++                ), ctx.getString(
+                     R.string.speed,
+-                    Formatter.formatFileSize(service, stats.rxRateDirect)
+-                )
+-            )
+-            target.setStyle(NotificationCompat.BigTextStyle().bigText(speedDetail))
+-            target.setContentText(speedDetail)
+-            target.setSubText(
+-                service.getString(
+-                    R.string.traffic,
+-                    Formatter.formatFileSize(service, stats.txTotal),
+-                    Formatter.formatFileSize(service, stats.rxTotal)
++                    Formatter.formatFileSize(ctx, stats.rxRateDirect)
+                 )
+             )
+         } else {
+-            val speedSimple = (service as Context).getString(
+-                R.string.traffic, service.getString(
+-                    R.string.speed, Formatter.formatFileSize(service, stats.txRateProxy)
+-                ), service.getString(
+-                    R.string.speed, Formatter.formatFileSize(service, stats.rxRateProxy)
++            ctx.getString(
++                R.string.traffic, ctx.getString(
++                    R.string.speed, Formatter.formatFileSize(ctx, stats.txRateProxy)
++                ), ctx.getString(
++                    R.string.speed, Formatter.formatFileSize(ctx, stats.rxRateProxy)
+                 )
+             )
++        }
++        return StandardNotificationRender(
++            title = currentTitle,
++            contentText = contentText,
++            subText = subText,
++            showDirect = direct,
++        )
++    }
++
++    private fun applyStandardSpeedContent(target: NotificationCompat.Builder, rendered: StandardNotificationRender) {
++        if (rendered.showDirect) {
++            target.setStyle(NotificationCompat.BigTextStyle().bigText(rendered.contentText))
++        } else {
+             target.setStyle(null)
+-            target.setContentText(speedSimple)
+-            target.setSubText(
+-                service.getString(
+-                    R.string.traffic,
+-                    Formatter.formatFileSize(service, stats.txTotal),
+-                    Formatter.formatFileSize(service, stats.rxTotal)
+-                )
+-            )
+         }
++        target.setContentText(rendered.contentText)
++        target.setSubText(rendered.subText)
+     }
+ 
+     // Toolbox dials do not pass through the router's counters. Add their rate for display only.
+     private fun withToolboxSpeed(stats: SpeedDisplayData): SpeedDisplayData {
+         val sample = toolboxSpeed ?: return stats
+-        if (DataStore.speedInterval <= 0) return stats
++        if (cachedSpeedInterval <= 0) return stats
+         return if (sample.direct) stats.copy(
+             txRateDirect = stats.txRateDirect + sample.tx,
+             rxRateDirect = stats.rxRateDirect + sample.rx,
+@@ -397,7 +453,7 @@ class ServiceNotification(
+ 
+     internal suspend fun updateToolboxSpeed(requestId: String, direct: Boolean, txRate: Long, rxRate: Long) {
+         buildLock.withLock {
+-            val interval = DataStore.speedInterval
++            val interval = cachedSpeedInterval
+             if (interval <= 0 || !canRenderToolboxSpeed()) return
+             val sample = ToolboxSpeed(requestId, direct, txRate, rxRate)
+             toolboxSpeed = sample
+@@ -454,50 +510,82 @@ class ServiceNotification(
+                 widgetSamples.trySend(id to withToolboxSpeed(stats).copy())
+             }
+         }
+-        if (DataStore.liveUpdateEnabled) {
+-            val showCapsule = DataStore.liveUpdateShowCapsule
++        if (cachedLiveUpdateEnabled) {
++            val showCapsule = cachedLiveUpdateShowCapsule
+             val info = buildLiveUpdateInfo(stats)
+-            val tpls = LiveUpdateFormatter.getTemplates()
++            val tpls = cachedLiveTemplates
+             val formattedCollapsed = LiveUpdateFormatter.format(tpls.collapsed, info).ifEmpty { currentTitle }
++            val rendered = LiveNotificationRender(
++                title = currentTitle,
++                collapsed = formattedCollapsed,
++                expandedTitle = LiveUpdateFormatter.format(tpls.title, info),
++                content = LiveUpdateFormatter.format(tpls.content, info),
++                subText = LiveUpdateFormatter.format(tpls.subText, info),
++                showCapsule = showCapsule,
++            )
++            // Patch 53: identical rendered card -> no re-post.
++            if (!shouldNotifyLive(lastLiveRender, rendered)) return
+             val target = if (formattedCollapsed != lastCollapsedText || lastShowCapsule != showCapsule) {
+                 rebuildBuilderLocked(currentTitle)
+             } else {
+                 builder
+             }
+             applyFormattedLiveUpdate(target, info, tpls, showCapsule, formattedCollapsed, currentTitle)
++            notifyLocked(builder, clearRenderCache = false)
++            lastLiveRender = rendered
++            lastStandardRender = null
+         } else {
+-            applyStandardSpeedContent(builder, withToolboxSpeed(stats))
++            val display = withToolboxSpeed(stats)
++            val now = android.os.SystemClock.elapsedRealtime()
++            val rendered = formatStandardSpeedContent(display, showDirectSpeed)
++            // Patch 53: skip identical text within 30 s (rates are rounded by the formatter).
++            if (!shouldNotifyStandard(lastStandardRender, rendered, now - lastStandardAt)) return
++            applyStandardSpeedContent(builder, rendered)
++            notifyLocked(builder, clearRenderCache = false)
++            lastStandardAt = now
++            lastStandardRender = rendered
++            lastLiveRender = null
++        }
++    }
++
++    private fun notifyLocked(target: NotificationCompat.Builder, clearRenderCache: Boolean = true) {
++        if (clearRenderCache) {
++            lastStandardRender = null
++            lastLiveRender = null
+         }
+-        NotificationManagerCompat.from(service as Service).notify(notificationId, builder.build())
++        NotificationManagerCompat.from(service as Service).notify(notificationId, target.build())
+     }
+ 
+     suspend fun postNotificationTitle(newTitle: String) {
+-        if (DataStore.liveUpdateEnabled) {
++        if (cachedLiveUpdateEnabled) {
+             refresh(newTitle)
+             return
+         }
+         currentTitle = newTitle
+         buildLock.withLock {
+             builder.setContentTitle(newTitle)
+-            NotificationManagerCompat.from(service as Service).notify(notificationId, builder.build())
++            notifyLocked(builder)
+         }
+     }
+ 
+     suspend fun refresh(newTitle: String) {
++        reloadPreferences()
+         currentTitle = newTitle
+         currentEgressIp = null
+         currentEgressCountry = null
+         currentEgressCountryCode = null
+         lastCollapsedText = null
+         lastShowCapsule = null
++        lastLiveRender = null
++        lastStandardRender = null
+         egressProbeGeneration.incrementAndGet()
+         LandingIpManager.clearCache()
+         buildLock.withLock {
+             val target = rebuildBuilderLocked(newTitle)
+-            if (DataStore.liveUpdateEnabled) {
+-                val showCapsule = DataStore.liveUpdateShowCapsule
++            if (cachedLiveUpdateEnabled) {
++                val showCapsule = cachedLiveUpdateShowCapsule
+                 val info = buildLiveUpdateInfo(lastStats)
+-                val tpls = LiveUpdateFormatter.getTemplates()
++                val tpls = cachedLiveTemplates
+                 val formattedCollapsed = LiveUpdateFormatter.format(tpls.collapsed, info).ifEmpty { newTitle }
+                 applyFormattedLiveUpdate(target, info, tpls, showCapsule, formattedCollapsed, newTitle)
+             } else {
+@@ -506,16 +594,19 @@ class ServiceNotification(
+                 target.setSubText(null)
+                 target.setStyle(null)
+             }
+-            NotificationManagerCompat.from(service as Service).notify(notificationId, target.build())
++            notifyLocked(target)
+         }
+-        if (DataStore.liveUpdateEnabled) {
++        if (cachedLiveUpdateEnabled) {
+             probeEgress(forceRefresh = true, debounceMs = 350L, isAutoRefresh = true)
+         }
+     }
+ 
+     suspend fun refreshLiveUpdate() {
++        reloadPreferences()
+         lastCollapsedText = null
+         lastShowCapsule = null
++        lastLiveRender = null
++        lastStandardRender = null
+         buildLock.withLock {
+             rebuildBuilderLocked(currentTitle)
+         }
+@@ -528,7 +619,7 @@ class ServiceNotification(
+         profileId: Long = -1L,
+         countryCode: String? = null,
+     ) {
+-        if (!DataStore.liveUpdateEnabled || service.data.state != BaseService.State.Connected) return
++        if (!cachedLiveUpdateEnabled || service.data.state != BaseService.State.Connected) return
+         if (profileId > 0L) {
+             val activeProfile = service.data.proxy?.profile
+                 ?: runCatching { SagerDatabase.proxyDao.getById(DataStore.selectedProxy) }.getOrNull()
+@@ -560,10 +651,11 @@ class ServiceNotification(
+     }
+ 
+     suspend fun postConnected() {
++        reloadPreferences()
+         updateActions()
+         useBuilder { it.priority = NotificationCompat.PRIORITY_LOW }
+         update()
+-        if (DataStore.liveUpdateEnabled) {
++        if (cachedLiveUpdateEnabled) {
+             probeEgress(forceRefresh = false, debounceMs = 0L, isAutoRefresh = true)
+         }
+     }
+@@ -582,8 +674,8 @@ class ServiceNotification(
+         debounceMs: Long = 0L,
+         isAutoRefresh: Boolean = true,
+     ) {
+-        if (!DataStore.liveUpdateEnabled || service.data.state == BaseService.State.Suspended || service.data.isSmartStopped) return
+-        val templates = LiveUpdateFormatter.getTemplates()
++        if (!cachedLiveUpdateEnabled || service.data.state == BaseService.State.Suspended || service.data.isSmartStopped) return
++        val templates = cachedLiveTemplates
+         if (!LiveUpdateFormatter.requiresEgressProbe(templates)) return
+         val generation = egressProbeGeneration.incrementAndGet()
+         egressProbeJob?.cancel()
+@@ -648,7 +740,7 @@ class ServiceNotification(
+         }
+     }
+ 
+-    private val showDirectSpeed get() = DataStore.showDirectSpeed
++    private val showDirectSpeed get() = cachedShowDirectSpeed
+ 
+     private fun createBaseBuilder(baseTitle: String): NotificationCompat.Builder {
+         return NotificationCompat.Builder(service as Context, channelId)
+@@ -665,6 +757,8 @@ class ServiceNotification(
+     }
+ 
+     private fun rebuildBuilderLocked(baseTitle: String): NotificationCompat.Builder {
++        lastStandardRender = null
++        lastLiveRender = null
+         val fresh = createBaseBuilder(baseTitle)
+         applyActionsLocked(fresh)
+         builder = fresh
+@@ -684,6 +778,7 @@ class ServiceNotification(
+     init {
+         service as Context
+ 
++        reloadPreferences()
+         Theme.apply(app)
+         Theme.apply(service)
+ 
+@@ -696,10 +791,10 @@ class ServiceNotification(
+         runOnMainDispatcher {
+             buildLock.withLock {
+                 applyActionsLocked(builder)
+-                if (DataStore.liveUpdateEnabled) {
+-                    val showCapsule = DataStore.liveUpdateShowCapsule
++                if (cachedLiveUpdateEnabled) {
++                    val showCapsule = cachedLiveUpdateShowCapsule
+                     val info = buildLiveUpdateInfo(lastStats)
+-                    val tpls = LiveUpdateFormatter.getTemplates()
++                    val tpls = cachedLiveTemplates
+                     val formattedCollapsed = LiveUpdateFormatter.format(tpls.collapsed, info).ifEmpty { currentTitle }
+                     applyFormattedLiveUpdate(builder, info, tpls, showCapsule, formattedCollapsed, currentTitle)
+                 }
+@@ -770,9 +865,11 @@ class ServiceNotification(
+     override fun onReceive(context: Context, intent: Intent) {
+         when (intent.action) {
+             Intent.ACTION_SCREEN_ON -> {
++                lastStandardRender = null
++                lastLiveRender = null
+                 listenPostSpeed = true
+-                if (DataStore.liveUpdateEnabled &&
+-                    LiveUpdateFormatter.requiresEgressProbe(LiveUpdateFormatter.getTemplates()) &&
++                if (cachedLiveUpdateEnabled &&
++                    LiveUpdateFormatter.requiresEgressProbe(cachedLiveTemplates) &&
+                     (currentEgressIp.isNullOrEmpty() || currentEgressCountry.isNullOrEmpty())
+                 ) {
+                     probeEgress()
+@@ -783,9 +880,10 @@ class ServiceNotification(
+             }
+             Intent.ACTION_CONFIGURATION_CHANGED -> {
+                 runOnMainDispatcher {
++                    reloadPreferences()
+                     Theme.apply(app)
+                     Theme.apply(service as Context)
+-                    if (DataStore.liveUpdateEnabled) {
++                    if (cachedLiveUpdateEnabled) {
+                         refreshLiveUpdate()
+                     } else {
+                         updateActions()
+@@ -821,7 +919,7 @@ class ServiceNotification(
+         }
+ 
+     private suspend fun update() = useBuilder {
+-        NotificationManagerCompat.from(service as Service).notify(notificationId, it.build())
++        notifyLocked(it)
+     }
+ 
+     fun detachWithoutCancel() {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/SmartAutoStopController.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/SmartAutoStopController.kt
+index d7a85d2d..67ccb553 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/SmartAutoStopController.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/SmartAutoStopController.kt
+@@ -100,19 +100,41 @@ class SmartAutoStopController(
+     private fun registerCallbackLocked() {
+         if (callback != null) return
+         val cb = object : ConnectivityManager.NetworkCallback() {
++            private val capSignatures = java.util.concurrent.ConcurrentHashMap<Network, Int>()
++            private val linkSignatures = java.util.concurrent.ConcurrentHashMap<Network, String>()
++
+             override fun onAvailable(network: Network) {
++                capSignatures.remove(network)
++                linkSignatures.remove(network)
+                 scheduleEvaluation(1500L)
+             }
+ 
+             override fun onLost(network: Network) {
++                capSignatures.remove(network)
++                linkSignatures.remove(network)
+                 scheduleEvaluation(1500L)
+             }
+ 
+             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
++                val sig = io.nekohasekai.sagernet.utils.DefaultNetworkListener.buildCapabilitySignature(
++                    hasWifi = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
++                    hasCellular = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
++                    hasEthernet = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
++                    hasVpn = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
++                    hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
++                    isValidated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
++                    isNotMetered = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
++                    hasCaptivePortal = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
++                )
++                if (capSignatures.put(network, sig) == sig) return
+                 scheduleEvaluation(1500L)
+             }
+ 
+             override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
++                val gateways = linkProperties.routes.mapNotNull { it.gateway?.hostAddress }.distinct().sorted().joinToString(",")
++                val addrs = linkProperties.linkAddresses.mapNotNull { it.address?.hostAddress }.distinct().sorted().joinToString(",")
++                val sig = "${linkProperties.interfaceName.orEmpty()}|$gateways|$addrs"
++                if (linkSignatures.put(network, sig) == sig) return
+                 scheduleEvaluation(1500L)
+             }
+         }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt
+index dd359a2e..285e5602 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt
+@@ -202,9 +202,7 @@ object StrategySnapshotHelper {
+             if (newTitle != null) {
+                 runCatching { data.notification?.refresh(newTitle) }
+             }
+-            data.binder.broadcast { cb ->
+-                cb.cbSelectorUpdate(mainId)
+-            }
++            data.binder.broadcastSelectorUpdate(mainId)
+         }
+         return getOrCheckSnapshotJson(proxy, forceCheck = false)
+     }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/SubscriptionUpdater.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/SubscriptionUpdater.kt
+index a940db6d..d8c11163 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/SubscriptionUpdater.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/SubscriptionUpdater.kt
+@@ -3,8 +3,10 @@ package io.nekohasekai.sagernet.bg
+ import android.content.Context
+ import androidx.core.app.NotificationCompat
+ import androidx.core.app.NotificationManagerCompat
++import androidx.work.Constraints
+ import androidx.work.CoroutineWorker
+ import androidx.work.ExistingPeriodicWorkPolicy
++import androidx.work.NetworkType
+ import androidx.work.PeriodicWorkRequest
+ import androidx.work.WorkManager
+ import androidx.work.WorkerParameters
+@@ -85,6 +87,11 @@ object SubscriptionUpdater {
+                 minDelay,
+                 TimeUnit.MINUTES
+             ).apply {
++                setConstraints(
++                    Constraints.Builder()
++                        .setRequiredNetworkType(NetworkType.CONNECTED)
++                        .build()
++                )
+                 if (initialDelaySec > 0) {
+                     setInitialDelay(initialDelaySec, TimeUnit.SECONDS)
+                 }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/TrafficStatsRecorder.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/TrafficStatsRecorder.kt
+index 3b823797..8b2a9e62 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/TrafficStatsRecorder.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/TrafficStatsRecorder.kt
+@@ -192,7 +192,7 @@ object TrafficStatsRecorder {
+         }
+     }
+ 
+-    fun flushToDb(force: Boolean = false) {
++    fun flushToDb(force: Boolean = false, intervalMs: Long = FLUSH_INTERVAL_MS) {
+         val snapshotDay: String
+         val daily: TrafficStatsDb.DailyDelta
+         val profiles: List<TrafficStatsDb.ProfileDelta>
+@@ -204,7 +204,7 @@ object TrafficStatsRecorder {
+ 
+         synchronized(this) {
+             val now = System.currentTimeMillis()
+-            if (!force && now - lastFlushMs < FLUSH_INTERVAL_MS) return
++            if (!force && now - lastFlushMs < intervalMs) return
+             lastFlushMs = now
+ 
+             snapshotDay = pendingDay
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt
+index 996ab3bd..fd0d6391 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt
+@@ -278,11 +278,19 @@ class VpnService : BaseVpnService(),
+         metered = DataStore.meteredNetwork
+         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(metered)
+         conn = builder.establish() ?: throw NullConnectionException()
++        hasAppliedUnderlyingNetwork = false
++        lastAppliedUnderlyingNetwork = null
+         updateUnderlyingNetwork()
+ 
+         return conn!!.fd
+     }
+ 
++    @Volatile
++    private var hasAppliedUnderlyingNetwork = false
++
++    @Volatile
++    private var lastAppliedUnderlyingNetwork: android.net.Network? = null
++
+     fun notifyUnderlyingNetworkReady() {
+         updateUnderlyingNetwork()
+         runCatching {
+@@ -296,14 +304,25 @@ class VpnService : BaseVpnService(),
+ 
+     fun updateUnderlyingNetwork(builder: Builder? = null) {
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+-            val networks = SagerNet.underlyingNetwork?.let { arrayOf(it) }
+-            builder?.setUnderlyingNetworks(networks) ?: setUnderlyingNetworks(networks)
++            val current = SagerNet.underlyingNetwork
++            if (builder == null) {
++                if (hasAppliedUnderlyingNetwork && lastAppliedUnderlyingNetwork == current) {
++                    return
++                }
++                setUnderlyingNetworks(current?.let { arrayOf(it) })
++                lastAppliedUnderlyingNetwork = current
++                hasAppliedUnderlyingNetwork = true
++            } else {
++                builder.setUnderlyingNetworks(current?.let { arrayOf(it) })
++            }
+         }
+     }
+ 
+     override fun onRevoke() = stopRunner()
+ 
+     override fun onDestroy() {
++        hasAppliedUnderlyingNetwork = false
++        lastAppliedUnderlyingNetwork = null
+         detachService()
+         DataStore.vpnService = null
+         runCatching { data.smartAutoStopController?.stop() }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt
+index 6e1c905a..f347c21b 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt
+@@ -34,11 +34,20 @@ class TrafficLooper
+     private var job: Job? = null
+     private var lastSpeedSnapshot: SpeedDisplayData? = null
+     private var wakeupSignal: CompletableDeferred<Unit>? = null
++    // Patch 53: one wake-lock setting per session; performance mode is pushed
++    // by SWITCH_PERFORMANCE_MODE instead of being read on every tick.
++    private val wakeLockEnabled = DataStore.acquireWakeLock
++    @Volatile
++    private var performanceModeCached = DataStore.performancePriorityMode
+ 
+     fun triggerWakeup() {
+         wakeupSignal?.complete(Unit)
+     }
+ 
++    fun updatePerformanceMode(enabled: Boolean) {
++        performanceModeCached = enabled
++    }
++
+     suspend fun postLastSnapshotSpeed() {
+         val speed = lastSpeedSnapshot ?: return
+         data.notification?.apply {
+@@ -263,7 +272,7 @@ class TrafficLooper
+                 TrafficDataBatch(ArrayList(it))
+             }
+             data.binder.broadcast { callback ->
+-                if (data.binder.callbackIdMap[callback] ==
++                if (data.binder.callbackIdOf(callback) ==
+                     SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
+                 ) {
+                     batches.forEach { callback.cbTrafficUpdate(it) }
+@@ -291,11 +300,19 @@ class TrafficLooper
+         val prevProfileBytes = HashMap<Long, Pair<Long, Long>>()
+         val profileMetaCache = HashMap<Long, Pair<String, String>>()
+         var lastAppDrainMs = 0L
++        // Patch 53: wake-lock tiered saving. Without "acquire wake lock" the
++        // app-traffic drain, stats flush and profile persist run less often.
++        val appDrainIntervalMs = if (wakeLockEnabled) 5_000L else 15_000L
++        val statsFlushIntervalMs = if (wakeLockEnabled) 30_000L else 60_000L
++        val profileFlushIntervalMs = if (wakeLockEnabled) 10_000L else 30_000L
++        var lastSeenMainRx = 0L
++        var lastSeenMainTx = 0L
++        var lastSeenBypassRx = 0L
++        var lastSeenBypassTx = 0L
++        var lastActiveTraffic = true
+ 
+         while (currentCoroutineContext().isActive) {
+-            val isForegroundUI = data.binder.callbackIdMap.containsValue(
+-                SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
+-            )
++            val isForegroundUI = data.binder.hasForegroundCallback()
+             val becameForeground = isForegroundUI && !lastForegroundUI
+             lastForegroundUI = isForegroundUI
+             val isInteractive = SagerNet.power.isInteractive
+@@ -319,6 +336,11 @@ class TrafficLooper
+                     prevMainTx = 0L
+                     prevBypassRx = 0L
+                     prevBypassTx = 0L
++                    lastSeenMainRx = 0L
++                    lastSeenMainTx = 0L
++                    lastSeenBypassRx = 0L
++                    lastSeenBypassTx = 0L
++                    lastActiveTraffic = true
+                     prevProfileBytes.clear()
+                     idMap.clear()
+                     tagMap.clear()
+@@ -413,13 +435,28 @@ class TrafficLooper
+ 
+                 // Periodic DB persistence (every 10s)
+                 val now = System.currentTimeMillis()
+-                LiveStatsRecorder.record(
+-                    proxyDown = mainRxRate,
+-                    proxyUp = mainTxRate,
+-                    directDown = itemBypass.rxRate,
+-                    directUp = itemBypass.txRate,
+-                    box = proxy.box,
+-                )
++                val seenBypassRx = itemBypass.rx
++                val seenBypassTx = itemBypass.tx
++                val hasAnyByteDelta = mainRx > lastSeenMainRx || mainTx > lastSeenMainTx ||
++                    seenBypassRx > lastSeenBypassRx || seenBypassTx > lastSeenBypassTx
++                lastSeenMainRx = mainRx
++                lastSeenMainTx = mainTx
++                lastSeenBypassRx = seenBypassRx
++                lastSeenBypassTx = seenBypassTx
++                val hasActiveRate = mainRxRate > 0L || mainTxRate > 0L ||
++                    itemBypass.rxRate > 0L || itemBypass.txRate > 0L
++                lastActiveTraffic = hasActiveRate || hasAnyByteDelta
++                // Patch 53: skip the core memory/connection queries for the live
++                // chart while the screen is off and nothing is flowing.
++                if (isInteractive || isForegroundUI || lastActiveTraffic) {
++                    LiveStatsRecorder.record(
++                        proxyDown = mainRxRate,
++                        proxyUp = mainTxRate,
++                        directDown = itemBypass.rxRate,
++                        directUp = itemBypass.txRate,
++                        box = proxy.box,
++                    )
++                }
+ 
+                 val dProxyRx = if (mainRx >= prevMainRx) mainRx - prevMainRx else 0L
+                 val dProxyTx = if (mainTx >= prevMainTx) mainTx - prevMainTx else 0L
+@@ -498,7 +535,7 @@ class TrafficLooper
+                     }
+                 }
+ 
+-                if (now - lastAppDrainMs >= 5_000L) {
++                if (now - lastAppDrainMs >= appDrainIntervalMs) {
+                     lastAppDrainMs = now
+                     runCatching {
+                         proxy.box.drainAppTrafficDeltaJSON()
+@@ -506,9 +543,9 @@ class TrafficLooper
+                         TrafficStatsRecorder.recordAppDeltasJson(json)
+                     }
+                 }
+-                TrafficStatsRecorder.flushToDb(force = false)
++                TrafficStatsRecorder.flushToDb(force = false, intervalMs = statsFlushIntervalMs)
+ 
+-                if (profileTrafficStatistics && now - lastFlushTime >= 10_000L) {
++                if (profileTrafficStatistics && now - lastFlushTime >= profileFlushIntervalMs) {
+                     lastFlushTime = now
+                     idMap.forEach { (id, item) ->
+                         if (id > 0L && (item.rx != item.lastSavedRx || item.tx != item.lastSavedTx)) {
+@@ -550,13 +587,9 @@ class TrafficLooper
+                     transmittingIds = transmittingIds,
+                     routeTrafficTotals = routeTrafficTotals,
+                 )
+-                if (data.state == BaseService.State.Connected
+-                    && data.binder.callbackIdMap.containsValue(
+-                        SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
+-                    )
+-                ) {
++                if (data.state == BaseService.State.Connected && data.binder.hasForegroundCallback()) {
+                     data.binder.broadcast { callback ->
+-                        if (data.binder.callbackIdMap[callback] ==
++                        if (data.binder.callbackIdOf(callback) ==
+                             SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
+                         ) {
+                             callback.cbSpeedUpdate(loopSnapshot.speed)
+@@ -582,9 +615,7 @@ class TrafficLooper
+                     val newTitle = ActiveOutboundTracker.formatNotificationTitle(proxy.profile)
+                     proxy.displayProfileName = newTitle
+                     data.notification?.refresh(newTitle)
+-                    data.binder.broadcast { cb ->
+-                        cb.cbSelectorUpdate(proxy.profile.id)
+-                    }
++                    data.binder.broadcastSelectorUpdate(proxy.profile.id)
+                 }
+                 loopSnapshot
+             }
+@@ -613,11 +644,22 @@ class TrafficLooper
+             // Avoid periodic forced GC which causes CPU page faults and prevents deep sleep.
+             // When screen is off, suspend polling up to 5 minutes to let SoC enter Doze/C-states;
+             // when screen turns on, triggerWakeup() wakes this coroutine immediately.
++            // Patch 53: without the wake lock, a live notification backs off to 15 s
++            // while no traffic flows and the no-notification background tier is 30 s.
++            val performance = performanceModeCached
+             val nextDelay = when {
+                 isForegroundUI -> baseDelayMs
+-                !isInteractive -> if (DataStore.performancePriorityMode) 60000L else 300000L
+-                data.notification?.listenPostSpeed == true -> if (DataStore.performancePriorityMode) 3000L else 6000L
+-                else -> if (DataStore.performancePriorityMode) 5000L else 15000L
++                !isInteractive -> if (performance) 60000L else 300000L
++                data.notification?.listenPostSpeed == true -> when {
++                    performance -> 3000L
++                    wakeLockEnabled || lastActiveTraffic -> 6000L
++                    else -> 15000L
++                }
++                else -> when {
++                    performance -> 5000L
++                    wakeLockEnabled -> 15000L
++                    else -> 30000L
++                }
+             }
+             lastDelayMs = nextDelay
+             withTimeoutOrNull(nextDelay) {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/SagerDatabase.kt b/app/src/main/java/io/nekohasekai/sagernet/database/SagerDatabase.kt
+index 1b158248..f7d06104 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/SagerDatabase.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/SagerDatabase.kt
+@@ -60,7 +60,6 @@ abstract class SagerDatabase : RoomDatabase() {
+                     .openHelperFactory(PreservingOpenHelper)
+                     .setJournalMode(JournalMode.AUTOMATIC)
+                     .allowMainThreadQueries()
+-                    .enableMultiInstanceInvalidation()
+                     .addMigrations(MIGRATION_9_10)
+                     .setQueryExecutor(kotlinx.coroutines.Dispatchers.IO.asExecutor())
+                     .build()
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/TrafficStatsDb.kt b/app/src/main/java/io/nekohasekai/sagernet/database/TrafficStatsDb.kt
+index 7670c25c..18483b5b 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/TrafficStatsDb.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/TrafficStatsDb.kt
+@@ -168,6 +168,7 @@ object TrafficStatsDb {
+             super.onConfigure(db)
+             runCatching {
+                 db.rawQuery("PRAGMA busy_timeout=3000", null)?.close()
++                db.rawQuery("PRAGMA synchronous=NORMAL", null)?.close()
+             }
+         }
+ 
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/preference/PublicDatabase.kt b/app/src/main/java/io/nekohasekai/sagernet/database/preference/PublicDatabase.kt
+index d233a42b..3ad6bf98 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/preference/PublicDatabase.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/preference/PublicDatabase.kt
+@@ -23,7 +23,6 @@ abstract class PublicDatabase : RoomDatabase() {
+                     .openHelperFactory(PreservingOpenHelper)
+                     .setJournalMode(JournalMode.AUTOMATIC)
+                     .allowMainThreadQueries()
+-                    .enableMultiInstanceInvalidation()
+                     .setQueryExecutor(Dispatchers.IO.asExecutor())
+                     .build()
+             }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+index b09787b0..2c8bf987 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+@@ -257,6 +257,9 @@ internal fun buildSelectorOutbound(defaultTag: String?, memberTags: List<String>
+         interrupt_exist_connections = false
+     }
+ 
++internal fun resolveOutboundTcpKeepAlive(acquireWakeLock: Boolean): Pair<String, String> =
++    if (acquireWakeLock) "45s" to "30s" else "180s" to "60s"
++
+ internal fun buildLoadBalanceOutbound(
+     memberTags: List<String>,
+     strategy: String? = null,
+@@ -1177,8 +1180,14 @@ internal class ChainGraphContext(
+                 }
+                 _hack_config_map["domain_strategy"] = defaultServerDomainStrategy
+                 _hack_config_map["fallback_delay"] = "100ms"
+-                _hack_config_map["tcp_keep_alive"] = "45s"
+-                _hack_config_map["tcp_keep_alive_interval"] = "30s"
++                val wakeLockEnabled = if (!forTest && SagerNet.isInitialized()) {
++                    runCatching { DataStore.acquireWakeLock }.getOrDefault(false)
++                } else {
++                    false
++                }
++                val (keepAlive, keepAliveInterval) = resolveOutboundTcpKeepAlive(wakeLockEnabled)
++                _hack_config_map["tcp_keep_alive"] = keepAlive
++                _hack_config_map["tcp_keep_alive_interval"] = keepAliveInterval
+                 _hack_config_map["connect_timeout"] = "5s"
+ 
+                 val outboundResolver = if (perGroupResolver.containsKey(proxyEntity.groupId)) {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt b/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
+index 7cd50172..b4225837 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt
+@@ -483,7 +483,7 @@ object SmartRouteRules {
+         return runCatching {
+             var pkgs = runCatching { PackageCache.installedPackages }.getOrNull()
+             var apps = runCatching { PackageCache.installedApps }.getOrNull()
+-            if (pkgs.isNullOrEmpty() && apps.isNullOrEmpty()) {
++            if (PackageCache.isStale() || (pkgs.isNullOrEmpty() && apps.isNullOrEmpty())) {
+                 runCatching { PackageCache.awaitLoadSync() }
+                 pkgs = runCatching { PackageCache.installedPackages }.getOrNull()
+                 apps = runCatching { PackageCache.installedApps }.getOrNull()
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+index 1ee6cba9..9aed728e 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+@@ -117,7 +117,11 @@ class MainActivity : ThemedActivity(),
+     private var stateSyncJob: Job? = null
+     private var mainControlsVisible: Boolean = true
+     private var isMainResumed: Boolean = false
++    internal var isActivityStarted: Boolean = false
+     private var pendingReloadSnackbar: Boolean = false
++    private var pendingBackgroundProfileSync: Boolean = false
++    private var lastKnownProfileOnStop: Long = 0L
++    private var lastKnownLeafOnStop: Long = 0L
+ 
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+@@ -1737,7 +1741,37 @@ class MainActivity : ThemedActivity(),
+         ProfileManager.postUpdate(data.items)
+     }
+ 
++    private fun isUiStarted(): Boolean =
++        isActivityStarted || lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
++
++    private fun syncBackgroundProfileChangeIfNeeded() {
++        val prevProfile = lastKnownProfileOnStop
++        val prevLeaf = lastKnownLeafOnStop
++        val curProfile = DataStore.currentProfile
++        val curLeaf = DataStore.activeLeafProfileId
++        val changed = (prevProfile > 0L && prevProfile != curProfile) ||
++            (prevLeaf != curLeaf && (prevLeaf > 0L || curLeaf > 0L))
++        if (!pendingBackgroundProfileSync && !changed) return
++        pendingBackgroundProfileSync = false
++        lastKnownProfileOnStop = 0L
++        lastKnownLeafOnStop = 0L
++        if (changed) {
++            LandingIpManager.clearCache(resetBackoff = true)
++            binding.stats.resetForPendingSwitch()
++            runOnDefaultDispatcher {
++                if (prevProfile > 0L) ProfileManager.postUpdate(prevProfile, true)
++                if (curProfile > 0L && curProfile != prevProfile) ProfileManager.postUpdate(curProfile, true)
++            }
++        }
++        refreshConfigurationProfileState()
++        binding.stats.refreshDisplay()
++    }
++
+     override fun cbSelectorUpdate(id: Long) {
++        if (!isUiStarted()) {
++            pendingBackgroundProfileSync = true
++            return
++        }
+         val old = DataStore.selectedProxy
+         if (old != id) {
+             DataStore.selectedProxy = id
+@@ -1764,6 +1798,10 @@ class MainActivity : ThemedActivity(),
+                     refreshNavMenu(DataStore.enableClashAPI)
+                 }
+                 Key.PROFILE_ID -> {
++                    if (!isUiStarted()) {
++                        pendingBackgroundProfileSync = true
++                        return@runOnMainDispatcher
++                    }
+                     refreshConfigurationProfileState()
+                     runOnDefaultDispatcher {
+                         io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(applicationContext)
+@@ -1818,16 +1856,22 @@ class MainActivity : ThemedActivity(),
+     }
+ 
+     override fun onStart() {
++        isActivityStarted = true
+         connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND)
+         RouteNodeHealth.addListener(routeNodeHealthListener)
+         super.onStart()
++        syncBackgroundProfileChangeIfNeeded()
+     }
+ 
+     override fun onStop() {
+         RouteNodeHealth.removeListener(routeNodeHealthListener)
+         hideRouteFlash()
+         // 补丁 34：切到后台不再为已知失败补发通知：系统通知只由 :bg 发给“正在用”的路由节点
++        isActivityStarted = false
++        lastKnownProfileOnStop = DataStore.currentProfile
++        lastKnownLeafOnStop = DataStore.activeLeafProfileId
+         connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_BACKGROUND)
++        binding.stats.pauseBackgroundChecks()
+         super.onStop()
+     }
+ 
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt
+index 49a3d5d3..5b769b8f 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt
+@@ -157,6 +157,11 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
+         }
+     }
+ 
++    override fun onStart() {
++        connection.updateConnectionId(SagerConnection.CONNECTION_ID_STRATEGY_FOREGROUND)
++        super.onStart()
++    }
++
+     override fun onResume() {
+         super.onResume()
+         activityVisible = true
+@@ -171,6 +176,11 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
+         super.onPause()
+     }
+ 
++    override fun onStop() {
++        connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_BACKGROUND)
++        super.onStop()
++    }
++
+     override fun onDestroy() {
+         tickerJob?.cancel()
+         groupNamesJob?.cancel()
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/utils/DefaultNetworkListener.kt b/app/src/main/java/io/nekohasekai/sagernet/utils/DefaultNetworkListener.kt
+index 660800b3..c873c9b2 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/utils/DefaultNetworkListener.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/utils/DefaultNetworkListener.kt
+@@ -20,6 +20,28 @@ import kotlinx.coroutines.channels.actor
+ import kotlinx.coroutines.runBlocking
+ import java.net.UnknownHostException
+ 
++internal fun buildNetworkCapabilitySignature(
++    hasWifi: Boolean,
++    hasCellular: Boolean,
++    hasEthernet: Boolean,
++    hasVpn: Boolean,
++    hasInternet: Boolean,
++    isValidated: Boolean,
++    isNotMetered: Boolean,
++    hasCaptivePortal: Boolean,
++): Int {
++    var mask = 0
++    if (hasWifi) mask = mask or (1 shl 0)
++    if (hasCellular) mask = mask or (1 shl 1)
++    if (hasEthernet) mask = mask or (1 shl 2)
++    if (hasVpn) mask = mask or (1 shl 3)
++    if (hasInternet) mask = mask or (1 shl 4)
++    if (isValidated) mask = mask or (1 shl 5)
++    if (isNotMetered) mask = mask or (1 shl 6)
++    if (hasCaptivePortal) mask = mask or (1 shl 7)
++    return mask
++}
++
+ object DefaultNetworkListener {
+     private sealed class NetworkMessage {
+         class Start(val key: Any, val listener: (Network?) -> Unit) : NetworkMessage() {
+@@ -115,6 +137,37 @@ object DefaultNetworkListener {
+ 
+     suspend fun stop(key: Any) = networkActor.send(NetworkMessage.Stop(key))
+ 
++    internal fun buildCapabilitySignature(
++        hasWifi: Boolean,
++        hasCellular: Boolean,
++        hasEthernet: Boolean,
++        hasVpn: Boolean,
++        hasInternet: Boolean,
++        isValidated: Boolean,
++        isNotMetered: Boolean,
++        hasCaptivePortal: Boolean,
++    ): Int = buildNetworkCapabilitySignature(
++        hasWifi = hasWifi,
++        hasCellular = hasCellular,
++        hasEthernet = hasEthernet,
++        hasVpn = hasVpn,
++        hasInternet = hasInternet,
++        isValidated = isValidated,
++        isNotMetered = isNotMetered,
++        hasCaptivePortal = hasCaptivePortal,
++    )
++
++    private fun capabilitySignature(caps: NetworkCapabilities): Int = buildCapabilitySignature(
++        hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
++        hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
++        hasEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
++        hasVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
++        hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
++        isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
++        isNotMetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
++        hasCaptivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
++    )
++
+     // NB: API 26 以下跑在 ConnectivityThread；26+ 经 register 传 callbackHandler
+     // 派发到专用 worker 线程（曾用 mainHandler 派发到进程主线程，
+     // 测速多监听器 + onCapabilitiesChanged 风暴时主线程被秒级阻塞 → 界面卡死）
+@@ -123,6 +176,12 @@ object DefaultNetworkListener {
+         private var lastUpdateNetwork: Network? = null
+         private var lastUpdateTime = 0L
+ 
++        @Volatile
++        private var lastCapabilityNetwork: Network? = null
++
++        @Volatile
++        private var lastCapabilitySignature: Int? = null
++
+         @Volatile
+         private var lastKnownPublicIPv6: Boolean? = null
+ 
+@@ -143,6 +202,10 @@ object DefaultNetworkListener {
+             cancelPendingUpdate()
+             lastUpdateNetwork = network
+             lastUpdateTime = SystemClock.elapsedRealtime()
++            lastCapabilityNetwork = network
++            lastCapabilitySignature = runCatching {
++                SagerNet.connectivity.getNetworkCapabilities(network)?.let(::capabilitySignature)
++            }.getOrNull()
+             val lp = runCatching { SagerNet.connectivity.getLinkProperties(network) }.getOrNull()
+             lastKnownPublicIPv6 = lp?.let { NetworkIPv6Detector.inspectLinkProperties(it).hasPublicIPv6 }
+             lastKnownInterfaceName = lp?.interfaceName
+@@ -177,9 +240,15 @@ object DefaultNetworkListener {
+ 
+         override fun onCapabilitiesChanged(
+             network: Network, networkCapabilities: NetworkCapabilities
+-        ) { // it's a good idea to refresh capabilities
++        ) {
++            val sig = capabilitySignature(networkCapabilities)
++            if (lastCapabilityNetwork == network && lastCapabilitySignature == sig) {
++                return
++            }
++            lastCapabilityNetwork = network
++            lastCapabilitySignature = sig
+             val now = SystemClock.elapsedRealtime()
+-            // 500ms 防抖：若短时间内针对同一网络连续触发网络属性变化（如信号抖动、速率协商），进行合并防抖
++            // 500ms 防抖：若短时间内针对同一网络连续触发网络属性变化，进行合并防抖
+             if (lastUpdateNetwork == network && now - lastUpdateTime < 500L) {
+                 cancelPendingUpdate()
+                 val runnable = Runnable {
+@@ -202,6 +271,8 @@ object DefaultNetworkListener {
+             cancelPendingUpdate()
+             lastUpdateNetwork = null
+             lastUpdateTime = 0L
++            lastCapabilityNetwork = null
++            lastCapabilitySignature = null
+             lastKnownPublicIPv6 = null
+             lastKnownInterfaceName = null
+             lastKnownAddressSignature = null
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/utils/NetworkIPv6Detector.kt b/app/src/main/java/io/nekohasekai/sagernet/utils/NetworkIPv6Detector.kt
+index f55a9785..cae73e24 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/utils/NetworkIPv6Detector.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/utils/NetworkIPv6Detector.kt
+@@ -155,9 +155,15 @@ object NetworkIPv6Detector {
+             ?: NetworkIpCapabilities(hasIPv4 = true, hasPublicIPv6 = false)
+     }
+ 
++    @Volatile
++    private var lastSyncedPublicIPv6: Boolean? = null
++
+     fun syncToCore(lp: LinkProperties? = null): NetworkIpCapabilities {
+         val caps = if (lp != null) inspectLinkProperties(lp) else inspectDefaultPhysicalNetwork()
+-        runCatching { Libcore.setDirectNetworkIPv6Available(caps.hasPublicIPv6) }
++        if (lastSyncedPublicIPv6 != caps.hasPublicIPv6) {
++            runCatching { Libcore.setDirectNetworkIPv6Available(caps.hasPublicIPv6) }
++                .onSuccess { lastSyncedPublicIPv6 = caps.hasPublicIPv6 }
++        }
+         return caps
+     }
+ }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/utils/PackageCache.kt b/app/src/main/java/io/nekohasekai/sagernet/utils/PackageCache.kt
+index fd4a3f7e..217131bb 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/utils/PackageCache.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/utils/PackageCache.kt
+@@ -25,6 +25,13 @@ object PackageCache {
+     lateinit var installedPluginPackages: Map<String, PackageInfo>
+     lateinit var installedApps: Map<String, ApplicationInfo>
+     lateinit var packageMap: Map<String, Int>
++    private val stale = AtomicBoolean(false)
++    private val reloadLock = Any()
++    private val bgReloadLock = Any()
++    private var bgReloadJob: kotlinx.coroutines.Job? = null
++
++    internal fun isStale(): Boolean = stale.get()
++
+     val uidMap = HashMap<Int, HashSet<String>>()
+     val loaded = Mutex(true)
+     var registerd = AtomicBoolean(false)
+@@ -34,70 +41,84 @@ object PackageCache {
+         if (registerd.getAndSet(true)) return
+         reload()
+         app.listenForPackageChanges(false) {
+-            reload()
+             labelCache.clear()
++            if (SagerNet.application.isBgProcess) {
++                synchronized(bgReloadLock) {
++                    bgReloadJob?.cancel()
++                    bgReloadJob = io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher {
++                        kotlinx.coroutines.delay(2_000L)
++                        reload()
++                    }
++                }
++            } else {
++                // Defer full PackageManager scans until the main process actually needs fresh package info.
++                stale.set(true)
++            }
+         }
+         loaded.unlock()
+     }
+ 
+     @SuppressLint("InlinedApi")
+     fun reload() {
+-        val installed = if (SagerNet.application.isBgProcess) {
+-            installedPackages = emptyMap()
+-            installedPluginPackages = emptyMap()
+-            try {
+-                app.packageManager.getInstalledApplications(0)
+-            } catch (t: Throwable) {
+-                Logs.e(t)
+-                emptyList()
+-            }
+-        } else {
+-            val rawPackageInfo = try {
+-                app.packageManager.getInstalledPackages(
+-                    PackageManager.MATCH_UNINSTALLED_PACKAGES
+-                            or PackageManager.GET_PERMISSIONS
+-                            or PackageManager.GET_PROVIDERS
+-                            or PackageManager.GET_META_DATA
+-                )
+-            } catch (t: Throwable) {
+-                Logs.e(t)
++        synchronized(reloadLock) {
++            stale.set(false)
++            val installed = if (SagerNet.application.isBgProcess) {
++                installedPackages = emptyMap()
++                installedPluginPackages = emptyMap()
+                 try {
+-                    app.packageManager.getInstalledPackages(0)
+-                } catch (t2: Throwable) {
+-                    Logs.e(t2)
++                    app.packageManager.getInstalledApplications(0)
++                } catch (t: Throwable) {
++                    Logs.e(t)
+                     emptyList()
+                 }
+-            }
+-
+-            installedPackages = rawPackageInfo.filter {
+-                when (it.packageName) {
+-                    "android" -> true
+-                    else -> it.requestedPermissions?.contains(Manifest.permission.INTERNET) == true
++            } else {
++                val rawPackageInfo = try {
++                    app.packageManager.getInstalledPackages(
++                        PackageManager.MATCH_UNINSTALLED_PACKAGES
++                                or PackageManager.GET_PERMISSIONS
++                                or PackageManager.GET_PROVIDERS
++                                or PackageManager.GET_META_DATA
++                    )
++                } catch (t: Throwable) {
++                    Logs.e(t)
++                    try {
++                        app.packageManager.getInstalledPackages(0)
++                    } catch (t2: Throwable) {
++                        Logs.e(t2)
++                        emptyList()
++                    }
+                 }
+-            }.associateBy { it.packageName }
+ 
+-            installedPluginPackages = rawPackageInfo.filter {
+-                Plugins.isExe(it)
+-            }.associateBy { it.packageName }
++                installedPackages = rawPackageInfo.filter {
++                    when (it.packageName) {
++                        "android" -> true
++                        else -> it.requestedPermissions?.contains(Manifest.permission.INTERNET) == true
++                    }
++                }.associateBy { it.packageName }
++
++                installedPluginPackages = rawPackageInfo.filter {
++                    Plugins.isExe(it)
++                }.associateBy { it.packageName }
+ 
+-            try {
+-                app.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+-            } catch (t: Throwable) {
+-                Logs.e(t)
+                 try {
+-                    app.packageManager.getInstalledApplications(0)
+-                } catch (t2: Throwable) {
+-                    Logs.e(t2)
+-                    emptyList()
++                    app.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
++                } catch (t: Throwable) {
++                    Logs.e(t)
++                    try {
++                        app.packageManager.getInstalledApplications(0)
++                    } catch (t2: Throwable) {
++                        Logs.e(t2)
++                        emptyList()
++                    }
+                 }
+             }
+-        }
+-        installedApps = installed.associateBy { it.packageName }
+-        packageMap = installed.associate { it.packageName to it.uid }
+-        uidMap.clear()
+-        for (info in installed) {
+-            val uid = info.uid
+-            uidMap.getOrPut(uid) { HashSet() }.add(info.packageName)
++            installedApps = installed.associateBy { it.packageName }
++            packageMap = installed.associate { it.packageName to it.uid }
++            uidMap.clear()
++            for (info in installed) {
++                val uid = info.uid
++                uidMap.getOrPut(uid) { HashSet() }.add(info.packageName)
++            }
+         }
+     }
+ 
+@@ -106,6 +127,11 @@ object PackageCache {
+ 
+     fun awaitLoadSync() {
+         if (::packageMap.isInitialized) {
++            if (stale.get()) {
++                synchronized(reloadLock) {
++                    if (stale.get()) reload()
++                }
++            }
+             return
+         }
+         if (!registerd.get()) {
+@@ -129,6 +155,11 @@ object PackageCache {
+                 }
+             }
+         }
++        if (stale.get()) {
++            synchronized(reloadLock) {
++                if (stale.get()) reload()
++            }
++        }
+     }
+ 
+     private val labelCache = ConcurrentHashMap<String, String>()
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgets.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgets.kt
+index 365115dc..296dc8fb 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgets.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgets.kt
+@@ -27,11 +27,25 @@ object OwnBoxWidgetHelper {
+         OwnBoxWidget4x2::class.java, OwnBoxWidgetProvider::class.java
+     )
+     private var lastSpeed: SpeedDisplayData? = null
++    private var lastSpeedText: String? = null
++    private var lastTotalText: String? = null
+     private var lastProfileId: Long? = null
+     private var lastNotification: ServiceNotification? = null
++    @Volatile private var cachedShowDirectSpeed: Boolean = true
+     @Volatile var hasSpeedWidgets = false
+         private set
+ 
++    internal fun shouldUpdateWidgetText(
++        lastText: String?,
++        lastExtra: String?,
++        nextText: String,
++        nextExtra: String?,
++    ): Boolean = lastText != nextText || lastExtra != nextExtra
++
++    internal fun refreshPreferences() {
++        cachedShowDirectSpeed = DataStore.showDirectSpeed
++    }
++
+     fun hasWidgets(context: Context): Boolean {
+         val manager = AppWidgetManager.getInstance(context)
+         return providers.any { manager.getAppWidgetIds(ComponentName(context, it)).isNotEmpty() }
+@@ -40,6 +54,7 @@ object OwnBoxWidgetHelper {
+     // Full state changes and partial speed updates must be applied in order.
+     @Synchronized
+     fun updateAllWidgets(context: Context) {
++        cachedShowDirectSpeed = DataStore.showDirectSpeed
+         val manager = AppWidgetManager.getInstance(context)
+         val ids = providers.associateWith { manager.getAppWidgetIds(ComponentName(context, it)) }
+         hasSpeedWidgets = ids.getValue(OwnBoxWidget2x2::class.java).isNotEmpty() ||
+@@ -50,6 +65,8 @@ object OwnBoxWidgetHelper {
+             lastProfileId != profile?.id || lastNotification !== service.notification
+         ) {
+             lastSpeed = null
++            lastSpeedText = null
++            lastTotalText = null
+             lastNotification = null
+             lastProfileId = null
+         }
+@@ -68,26 +85,36 @@ object OwnBoxWidgetHelper {
+         if (!hasSpeedWidgets || service.notification !== owner || service.proxy?.profile?.id != profileId ||
+             service.state != BaseService.State.Connected || service.isSmartStopped
+         ) return
+-        if (lastNotification === owner && lastProfileId == profileId && lastSpeed == speed) return
+         val context = SagerNet.application
++        val nextSpeedText = speedText(context, speed)
++        val nextTotalText = totalText(context, speed)
++        val sameOwner = lastNotification === owner && lastProfileId == profileId
++        lastSpeed = speed
++        if (sameOwner && !shouldUpdateWidgetText(lastSpeedText, lastTotalText, nextSpeedText, nextTotalText)) return
+         val manager = AppWidgetManager.getInstance(context)
+-        fun update(provider: Class<*>, layout: Int, showTotal: Boolean) {
+-            val ids = manager.getAppWidgetIds(ComponentName(context, provider))
+-            if (ids.isEmpty()) return
+-            val views = RemoteViews(context.packageName, layout)
+-            views.setTextViewText(R.id.widget_speed, speedText(context, speed))
+-            if (showTotal) views.setTextViewText(R.id.widget_traffic_total, totalText(context, speed))
+-            manager.partiallyUpdateAppWidget(ids, views)
++        val updateSpeedOnly = !sameOwner || lastSpeedText != nextSpeedText
++        val updateTotalOnly = !sameOwner || lastTotalText != nextTotalText
++        val ids2x2 = manager.getAppWidgetIds(ComponentName(context, OwnBoxWidget2x2::class.java))
++        if (ids2x2.isNotEmpty() && updateSpeedOnly) {
++            val views = RemoteViews(context.packageName, R.layout.widget_proxy_2x2)
++            views.setTextViewText(R.id.widget_speed, nextSpeedText)
++            manager.partiallyUpdateAppWidget(ids2x2, views)
+         }
+-        update(OwnBoxWidget2x2::class.java, R.layout.widget_proxy_2x2, false)
+-        update(OwnBoxWidget4x2::class.java, R.layout.widget_proxy_4x2, true)
+-        lastSpeed = speed
++        val ids4x2 = manager.getAppWidgetIds(ComponentName(context, OwnBoxWidget4x2::class.java))
++        if (ids4x2.isNotEmpty() && (updateSpeedOnly || updateTotalOnly)) {
++            val views = RemoteViews(context.packageName, R.layout.widget_proxy_4x2)
++            if (updateSpeedOnly) views.setTextViewText(R.id.widget_speed, nextSpeedText)
++            if (updateTotalOnly) views.setTextViewText(R.id.widget_traffic_total, nextTotalText)
++            manager.partiallyUpdateAppWidget(ids4x2, views)
++        }
++        lastSpeedText = nextSpeedText
++        lastTotalText = nextTotalText
+         lastProfileId = profileId
+         lastNotification = owner
+     }
+ 
+     private fun speedText(context: Context, stats: SpeedDisplayData): String {
+-        val direct = DataStore.showDirectSpeed
++        val direct = cachedShowDirectSpeed
+         val tx = stats.txRateProxy + if (direct) stats.txRateDirect else 0L
+         val rx = stats.rxRateProxy + if (direct) stats.rxRateDirect else 0L
+         return "↑ ${Formatter.formatFileSize(context, tx)}/s  ↓ ${Formatter.formatFileSize(context, rx)}/s"
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/SpeedGaugeView.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/SpeedGaugeView.kt
+index b4a5c177..1623368a 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/widget/SpeedGaugeView.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/widget/SpeedGaugeView.kt
+@@ -57,6 +57,30 @@ class SpeedGaugeView @JvmOverloads constructor(
+     private var sweepPhase = 0f
+     private var fractionAnimator: ValueAnimator? = null
+     private var sweepAnimator: ValueAnimator? = null
++    private var isIndeterminate = false
++
++    private fun startSweepAnimator() {
++        if (sweepAnimator != null || !isAttachedToWindow || windowVisibility != VISIBLE || !isShown) return
++        sweepAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
++            duration = 1400L
++            repeatCount = ValueAnimator.INFINITE
++            repeatMode = ValueAnimator.REVERSE
++            interpolator = LinearInterpolator()
++            addUpdateListener {
++                sweepPhase = it.animatedValue as Float
++                invalidate()
++            }
++            start()
++        }
++    }
++
++    private fun stopAnimators() {
++        fractionAnimator?.cancel()
++        sweepAnimator?.cancel()
++        fractionAnimator = null
++        sweepAnimator = null
++        fraction = targetFraction
++    }
+ 
+     fun setReading(mbps: Double?, label: String, color: Int, indeterminate: Boolean = false) {
+         val reading = mbps?.takeIf { it.isFinite() && it >= 0 }
+@@ -67,20 +91,11 @@ class SpeedGaugeView @JvmOverloads constructor(
+         }
+         unitText = if (reading != null && reading >= 1000.0) label.replace("Mbps", "Gbps") else label
+         tint = color
++        isIndeterminate = indeterminate
+ 
+-        if (indeterminate && sweepAnimator == null) {
+-            sweepAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+-                duration = 1400L
+-                repeatCount = ValueAnimator.INFINITE
+-                repeatMode = ValueAnimator.REVERSE
+-                interpolator = LinearInterpolator()
+-                addUpdateListener {
+-                    sweepPhase = it.animatedValue as Float
+-                    invalidate()
+-                }
+-                start()
+-            }
+-        } else if (!indeterminate) {
++        if (indeterminate) {
++            startSweepAnimator()
++        } else {
+             sweepAnimator?.cancel()
+             sweepAnimator = null
+         }
+@@ -89,14 +104,18 @@ class SpeedGaugeView @JvmOverloads constructor(
+         if (abs(target - targetFraction) > 0.001f) {
+             targetFraction = target
+             fractionAnimator?.cancel()
+-            fractionAnimator = ValueAnimator.ofFloat(fraction, target).apply {
+-                duration = 220L
+-                interpolator = DecelerateInterpolator()
+-                addUpdateListener {
+-                    fraction = it.animatedValue as Float
+-                    invalidate()
++            if (isAttachedToWindow && windowVisibility == VISIBLE && isShown) {
++                fractionAnimator = ValueAnimator.ofFloat(fraction, target).apply {
++                    duration = 220L
++                    interpolator = DecelerateInterpolator()
++                    addUpdateListener {
++                        fraction = it.animatedValue as Float
++                        invalidate()
++                    }
++                    start()
+                 }
+-                start()
++            } else {
++                fraction = target
+             }
+         }
+         invalidate()
+@@ -109,12 +128,31 @@ class SpeedGaugeView @JvmOverloads constructor(
+         return ((lower + (reading - scale[lower]) / (scale[upper] - scale[lower])) / scale.lastIndex).toFloat()
+     }
+ 
++    override fun onVisibilityAggregated(isVisible: Boolean) {
++        super.onVisibilityAggregated(isVisible)
++        if (isVisible) {
++            if (isIndeterminate) startSweepAnimator()
++        } else {
++            stopAnimators()
++        }
++    }
++
++    override fun onWindowVisibilityChanged(visibility: Int) {
++        super.onWindowVisibilityChanged(visibility)
++        if (visibility == VISIBLE) {
++            if (isIndeterminate) startSweepAnimator()
++        } else {
++            stopAnimators()
++        }
++    }
++
++    override fun onAttachedToWindow() {
++        super.onAttachedToWindow()
++        if (isIndeterminate) startSweepAnimator()
++    }
++
+     override fun onDetachedFromWindow() {
+-        fractionAnimator?.cancel()
+-        sweepAnimator?.cancel()
+-        fractionAnimator = null
+-        sweepAnimator = null
+-        fraction = targetFraction
++        stopAnimators()
+         super.onDetachedFromWindow()
+     }
+ 
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
+index 94269fd6..1b022fd1 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt
+@@ -24,6 +24,7 @@ import androidx.coordinatorlayout.widget.CoordinatorLayout
+ import androidx.core.graphics.ColorUtils
+ import androidx.core.view.ViewCompat
+ import androidx.core.view.WindowInsetsCompat
++import androidx.lifecycle.Lifecycle
+ import androidx.lifecycle.lifecycleScope
+ import com.google.android.material.bottomappbar.BottomAppBar
+ import io.nekohasekai.sagernet.R
+@@ -944,6 +945,10 @@ class StatsBar @JvmOverloads constructor(
+     private var lastMeasureTime: Long = 0L
+     private var lastSilentTestStartTime: Long = 0L
+     private var lastSilentTestFailTime: Long = 0L
++    private var deferredLatencyCheck = false
++    private var deferredLandingIpRefresh = false
++    private var activeLandingIpIsAuto = false
++    private var activeLatencyIsSilent = false
+     private var isTestingRealLatency = false
+     private var activeLatencyJob: Job? = null
+     private var latencyTestSeq: Int = 0
+@@ -962,6 +967,8 @@ class StatsBar @JvmOverloads constructor(
+         lastSilentTestStartTime = 0L
+         lastSilentTestFailTime = 0L
+         isTestingRealLatency = false
++        activeLatencyIsSilent = false
++        deferredLatencyCheck = false
+         latencyTestSeq++
+         activeLatencyJob?.cancel()
+         activeLatencyJob = null
+@@ -1066,6 +1073,28 @@ class StatsBar @JvmOverloads constructor(
+         }
+     }
+ 
++    fun pauseBackgroundChecks() {
++        runOnUi {
++            if (activeLandingIpIsAuto && landingIpJob?.isActive == true) {
++                landingIpJob?.cancel()
++                landingIpJob = null
++                activeLandingIpIsAuto = false
++                deferredLandingIpRefresh = true
++            }
++            if (activeLatencyIsSilent && activeLatencyJob?.isActive == true) {
++                activeLatencyJob?.cancel()
++                activeLatencyJob = null
++                activeLatencyIsSilent = false
++                isTestingRealLatency = false
++                latencyTestSeq++
++                // The cancelled probe never finished, so do not let the shared
++                // silent cooldown swallow the resync on return.
++                lastSilentTestStartTime = 0L
++                deferredLatencyCheck = true
++            }
++        }
++    }
++
+     fun resetForPendingSwitch() {
+         runOnUi {
+             // Patch 28: keep the frozen latency/IP text through the switch;
+@@ -1073,12 +1102,20 @@ class StatsBar @JvmOverloads constructor(
+             if (isSwitchLocked()) return@runOnUi
+             landingIpJob?.cancel()
+             landingIpJob = null
++            activeLandingIpIsAuto = false
++            deferredLandingIpRefresh = false
+             if (lastMeasuredLatency <= 0) updateStatusViews()
+         }
+     }
+ 
+     fun refreshDisplay() {
+         runOnUi {
++            if (!DataStore.showLandingIp) {
++                landingIpJob?.cancel()
++                landingIpJob = null
++                activeLandingIpIsAuto = false
++                deferredLandingIpRefresh = false
++            }
+             updateThemeColors()
+             if (currentState == BaseService.State.Connected || DataStore.serviceState.connected) {
+                 if (currentState != BaseService.State.Connected) {
+@@ -1086,10 +1123,22 @@ class StatsBar @JvmOverloads constructor(
+                 }
+                 btnIpDetail?.visibility = if (DataStore.showLandingIp) View.VISIBLE else View.GONE
+                 updateStatusViews()
+-                if (DataStore.showLandingIp && LandingIpManager.getCachedInfo(expectedProfileId = DataStore.selectedProxy) == null) {
++                val activity = context as? MainActivity
++                val isStarted = activity == null || activity.isActivityStarted || activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
++                if (!isStarted) {
++                    if (DataStore.showLandingIp && LandingIpManager.getCachedInfo(expectedProfileId = DataStore.selectedProxy) == null) {
++                        deferredLandingIpRefresh = true
++                    }
++                    if (lastMeasuredLatency <= 0) {
++                        deferredLatencyCheck = true
++                    }
++                    return@runOnUi
++                }
++                if (DataStore.showLandingIp && (deferredLandingIpRefresh || LandingIpManager.getCachedInfo(expectedProfileId = DataStore.selectedProxy) == null)) {
+                     refreshLandingIp(forceRefresh = false, isAutoRefresh = true)
+                 }
+-                if (lastMeasuredLatency <= 0) {
++                if (deferredLatencyCheck || lastMeasuredLatency <= 0) {
++                    deferredLatencyCheck = false
+                     testConnection(silent = true)
+                 }
+             }
+@@ -1130,6 +1179,8 @@ class StatsBar @JvmOverloads constructor(
+                 resetLatencyState()
+                 landingIpJob?.cancel()
+                 landingIpJob = null
++                activeLandingIpIsAuto = false
++                deferredLandingIpRefresh = false
+                 LandingIpManager.clearCache(resetBackoff = true)
+                 pendingDisconnectedReset = true
+                 val isVisiblyOnScreen = isLaidOut && visibilityProgress > 0f
+@@ -1153,14 +1204,27 @@ class StatsBar @JvmOverloads constructor(
+             if (!DataStore.showLandingIp) {
+                 landingIpJob?.cancel()
+                 landingIpJob = null
++                activeLandingIpIsAuto = false
++                deferredLandingIpRefresh = false
+                 btnIpDetail?.visibility = View.GONE
+                 setStatusIpVisible(false)
+                 updateStatusViews()
+                 return@runOnUi
+             }
++            val activity = context as? MainActivity
++            if (isAutoRefresh && activity != null && !activity.isActivityStarted && !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
++                deferredLandingIpRefresh = true
++                if (activeLandingIpIsAuto) {
++                    landingIpJob?.cancel()
++                    landingIpJob = null
++                    activeLandingIpIsAuto = false
++                }
++                return@runOnUi
++            }
+             val currentProfile = DataStore.selectedProxy
+             val cached = LandingIpManager.getCachedInfo(expectedProfileId = currentProfile)
+             if (!forceRefresh && cached != null) {
++                deferredLandingIpRefresh = false
+                 btnIpDetail?.visibility = View.VISIBLE
+                 updateStatusViews()
+                 return@runOnUi
+@@ -1169,6 +1233,7 @@ class StatsBar @JvmOverloads constructor(
+                 return@runOnUi
+             }
+ 
++            deferredLandingIpRefresh = false
+             if (forceRefresh) {
+                 LandingIpManager.clearCache(resetBackoff = true)
+             }
+@@ -1181,7 +1246,7 @@ class StatsBar @JvmOverloads constructor(
+             }
+ 
+             landingIpJob?.cancel()
+-            val activity = context as? MainActivity
++            activeLandingIpIsAuto = isAutoRefresh
+             val scope = activity?.lifecycleScope ?: CoroutineScope(Dispatchers.Main)
+             landingIpJob = scope.launch {
+                 if (forceRefresh && isAutoRefresh) {
+@@ -1267,6 +1332,13 @@ class StatsBar @JvmOverloads constructor(
+ 
+             // 自动静默检测时避免并发重复请求与失败风暴；用户主动点击（silent = false）时总是立即重测并显示“正在测试…”
+             if (silent) {
++                // Patch 53: silent checks are deferred while the activity is
++                // stopped and resynced by refreshDisplay() on the way back.
++                if (!activity.isActivityStarted && !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
++                    deferredLatencyCheck = true
++                    return@runOnUi
++                }
++                deferredLatencyCheck = false
+                 if (isTestingRealLatency) {
+                     return@runOnUi
+                 }
+@@ -1284,12 +1356,14 @@ class StatsBar @JvmOverloads constructor(
+                 }
+                 lastSilentTestStartTime = now
+             } else {
++                deferredLatencyCheck = false
+                 lastSilentTestFailTime = 0L
+                 activeLatencyJob?.cancel()
+             }
+ 
+             val seq = ++latencyTestSeq
+             isTestingRealLatency = true
++            activeLatencyIsSilent = silent
+             if (!silent || lastMeasuredLatency <= 0) {
+                 updateStatusViews(customStatus = app.getText(R.string.connection_test_testing))
+             }
+diff --git a/app/src/main/java/moe/matsuri/nb4a/NativeInterface.kt b/app/src/main/java/moe/matsuri/nb4a/NativeInterface.kt
+index 3e0f86e4..8bcad52e 100644
+--- a/app/src/main/java/moe/matsuri/nb4a/NativeInterface.kt
++++ b/app/src/main/java/moe/matsuri/nb4a/NativeInterface.kt
+@@ -458,9 +458,7 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
+                         data.notification?.refresh(newTitle)
+                         ProfileManager.postUpdate(id, true)
+                         activeProfile.let { ProfileManager.postUpdate(it.id, true) }
+-                        data.binder.broadcast { b ->
+-                            b.cbSelectorUpdate(activeProfile.id)
+-                        }
++                        data.binder.broadcastSelectorUpdate(activeProfile.id)
+                     }
+                     return@runOnDefaultDispatcher
+                 }
+@@ -479,9 +477,7 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
+                 }
+                 DataStore.currentProfile = id
+                 // post binder
+-                data.binder.broadcast { b ->
+-                    b.cbSelectorUpdate(id)
+-                }
++                data.binder.broadcastSelectorUpdate(id)
+             }
+         }
+     }
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/PowerOptimizationHelpersTest.kt b/app/src/test/java/io/nekohasekai/sagernet/PowerOptimizationHelpersTest.kt
+new file mode 100644
+index 00000000..74d7d9a2
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/PowerOptimizationHelpersTest.kt
+@@ -0,0 +1,99 @@
++package io.nekohasekai.sagernet
++
++import io.nekohasekai.sagernet.bg.ServiceNotification
++import io.nekohasekai.sagernet.fmt.resolveOutboundTcpKeepAlive
++import io.nekohasekai.sagernet.widget.OwnBoxWidgetHelper
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import java.io.File
++
++class PowerOptimizationHelpersTest {
++
++    private fun repoFile(relative: String): File {
++        return sequenceOf(File(relative), File("..", relative))
++            .firstOrNull { it.exists() } ?: File(relative)
++    }
++
++    @Test
++    fun resolveOutboundTcpKeepAlive_tiersByWakeLock() {
++        assertEquals("45s" to "30s", resolveOutboundTcpKeepAlive(acquireWakeLock = true))
++        assertEquals("180s" to "60s", resolveOutboundTcpKeepAlive(acquireWakeLock = false))
++    }
++
++    @Test
++    fun shouldNotifyStandard_deduplicatesUnchangedWithinRefreshWindow() {
++        val base = ServiceNotification.StandardNotificationRender(
++            title = "Node A",
++            contentText = "↑ 1.0 KB/s ↓ 2.0 KB/s",
++            subText = "↑ 10 MB ↓ 20 MB",
++            showDirect = false,
++        )
++        assertTrue(ServiceNotification.shouldNotifyStandard(null, base, elapsedMs = 0L))
++        assertFalse(ServiceNotification.shouldNotifyStandard(base, base.copy(), elapsedMs = 29_999L))
++        assertTrue(ServiceNotification.shouldNotifyStandard(base, base.copy(), elapsedMs = 30_000L))
++        assertTrue(ServiceNotification.shouldNotifyStandard(base, base.copy(title = "Node B"), elapsedMs = 1_000L))
++        assertTrue(ServiceNotification.shouldNotifyStandard(base, base.copy(contentText = "↑ 3.0 KB/s ↓ 2.0 KB/s"), elapsedMs = 1_000L))
++        assertTrue(ServiceNotification.shouldNotifyStandard(base, base.copy(subText = "↑ 11 MB ↓ 20 MB"), elapsedMs = 1_000L))
++        assertTrue(ServiceNotification.shouldNotifyStandard(base, base.copy(showDirect = true), elapsedMs = 1_000L))
++    }
++
++    @Test
++    fun shouldNotifyLive_deduplicatesIdenticalRenderedCard() {
++        val base = ServiceNotification.LiveNotificationRender(
++            title = "Node A",
++            collapsed = "2.0 KB/s",
++            expandedTitle = "Node A",
++            content = "↑ 1.0 KB/s ↓ 2.0 KB/s",
++            subText = "JP",
++            showCapsule = true,
++        )
++        assertTrue(ServiceNotification.shouldNotifyLive(null, base))
++        assertFalse(ServiceNotification.shouldNotifyLive(base, base.copy()))
++        assertTrue(ServiceNotification.shouldNotifyLive(base, base.copy(showCapsule = false)))
++        assertTrue(ServiceNotification.shouldNotifyLive(base, base.copy(collapsed = "3.0 KB/s")))
++    }
++
++    @Test
++    fun shouldUpdateWidgetText_onlyUpdatesWhenRenderedTextChanges() {
++        assertTrue(OwnBoxWidgetHelper.shouldUpdateWidgetText(null, null, "↑ 0 B/s ↓ 0 B/s", "0 B"))
++        assertFalse(OwnBoxWidgetHelper.shouldUpdateWidgetText("↑ 0 B/s ↓ 0 B/s", "0 B", "↑ 0 B/s ↓ 0 B/s", "0 B"))
++        assertTrue(OwnBoxWidgetHelper.shouldUpdateWidgetText("↑ 0 B/s ↓ 0 B/s", "0 B", "↑ 1 KB/s ↓ 0 B/s", "0 B"))
++        assertTrue(OwnBoxWidgetHelper.shouldUpdateWidgetText("↑ 0 B/s ↓ 0 B/s", "0 B", "↑ 0 B/s ↓ 0 B/s", "1 KB"))
++    }
++
++    @Test
++    fun powerOptimizationContracts_preserveStabilityAndFixBinderLeak() {
++        val baseService = repoFile("app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt").readText()
++        val baseServiceCode = baseService.lineSequence()
++            .filterNot { it.trimStart().startsWith("//") }
++            .joinToString("\n")
++        assertTrue(baseServiceCode.contains("ConcurrentHashMap<IBinder, Int>()"))
++        assertTrue(baseServiceCode.contains("callbackIdMap.put(token, id) == null"))
++        assertTrue(baseServiceCode.contains("callbackIdMap.remove(callback.asBinder())"))
++        val selectorBlock = baseServiceCode.substringAfter("suspend fun broadcastSelectorUpdate").substringBefore("override fun unregisterCallback")
++        assertFalse(selectorBlock.contains("CONNECTION_ID_MAIN_ACTIVITY_BACKGROUND"))
++        assertTrue(selectorBlock.contains("CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND"))
++        assertTrue(selectorBlock.contains("CONNECTION_ID_TILE"))
++        assertTrue(selectorBlock.contains("CONNECTION_ID_STRATEGY_FOREGROUND"))
++
++        // Never close idle connections or pause core on screen-off / Doze.
++        assertFalse(baseServiceCode.contains("CloseIdleConnections"))
++        assertFalse(baseServiceCode.contains("closeIdleConnections"))
++        assertFalse(baseServiceCode.contains("DevicePause()"))
++        assertFalse(baseServiceCode.contains("proxy?.box?.sleep()"))
++
++        // Multi-instance invalidation removed from both Room databases.
++        val sagerDb = repoFile("app/src/main/java/io/nekohasekai/sagernet/database/SagerDatabase.kt").readText()
++        val publicDb = repoFile("app/src/main/java/io/nekohasekai/sagernet/database/preference/PublicDatabase.kt").readText()
++        assertFalse(sagerDb.contains("enableMultiInstanceInvalidation"))
++        assertFalse(publicDb.contains("enableMultiInstanceInvalidation"))
++
++        // Strategy group probers must not pause on wakeLock or screen-off.
++        val autoSelectProbe = repoFile("libcore/protocol/autoselect/probe.go").readText()
++        assertFalse(autoSelectProbe.contains("acquireWakeLock"))
++        assertFalse(autoSelectProbe.contains("wakeLock"))
++        assertFalse(autoSelectProbe.contains("screenOff"))
++    }
++}
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ServiceStartupAndToggleResilienceContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ServiceStartupAndToggleResilienceContractTest.kt
+index 73abe703..9b28be8b 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/ServiceStartupAndToggleResilienceContractTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/ServiceStartupAndToggleResilienceContractTest.kt
+@@ -35,7 +35,7 @@ class ServiceStartupAndToggleResilienceContractTest {
+     @Test
+     fun baseServiceBoundsStopAndCloseAndTracksStuckStopping() {
+         val src = source("src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt")
+-        assertTrue(src.contains("ConcurrentHashMap<ISagerNetServiceCallback, Int>()"))
++        assertTrue(src.contains("ConcurrentHashMap<IBinder, Int>()"))
+         assertTrue(src.contains("stoppingSinceElapsedMs"))
+         assertTrue(src.contains("forced-recovery-stuck-stopping"))
+         assertTrue(src.contains("withTimeoutOrNull(5000L)"))
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/utils/DefaultNetworkListenerTest.kt b/app/src/test/java/io/nekohasekai/sagernet/utils/DefaultNetworkListenerTest.kt
+index 474e443e..c93f5cc8 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/utils/DefaultNetworkListenerTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/utils/DefaultNetworkListenerTest.kt
+@@ -61,4 +61,38 @@ class DefaultNetworkListenerTest {
+         )
+         assertNotEquals(initial, changedIpv6Only)
+     }
++
++    @Test
++    fun buildCapabilitySignatureTracksTransportsAndKeyCapabilitiesOnly() {
++        val base = buildNetworkCapabilitySignature(
++            hasWifi = true,
++            hasCellular = false,
++            hasEthernet = false,
++            hasVpn = false,
++            hasInternet = true,
++            isValidated = true,
++            isNotMetered = true,
++            hasCaptivePortal = false,
++        )
++        val same = buildNetworkCapabilitySignature(
++            hasWifi = true,
++            hasCellular = false,
++            hasEthernet = false,
++            hasVpn = false,
++            hasInternet = true,
++            isValidated = true,
++            isNotMetered = true,
++            hasCaptivePortal = false,
++        )
++        assertEquals(base, same)
++
++        assertNotEquals(base, buildNetworkCapabilitySignature(false, false, false, false, true, true, true, false))
++        assertNotEquals(base, buildNetworkCapabilitySignature(true, true, false, false, true, true, true, false))
++        assertNotEquals(base, buildNetworkCapabilitySignature(true, false, true, false, true, true, true, false))
++        assertNotEquals(base, buildNetworkCapabilitySignature(true, false, false, true, true, true, true, false))
++        assertNotEquals(base, buildNetworkCapabilitySignature(true, false, false, false, false, true, true, false))
++        assertNotEquals(base, buildNetworkCapabilitySignature(true, false, false, false, true, false, true, false))
++        assertNotEquals(base, buildNetworkCapabilitySignature(true, false, false, false, true, true, false, false))
++        assertNotEquals(base, buildNetworkCapabilitySignature(true, false, false, false, true, true, true, true))
++    }
+ }
+diff --git a/libcore/log.go b/libcore/log.go
+index 5291ac5e..16a0d0d1 100644
+--- a/libcore/log.go
++++ b/libcore/log.go
+@@ -10,11 +10,12 @@ import (
+ )
+ 
+ type fileLogWriter struct {
+-	access   sync.Mutex
+-	file     *os.File
+-	path     string
+-	maxSize  int64
+-	disabled bool
++	access      sync.Mutex
++	file        *os.File
++	path        string
++	maxSize     int64
++	currentSize int64
++	disabled    bool
+ }
+ 
+ var platformLog = new(fileLogWriter)
+@@ -39,7 +40,14 @@ func setupLog(maxSizeBytes int, path string, truncateOnStart bool, disabled bool
+ 		log.Println("open log file failed:", err)
+ 		return
+ 	}
++	var size int64
++	if !truncateOnStart {
++		if info, statErr := file.Stat(); statErr == nil {
++			size = info.Size()
++		}
++	}
+ 	platformLog.file = file
++	platformLog.currentSize = size
+ 
+ 	// 标准库 log 也写入同一文件
+ 	log.SetOutput(platformLog)
+@@ -53,11 +61,16 @@ func (w *fileLogWriter) Write(p []byte) (n int, err error) {
+ 		return len(p), nil
+ 	}
+ 	// 超过上限时截断文件（保留新内容，简单环形策略）
+-	if info, statErr := w.file.Stat(); statErr == nil && info.Size()+int64(len(p)) > w.maxSize {
++	if w.maxSize > 0 && w.currentSize+int64(len(p)) > w.maxSize {
+ 		_ = w.file.Truncate(0)
+ 		_, _ = w.file.Seek(0, 0)
++		w.currentSize = 0
++	}
++	n, err = w.file.Write(p)
++	if n > 0 {
++		w.currentSize += int64(n)
+ 	}
+-	return w.file.Write(p)
++	return n, err
+ }
+ 
+ // Truncate 清空日志文件（对应原 neko_log.LogWriter.Truncate，供 NekoLogClear 调用）。
+@@ -69,4 +82,5 @@ func (w *fileLogWriter) Truncate() {
+ 	}
+ 	_ = w.file.Truncate(0)
+ 	_, _ = w.file.Seek(0, 0)
++	w.currentSize = 0
+ }
+diff --git a/libcore/log_test.go b/libcore/log_test.go
+new file mode 100644
+index 00000000..eed3da36
+--- /dev/null
++++ b/libcore/log_test.go
+@@ -0,0 +1,61 @@
++package libcore
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func TestFileLogWriterTracksSizeAndTruncates(t *testing.T) {
++	logPath := filepath.Join(t.TempDir(), "test.log")
++	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
++	if err != nil {
++		t.Fatalf("open temp log: %v", err)
++	}
++	defer func() { _ = f.Close() }()
++
++	w := &fileLogWriter{
++		file:    f,
++		path:    logPath,
++		maxSize: 16,
++	}
++
++	if _, err := w.Write([]byte("12345678")); err != nil {
++		t.Fatalf("first write: %v", err)
++	}
++	if w.currentSize != 8 {
++		t.Fatalf("expected currentSize=8, got %d", w.currentSize)
++	}
++	if _, err := w.Write([]byte("abcdefgh")); err != nil {
++		t.Fatalf("second write: %v", err)
++	}
++	if w.currentSize != 16 {
++		t.Fatalf("expected currentSize=16, got %d", w.currentSize)
++	}
++	// Exceeds maxSize (16): truncates and keeps only the new payload.
++	if _, err := w.Write([]byte("new!")); err != nil {
++		t.Fatalf("third write: %v", err)
++	}
++	if w.currentSize != 4 {
++		t.Fatalf("expected currentSize=4 after rollover, got %d", w.currentSize)
++	}
++	got, err := os.ReadFile(logPath)
++	if err != nil {
++		t.Fatalf("read log: %v", err)
++	}
++	if string(got) != "new!" {
++		t.Fatalf("expected 'new!' after rollover, got %q", string(got))
++	}
++
++	w.Truncate()
++	if w.currentSize != 0 {
++		t.Fatalf("expected currentSize=0 after Truncate, got %d", w.currentSize)
++	}
++	got, err = os.ReadFile(logPath)
++	if err != nil {
++		t.Fatalf("read truncated log: %v", err)
++	}
++	if len(got) != 0 {
++		t.Fatalf("expected empty file after Truncate, got %q", string(got))
++	}
++}
+diff --git a/libcore/protocol/autoselect/outbound.go b/libcore/protocol/autoselect/outbound.go
+index cc235981..0a0c8f23 100644
+--- a/libcore/protocol/autoselect/outbound.go
++++ b/libcore/protocol/autoselect/outbound.go
+@@ -136,6 +136,9 @@ type AutoSelect struct {
+ 	history            *singUrltest.HistoryStorage
+ 	interruptGroup     *interrupt.Group
+ 	dialFailMu         sync.Mutex
++	saveMu             sync.Mutex
++	lastSavedState     persistedGroupState
++	hasLastSavedState  bool
+ 	dialFails          map[string]dialFailState
+ 	noRespFails        map[string]dialFailState
+ 	lastTrafficMu      sync.RWMutex
+@@ -306,6 +309,10 @@ func (g *AutoSelect) initScorerState() {
+ 		if modeMatches && g.passive != nil && len(persisted.Sites) > 0 {
+ 			g.passive.ImportSites(persisted.Sites, validMembers, now)
+ 		}
++		g.saveMu.Lock()
++		g.lastSavedState = clonePersistedGroupState(persisted)
++		g.hasLastSavedState = true
++		g.saveMu.Unlock()
+ 	}
+ 
+ 	if len(g.initialDelays) > 0 {
+@@ -443,7 +450,16 @@ func (g *AutoSelect) Start(stage adapter.StartStage, _ *adapter.Scope) error {
+ 	return nil
+ }
+ 
++const (
++	persistedSkipMaxDelayDiff uint16 = 15
++	persistedSkipMaxAge              = 15 * time.Minute
++)
++
+ func (g *AutoSelect) saveState() {
++	g.saveStateWithMode(false)
++}
++
++func (g *AutoSelect) saveStateWithMode(force bool) {
+ 	if g == nil || g.cfg.cacheKey == "" || g.scorer == nil {
+ 		return
+ 	}
+@@ -456,17 +472,25 @@ func (g *AutoSelect) saveState() {
+ 	if activeTag == "" && len(delays) == 0 && len(sites) == 0 {
+ 		return
+ 	}
+-	savePersistedGroupState(g.cfg.cacheKey, persistedGroupState{
++	state := persistedGroupState{
+ 		ActiveTag:     activeTag,
+ 		SelectionMode: g.cfg.selectionMode,
+ 		Delays:        delays,
+ 		Sites:         sites,
+ 		SavedAtMs:     now.UnixMilli(),
+-	})
++	}
++	g.saveMu.Lock()
++	defer g.saveMu.Unlock()
++	if !force && shouldSkipPersistedWrite(g.lastSavedState, state, g.hasLastSavedState, persistedSkipMaxDelayDiff, persistedSkipMaxAge) {
++		return
++	}
++	savePersistedGroupState(g.cfg.cacheKey, state)
++	g.lastSavedState = clonePersistedGroupState(state)
++	g.hasLastSavedState = true
+ }
+ 
+ func (g *AutoSelect) Close() error {
+-	g.saveState()
++	g.saveStateWithMode(true)
+ 	if g.prober != nil {
+ 		g.prober.Close()
+ 	}
+@@ -656,7 +680,7 @@ func (g *AutoSelect) PinOutbound(tag string) bool {
+ 		g.router.ResetNetwork()
+ 	}
+ 	g.handleSwitchInterrupt()
+-	go g.saveState()
++	go g.saveStateWithMode(true)
+ 	if g.history != nil {
+ 		g.history.NotifyUpdated()
+ 	}
+diff --git a/libcore/protocol/autoselect/persist.go b/libcore/protocol/autoselect/persist.go
+index f56d30e8..1510b9d2 100644
+--- a/libcore/protocol/autoselect/persist.go
++++ b/libcore/protocol/autoselect/persist.go
+@@ -34,6 +34,11 @@ type persistedCacheRoot struct {
+ var (
+ 	persistCacheMu           sync.Mutex
+ 	persistCacheFileOverride string
++	cachedPersistPath        string
++	cachedPersistModTime     time.Time
++	cachedPersistSize        int64
++	cachedPersistValid       bool
++	cachedPersistRoot        persistedCacheRoot
+ )
+ 
+ func cacheFilePath() string {
+@@ -43,6 +48,104 @@ func cacheFilePath() string {
+ 	return persistedCacheFileName
+ }
+ 
++func clonePersistedGroupState(src persistedGroupState) persistedGroupState {
++	dst := src
++	if src.Delays != nil {
++		dst.Delays = make(map[string]uint16, len(src.Delays))
++		for k, v := range src.Delays {
++			dst.Delays[k] = v
++		}
++	}
++	if src.Sites != nil {
++		dst.Sites = make([]persistedSiteRecord, len(src.Sites))
++		copy(dst.Sites, src.Sites)
++	}
++	return dst
++}
++
++func clonePersistedCacheRoot(src persistedCacheRoot) persistedCacheRoot {
++	dst := persistedCacheRoot{
++		Groups: make(map[string]persistedGroupState, len(src.Groups)),
++	}
++	for k, v := range src.Groups {
++		dst.Groups[k] = clonePersistedGroupState(v)
++	}
++	return dst
++}
++
++func loadCacheRootLocked(path string) (persistedCacheRoot, bool) {
++	info, err := os.Stat(path)
++	if err != nil {
++		cachedPersistValid = false
++		return persistedCacheRoot{}, false
++	}
++	if cachedPersistValid &&
++		cachedPersistPath == path &&
++		cachedPersistModTime.Equal(info.ModTime()) &&
++		cachedPersistSize == info.Size() {
++		return cachedPersistRoot, true
++	}
++	raw, err := os.ReadFile(path)
++	if err != nil || len(raw) == 0 {
++		cachedPersistValid = false
++		return persistedCacheRoot{}, false
++	}
++	var root persistedCacheRoot
++	if err := json.Unmarshal(raw, &root); err != nil {
++		cachedPersistValid = false
++		return persistedCacheRoot{}, false
++	}
++	if root.Groups == nil {
++		root.Groups = make(map[string]persistedGroupState)
++	}
++	cachedPersistPath = path
++	cachedPersistModTime = info.ModTime()
++	cachedPersistSize = info.Size()
++	cachedPersistRoot = root
++	cachedPersistValid = true
++	return root, true
++}
++
++func shouldSkipPersistedWrite(prev, next persistedGroupState, hasPrev bool, maxDelayDiff uint16, maxAge time.Duration) bool {
++	if !hasPrev {
++		return false
++	}
++	if prev.ActiveTag != next.ActiveTag ||
++		prev.SelectionMode != next.SelectionMode {
++		return false
++	}
++	if next.SavedAtMs < prev.SavedAtMs || (maxAge > 0 && next.SavedAtMs-prev.SavedAtMs >= maxAge.Milliseconds()) {
++		return false
++	}
++	if len(prev.Sites) != len(next.Sites) {
++		return false
++	}
++	for i := range next.Sites {
++		if prev.Sites[i].SiteKey != next.Sites[i].SiteKey || prev.Sites[i].NodeTag != next.Sites[i].NodeTag {
++			return false
++		}
++	}
++	if len(prev.Delays) != len(next.Delays) {
++		return false
++	}
++	for k, nextDelay := range next.Delays {
++		prevDelay, ok := prev.Delays[k]
++		if !ok {
++			return false
++		}
++		var diff uint16
++		if nextDelay >= prevDelay {
++			diff = nextDelay - prevDelay
++		} else {
++			diff = prevDelay - nextDelay
++		}
++		if diff >= maxDelayDiff {
++			return false
++		}
++	}
++	return true
++}
++
+ func loadPersistedGroupState(cacheKey string, now time.Time) (persistedGroupState, bool) {
+ 	if cacheKey == "" {
+ 		return persistedGroupState{}, false
+@@ -50,12 +153,8 @@ func loadPersistedGroupState(cacheKey string, now time.Time) (persistedGroupStat
+ 	persistCacheMu.Lock()
+ 	defer persistCacheMu.Unlock()
+ 
+-	raw, err := os.ReadFile(cacheFilePath())
+-	if err != nil || len(raw) == 0 {
+-		return persistedGroupState{}, false
+-	}
+-	var root persistedCacheRoot
+-	if err := json.Unmarshal(raw, &root); err != nil || len(root.Groups) == 0 {
++	root, ok := loadCacheRootLocked(cacheFilePath())
++	if !ok || len(root.Groups) == 0 {
+ 		return persistedGroupState{}, false
+ 	}
+ 	st, ok := root.Groups[cacheKey]
+@@ -68,7 +167,7 @@ func loadPersistedGroupState(cacheKey string, now time.Time) (persistedGroupStat
+ 			return persistedGroupState{}, false
+ 		}
+ 	}
+-	return st, true
++	return clonePersistedGroupState(st), true
+ }
+ 
+ func savePersistedGroupState(cacheKey string, state persistedGroupState) {
+@@ -79,16 +178,15 @@ func savePersistedGroupState(cacheKey string, state persistedGroupState) {
+ 	defer persistCacheMu.Unlock()
+ 
+ 	path := cacheFilePath()
+-	root := persistedCacheRoot{
+-		Groups: make(map[string]persistedGroupState),
+-	}
+-	if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
+-		_ = json.Unmarshal(raw, &root)
+-		if root.Groups == nil {
+-			root.Groups = make(map[string]persistedGroupState)
++	var root persistedCacheRoot
++	if cached, ok := loadCacheRootLocked(path); ok {
++		root = clonePersistedCacheRoot(cached)
++	} else {
++		root = persistedCacheRoot{
++			Groups: make(map[string]persistedGroupState),
+ 		}
+ 	}
+-	root.Groups[cacheKey] = state
++	root.Groups[cacheKey] = clonePersistedGroupState(state)
+ 
+ 	encoded, err := json.Marshal(root)
+ 	if err != nil {
+@@ -104,5 +202,15 @@ func savePersistedGroupState(cacheKey string, state persistedGroupState) {
+ 	}
+ 	if err := os.Rename(tmpPath, path); err != nil {
+ 		_ = os.Remove(tmpPath)
++		return
++	}
++	if info, err := os.Stat(path); err == nil {
++		cachedPersistPath = path
++		cachedPersistModTime = info.ModTime()
++		cachedPersistSize = info.Size()
++		cachedPersistRoot = root
++		cachedPersistValid = true
++	} else {
++		cachedPersistValid = false
+ 	}
+ }
+diff --git a/libcore/protocol/autoselect/persist_and_race_test.go b/libcore/protocol/autoselect/persist_and_race_test.go
+index 768eb09b..82b0a61a 100644
+--- a/libcore/protocol/autoselect/persist_and_race_test.go
++++ b/libcore/protocol/autoselect/persist_and_race_test.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"net"
++	"os"
+ 	"path/filepath"
+ 	"sync/atomic"
+ 	"testing"
+@@ -235,3 +236,127 @@ func TestAutoSelectPersistModeChangeIgnoresStaleActiveTag(t *testing.T) {
+ 		t.Fatalf("expected stale site memory from old selection mode to be ignored, got %q", pref)
+ 	}
+ }
++
++func TestShouldSkipPersistedWriteAndCacheInvalidation(t *testing.T) {
++	baseMs := int64(1_700_000_000_000)
++	prev := persistedGroupState{
++		ActiveTag:     "hk-1",
++		SelectionMode: SelectionModeLatency,
++		Delays:        map[string]uint16{"hk-1": 40, "hk-2": 80},
++		Sites:         []persistedSiteRecord{{SiteKey: "example.com", NodeTag: "hk-1", UpdatedAtMs: baseMs}},
++		SavedAtMs:     baseMs,
++	}
++
++	// Small delay jitter (<15ms) and age (<15m) skips write.
++	same := clonePersistedGroupState(prev)
++	same.Delays["hk-1"] = 54
++	same.SavedAtMs = baseMs + int64(10*time.Minute/time.Millisecond)
++	same.Sites[0].UpdatedAtMs = same.SavedAtMs
++	if !shouldSkipPersistedWrite(prev, same, true, persistedSkipMaxDelayDiff, persistedSkipMaxAge) {
++		t.Fatalf("expected small jitter within maxAge to skip write")
++	}
++
++	// Missing previous state, delay diff >=15ms, active/mode/site/member changes, or age >=15m must write.
++	if shouldSkipPersistedWrite(prev, same, false, persistedSkipMaxDelayDiff, persistedSkipMaxAge) {
++		t.Fatalf("expected write when hasPrev is false")
++	}
++	bigDiff := clonePersistedGroupState(prev)
++	bigDiff.Delays["hk-1"] = 55
++	if shouldSkipPersistedWrite(prev, bigDiff, true, persistedSkipMaxDelayDiff, persistedSkipMaxAge) {
++		t.Fatalf("expected write when delay diff >= 15ms")
++	}
++	aged := clonePersistedGroupState(prev)
++	aged.SavedAtMs = baseMs + persistedSkipMaxAge.Milliseconds()
++	if shouldSkipPersistedWrite(prev, aged, true, persistedSkipMaxDelayDiff, persistedSkipMaxAge) {
++		t.Fatalf("expected write when age >= 15m")
++	}
++	activeChanged := clonePersistedGroupState(prev)
++	activeChanged.ActiveTag = "hk-2"
++	if shouldSkipPersistedWrite(prev, activeChanged, true, persistedSkipMaxDelayDiff, persistedSkipMaxAge) {
++		t.Fatalf("expected write when ActiveTag changed")
++	}
++	memberChanged := clonePersistedGroupState(prev)
++	memberChanged.Delays["hk-3"] = 90
++	if shouldSkipPersistedWrite(prev, memberChanged, true, persistedSkipMaxDelayDiff, persistedSkipMaxAge) {
++		t.Fatalf("expected write when member set changed")
++	}
++	siteChanged := clonePersistedGroupState(prev)
++	siteChanged.Sites[0].NodeTag = "hk-2"
++	if shouldSkipPersistedWrite(prev, siteChanged, true, persistedSkipMaxDelayDiff, persistedSkipMaxAge) {
++		t.Fatalf("expected write when site mapping changed")
++	}
++	modeChanged := clonePersistedGroupState(prev)
++	modeChanged.SelectionMode = SelectionModeFallback
++	if shouldSkipPersistedWrite(prev, modeChanged, true, persistedSkipMaxDelayDiff, persistedSkipMaxAge) {
++		t.Fatalf("expected write when SelectionMode changed")
++	}
++
++	// Verify AutoSelect.saveState() skips identical writes while Close()/PinOutbound() force-write.
++	cachePath := filepath.Join(t.TempDir(), "skip_write_cache.json")
++	persistCacheFileOverride = cachePath
++	t.Cleanup(func() { persistCacheFileOverride = "" })
++
++	mgr := &mockOutboundManager{
++		items: map[string]adapter.Outbound{
++			"hk-1": newMockMember("hk-1"),
++			"hk-2": newMockMember("hk-2"),
++		},
++	}
++	ctx := newAutoSelectTestContext(mgr)
++	defer func() { _ = mgr.Close() }()
++
++	g, err := NewAutoSelect(ctx, nil, nil, "group-skip", AutoSelectOptions{
++		Outbounds:     outboundRefs("hk-1", "hk-2"),
++		CacheKey:      "skip_test",
++		SelectionMode: SelectionModeLatency,
++	})
++	if err != nil {
++		t.Fatalf("NewAutoSelect failed: %v", err)
++	}
++	t0 := time.UnixMilli(baseMs)
++	g.nowFn = func() time.Time { return t0 }
++	g.scorer.recordSample("hk-1", 40, nil, t0)
++	g.scorer.recordSample("hk-2", 80, nil, t0)
++	g.scorer.evaluate(t0, g.passive)
++	g.saveState()
++
++	oldTime := time.Now().Add(-5 * time.Second).Truncate(time.Second)
++	if err := os.Chtimes(cachePath, oldTime, oldTime); err != nil {
++		t.Fatalf("chtimes failed: %v", err)
++	}
++	// Identical saveState() call 1 minute later must NOT rewrite the file.
++	t1 := t0.Add(1 * time.Minute)
++	g.nowFn = func() time.Time { return t1 }
++	g.saveState()
++	infoAfterSkip, err := os.Stat(cachePath)
++	if err != nil {
++		t.Fatalf("stat after skip failed: %v", err)
++	}
++	if !infoAfterSkip.ModTime().Equal(oldTime) {
++		t.Fatalf("expected saveState() to skip rewriting unchanged state, mtime changed from %v to %v", oldTime, infoAfterSkip.ModTime())
++	}
++
++	// Close() calls saveStateWithMode(true), which must rewrite the file.
++	_ = g.Close()
++	infoAfterClose, err := os.Stat(cachePath)
++	if err != nil {
++		t.Fatalf("stat after close failed: %v", err)
++	}
++	if infoAfterClose.ModTime().Equal(oldTime) {
++		t.Fatalf("expected Close() to force-write state file")
++	}
++
++	// External overwrite with bumped mtime invalidates in-memory root cache.
++	extData := []byte(`{"groups":{"skip_test":{"active_tag":"hk-2","fastest_tag":"hk-2","selection_mode":"latency","delays":{"hk-1":90,"hk-2":20}}}}`)
++	if err := os.WriteFile(cachePath, extData, 0600); err != nil {
++		t.Fatalf("external write failed: %v", err)
++	}
++	futureTime := infoAfterClose.ModTime().Add(2 * time.Second)
++	if err := os.Chtimes(cachePath, futureTime, futureTime); err != nil {
++		t.Fatalf("chtimes future failed: %v", err)
++	}
++	loaded, ok := loadPersistedGroupState("skip_test", t1)
++	if !ok || loaded.ActiveTag != "hk-2" || loaded.Delays["hk-2"] != 20 {
++		t.Fatalf("expected cache invalidation on external file update, got ok=%v state=%+v", ok, loaded)
++	}
++}
+diff --git a/libcore/protocol/urltest/probe.go b/libcore/protocol/urltest/probe.go
+index 60d52eab..60367548 100644
+--- a/libcore/protocol/urltest/probe.go
++++ b/libcore/protocol/urltest/probe.go
+@@ -60,6 +60,13 @@ func probeOutboundWithFallback(parentCtx context.Context, detour adapter.Outboun
+ 		return delay, nil
+ 	}
+ 
++	// 备选地址重试（若上下文已取消则跳过，避免无效拨号）
++	if parentCtx.Err() != nil {
++		if err != nil {
++			return 0, err
++		}
++		return 0, parentCtx.Err()
++	}
+ 	fbDelay, fbErr := probeSingleURL(parentCtx, detour, fallbackLink, fallbackTimeout)
+ 	if fbErr == nil && fbDelay > 0 {
+ 		return fbDelay, nil
+@@ -71,6 +78,8 @@ func probeOutboundWithFallback(parentCtx context.Context, detour adapter.Outboun
+ 	return 0, fbErr
+ }
+ 
++var probeTLSSessionCache = tls.NewLRUClientSessionCache(64)
++
+ func probeSingleURL(parentCtx context.Context, detour adapter.Outbound, link string, timeout time.Duration) (uint16, error) {
+ 	linkURL, err := url.Parse(link)
+ 	if err != nil {
+@@ -97,8 +106,9 @@ func probeSingleURL(parentCtx context.Context, detour adapter.Outbound, link str
+ 			return detour.DialContext(dialCtx, network, M.ParseSocksaddr(addr))
+ 		},
+ 		TLSClientConfig: &tls.Config{
+-			ServerName: hostname,
+-			NextProtos: []string{"h2", "http/1.1"},
++			ServerName:         hostname,
++			NextProtos:         []string{"h2", "http/1.1"},
++			ClientSessionCache: probeTLSSessionCache,
+ 		},
+ 		ForceAttemptHTTP2: true,
+ 		DisableKeepAlives: false,
+diff --git a/libcore/protocol/urltest/probe_test.go b/libcore/protocol/urltest/probe_test.go
+index 2a7a9e74..0aa6e43f 100644
+--- a/libcore/protocol/urltest/probe_test.go
++++ b/libcore/protocol/urltest/probe_test.go
+@@ -183,3 +183,26 @@ func TestCancelledBatchDoesNotModifyOutboundHistory(t *testing.T) {
+ 		t.Fatalf("cancelled measurement changed outbound history: got %#v, want delay 123ms", got)
+ 	}
+ }
++
++type countingProbeOutbound struct {
++	*testMockOutbound
++	dials atomic.Int32
++}
++
++func (o *countingProbeOutbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	o.dials.Add(1)
++	return (&net.Dialer{}).DialContext(ctx, network, destination.String())
++}
++
++func TestProbeOutboundSkipsFallbackWhenContextCanceled(t *testing.T) {
++	ob := &countingProbeOutbound{testMockOutbound: newTestOutbound("m-cancel")}
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++
++	if _, err := ProbeOutbound(ctx, ob, "http://127.0.0.1:1/generate_204", 3*time.Second); err == nil {
++		t.Fatalf("expected error on canceled context")
++	}
++	if dials := ob.dials.Load(); dials > 1 {
++		t.Fatalf("expected canceled ProbeOutbound not to dial fallback URL, got %d dials", dials)
++	}
++}

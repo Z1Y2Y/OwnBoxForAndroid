@@ -267,6 +267,33 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
   正常；更新正常完成时取消按钮消失。
 
+## v26.12.12.4 / 2701（2026-12-29）：后台功耗与 CPU 优化、唤醒锁分级节能（补丁 53）
+
+**versionName 26.12.12.4 / versionCode 2701**（nb4a VERSION_NAME 26.12.12.4、VERSION_CODE 638；workflow
+`-PoverrideVersionCode=2701`）。上游已评估到 **v26.12.12.78-preview**；仍为选择性 backport 模式。补丁集增至 **54 块**
+（00a–53，无 12、32；00 为测试版身份不计）。补丁 29（StatsBar/FAB 动效）、30/33–35（路由节点状态）、40（URL 测试自动复测，
+含 TestInstance 计数）、43（自动选择按应用粘性）与 libcore 版本化 sing-box 补丁保持不变。
+
+| 补丁 | 文件 | formal 提交 | 上游 SHA | 方式 |
+|---|---|---|---|---|
+| 53 | `53-background-power-wakelock-tiers.patch` | `c4679716` | a70b7ed6 | 改编 |
+
+评估后**未移植**：
+- `b18f9c97`（v26.12.12.77-preview）：价值低，且依赖已与我们分叉的 ConfigurationFragment，跳过。
+
+## 校验结果（26.12.12.4，2026-12-29）
+
+- formal HEAD `1ca898a6`（`214f001d` 之上补丁 53 提交 `c4679716`（含 nb4a 版本号）+ workflow 期望提交 `1ca898a6`，快进推送，非强推）。
+- **重放校验**：全新 v26.12.12（`2febdba1`）按 00a → … → 52 → 53 顺序（不含 00）逐块 `git apply --check` + `git apply`，
+  **54 块全部干净贴上**；重放树与 formal `c4679716` 仅差已知 10 个非代码文件（preview.yml、release.yml、test1-artifact-only.yml、
+  6 个身份文件、nb4a.properties）。
+- **CI**：Formal Artifact Only run **52519626534**（head `1ca898a6`）一次通过：版本化 sing-box 补丁回归、libcore Go 测试
+  （含新增 log_test、persist 跳写/缓存失效、probe 取消后不拨备用地址）、`app:testPreviewDebugUnitTest`（测试源 @Test 611 个）、签名/身份/ABI 自检。
+- **APK**：artifact `MyBox-26.12.12.4-arm64-v8a`（id `18144347612`），26,554,785 字节，SHA256
+  `75fb66f02fea546d4d965b9477651917e20615aef2e21e4e3df47806679585a5`（与 CI sha256sums.txt 一致）；manifest
+  package com.ownbox.fork、versionName 26.12.12.4、versionCode 2701。
+- 未真机测试。
+
 ## v26.12.12.3 / 2700（2026-12-29）：选择性跟进上游（补丁 41–52）
 
 **versionName 26.12.12.3 / versionCode 2700**（nb4a VERSION_NAME 26.12.12.3、VERSION_CODE 637；workflow
@@ -2454,3 +2481,74 @@ dns-direct / dns-remote / dns-sub-* 的 domain_resolver 优先复用内置与自
 | app/src/main/res/values-zh-rTW/strings.xml | 5/0 |
 | app/src/main/res/values/strings.xml | 5/0 |
 | app/src/test/java/io/nekohasekai/sagernet/ui/settings/SettingsSearchTest.kt | 22/0 |
+
+## 53-background-power-wakelock-tiers.patch（26.12.12.4 / 2701，上游 a70b7ed6）
+
+后台功耗与 CPU 占用优化，按“获取唤醒锁”开关分级节能。已移植：
+- 主进程后台不再“装前台”：回调表改按 IBinder 记（注册/注销/死亡一致，修复同一回调重复注册泄漏），`updateConnectionId`
+  同 id 不重复注册；选择器更新只发给前台主界面 / 磁贴 / 策略统计页（新增 `CONNECTION_ID_STRATEGY_FOREGROUND`）。
+- 主进程默认网络监听只在有 Activity 可见时运行（停到后台 2 s 后注销）；`:bg` 进程常驻监听不变。
+- MainActivity 后台时延后选择器/PROFILE_ID 刷新，回前台一次性同步；StatsBar 后台暂停自动出口 IP 查询与静默延迟测试，回前台补做
+  （补丁 28 的切换锁与共享冷却保留；被暂停的静默测试清零冷却，保证回前台能补测）。
+- SpeedGaugeView 不可见时停动画；VpnService 底层网络未变不重复 `setUnderlyingNetworks`。
+- 去掉 Room `enableMultiInstanceInvalidation`（无跨进程观察者）；TrafficStatsDb `synchronous=NORMAL`。
+- PackageCache：主进程收到应用变更只标记过期，用到时再全量扫描；`:bg` 2 s 去抖重载；SmartRouteRules 读包前检查过期。
+- 定时订阅更新加 WorkManager 联网约束。
+- DefaultNetworkListener / SmartAutoStopController 过滤能力位与链路属性无变化的网络事件；NetworkIPv6Detector 值不变不再写内核。
+- 通知：每秒读取的偏好改为缓存（在 REFRESH_NOTIFICATION、标题刷新、连接、配置变更时重载）；标准通知与实时更新卡片渲染结果不变则不重发
+  （标准通知最长 30 s 强制刷新一次）。桌面小部件速度/总量文本不变则跳过，并缓存“显示直连速度”。
+- 唤醒锁分级（关闭“获取唤醒锁”时）：后台无流量时通知刷新 6 s→15 s、无通知后台轮询 15 s→30 s，应用流量汇总 5→15 s、统计落库 30→60 s、
+  节点流量持久化 10→30 s；出站 TCP keepalive 45s/30s→180s/60s（`resolveOutboundTcpKeepAlive`）。熄屏且无流量时不采样实时图表（内存/连接数查询）。
+- libcore：autoselect 持久化缓存（按 mtime/size 失效）+ 无变化跳写（延迟差 <15 ms 且 <15 min；Close/固定节点强制写）；urltest 取消后不再拨备用地址、
+  探测复用 TLS 会话缓存；日志写入按内存计数判断上限，不再每行 Stat。
+
+改编/未移植：
+- 上游 `TrafficCadence`（及其测试）与 `ChartSampling` 来自我们未移植的 26.12.12.34 预览版通知节奏重构，**不移植**；唤醒锁分级改在我们
+  TrafficLooper 原有的 `nextDelay` 与落库间隔上实现，熄屏降采样改为对 `LiveStatsRecorder.record` 加条件。屏幕点亮时的 `looper.triggerWakeup()`、
+  `sampleConnections` 采样门控同属该重构，未移植。
+- 通知实时卡片：我们没有上游的 `LiveUpdateCard`/`liveUpdates` 封装，改为比较格式化后的文本（标题/折叠/展开标题/内容/副文本/胶囊）。
+  上游 `landingIpMode` 缓存不适用（我们没有该设置）。
+- MainActivity：上游 `activeLeafProfileId` 偏好分支在我们树里不存在，只移植后台延后同步逻辑。
+- autoselect：我们的持久化状态没有 FastestTag/LastGoodTag，跳写判断与测试相应去掉这两项；`ProbePinnedMemberAsync` 不存在，略去；
+  “清除学习”分支保持我们原样（不落盘）。
+- PackageCache / StatsBar / probe.go 按我们的结构手工改写（我们没有 allInstalledPackages、queryExit、doSingleProbeRequest）；
+  probe 取消测试改用我们的 testMockOutbound。
+- PowerOptimizationHelpersTest 去掉 ChartSampling 用例，实时卡片用例改用我们的渲染结构。
+- CHANGELOG/RELEASE_NOTES/nb4a.properties 不在补丁内。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt | 77/6 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt | 36/10 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/SagerConnection.kt | 11/1 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/ServiceNotification.kt | 161/63 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/SmartAutoStopController.kt | 22/0 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt | 1/3 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/SubscriptionUpdater.kt | 7/0 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/TrafficStatsRecorder.kt | 2/2 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/VpnService.kt | 21/2 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt | 68/26 |
+| app/src/main/java/io/nekohasekai/sagernet/database/SagerDatabase.kt | 0/1 |
+| app/src/main/java/io/nekohasekai/sagernet/database/TrafficStatsDb.kt | 1/0 |
+| app/src/main/java/io/nekohasekai/sagernet/database/preference/PublicDatabase.kt | 0/1 |
+| app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt | 11/2 |
+| app/src/main/java/io/nekohasekai/sagernet/route/SmartRouteRules.kt | 1/1 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | 44/0 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt | 10/0 |
+| app/src/main/java/io/nekohasekai/sagernet/utils/DefaultNetworkListener.kt | 73/2 |
+| app/src/main/java/io/nekohasekai/sagernet/utils/NetworkIPv6Detector.kt | 7/1 |
+| app/src/main/java/io/nekohasekai/sagernet/utils/PackageCache.kt | 79/48 |
+| app/src/main/java/io/nekohasekai/sagernet/widget/OwnBoxWidgets.kt | 39/12 |
+| app/src/main/java/io/nekohasekai/sagernet/widget/SpeedGaugeView.kt | 63/25 |
+| app/src/main/java/io/nekohasekai/sagernet/widget/StatsBar.kt | 77/3 |
+| app/src/main/java/moe/matsuri/nb4a/NativeInterface.kt | 2/6 |
+| app/src/test/java/io/nekohasekai/sagernet/PowerOptimizationHelpersTest.kt | 99/0 |
+| app/src/test/java/io/nekohasekai/sagernet/ServiceStartupAndToggleResilienceContractTest.kt | 1/1 |
+| app/src/test/java/io/nekohasekai/sagernet/utils/DefaultNetworkListenerTest.kt | 34/0 |
+| libcore/log.go | 21/7 |
+| libcore/log_test.go | 61/0 |
+| libcore/protocol/autoselect/outbound.go | 28/4 |
+| libcore/protocol/autoselect/persist.go | 123/15 |
+| libcore/protocol/autoselect/persist_and_race_test.go | 125/0 |
+| libcore/protocol/urltest/probe.go | 12/2 |
+| libcore/protocol/urltest/probe_test.go | 23/0 |
