@@ -306,6 +306,12 @@ object RawUpdater : GroupUpdater() {
                 throw IllegalStateException(app.getString(R.string.subscription_proxy_only_not_connected))
             }
 
+            // Plain HTTP 403 from the proxy route for every UA (auto mode only). Device/HWID
+            // rejections carry extra detail and never count.
+            var plainProxyRefusals = 0
+            val autoProxyFirst = connMode != 1 && connMode != 2 && proxyConnected &&
+                subscription.updateWhenConnectedOnly != true
+
             for (ua in candidateUas) {
                 currentCoroutineContext().ensureActive()
                 try {
@@ -321,6 +327,7 @@ object RawUpdater : GroupUpdater() {
                                 detectHwidErrorFromMessage(proxyError.message, DataStore.subscriptionSendHwidHeaders)?.let {
                                     throw HwidRejectedException(it)
                                 }
+                                if (autoProxyFirst && proxyError.message == "HTTP 403") plainProxyRefusals++
                                 if (subscription.updateWhenConnectedOnly == true ||
                                     proxyError.message != "fail connect socks5"
                                 ) {
@@ -354,6 +361,28 @@ object RawUpdater : GroupUpdater() {
                 }
             }
 
+            if (fetchedProxies.isNullOrEmpty() && autoProxyFirst && candidateUas.isNotEmpty() &&
+                plainProxyRefusals == candidateUas.size
+            ) {
+                currentCoroutineContext().ensureActive()
+                // A subscription may have been edited or removed while trying the proxy.
+                val latest = SagerDatabase.groupDao.getById(proxyGroup.id)?.subscription
+                check(latest != null && latest.link == subscription.link && latest.updateWhenConnectedOnly != true) {
+                    "Subscription changed, retry"
+                }
+                Logs.w("Subscription proxy returned HTTP 403 for all user agents, retrying direct once")
+                try {
+                    if (!executeRequest(candidateUas.first(), useProxy = false, consume = ::processResponse)) {
+                        error(app.getString(R.string.no_proxies_found))
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    detectHwidErrorFromMessage(e.message, DataStore.subscriptionSendHwidHeaders)?.let {
+                        throw HwidRejectedException(it)
+                    }
+                    lastException = e
+                }
+            }
             if (fetchedProxies.isNullOrEmpty()) {
                 throw lastException ?: IllegalStateException(app.getString(R.string.no_proxies_found))
             }
