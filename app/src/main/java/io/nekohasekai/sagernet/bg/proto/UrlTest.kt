@@ -8,9 +8,11 @@ import io.nekohasekai.sagernet.ktx.Logs
 class UrlTest(
     private val overrideLink: String? = null,
     private val service: ISagerNetService? = null,
+    timeoutOverride: Int? = null,
 ) {
 
-    private val timeout = DataStore.connectionTestTimeout
+    /** Per-request timeout; the retry pass passes a longer override. */
+    val timeout = timeoutOverride?.takeIf { it > 0 } ?: DataStore.connectionTestTimeout
 
     fun resolveLink(profile: ProxyEntity): String {
         if (!overrideLink.isNullOrBlank()) return overrideLink

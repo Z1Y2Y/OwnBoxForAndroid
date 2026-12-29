@@ -158,7 +158,43 @@ class UrlTestRetryPolicyTest {
 
     @Test
     fun retryDelayIsShortAndPositive() {
-        assertEquals(1500L, UrlTestRetryDefaults.RETRY_DELAY_MS)
+        assertEquals(2000L, UrlTestRetryDefaults.RETRY_DELAY_MS)
+    }
+
+    @Test
+    fun retryWaitsForRoundOneInstancesWithABoundedPoll() {
+        assertEquals(100L, UrlTestRetryDefaults.INSTANCE_DRAIN_POLL_MS)
+        assertEquals(8000L, UrlTestRetryDefaults.INSTANCE_DRAIN_MAX_WAIT_MS)
+    }
+
+    @Test
+    fun retryRunsSeriallyByDefault() {
+        assertEquals(1, UrlTestRetryDefaults.CONCURRENT)
+    }
+
+    @Test
+    fun retryTimeoutIsLongerButBounded() {
+        // min(2x, +5 s), floored at 5 s.
+        assertEquals(5000, urlTestRetryTimeoutMillis(1000))
+        assertEquals(5000, urlTestRetryTimeoutMillis(2500))
+        assertEquals(6000, urlTestRetryTimeoutMillis(3000))
+        assertEquals(10000, urlTestRetryTimeoutMillis(5000))
+        assertEquals(13000, urlTestRetryTimeoutMillis(8000))
+        assertEquals(35000, urlTestRetryTimeoutMillis(30000))
+        assertEquals(5000, urlTestRetryTimeoutMillis(0))
+        assertEquals(5000, urlTestRetryTimeoutMillis(-1))
+    }
+
+    @Test
+    fun secondAttemptOnlyForTransientFailureOnFirstAttempt() {
+        assertEquals(2, UrlTestRetryDefaults.MAX_ATTEMPTS_PER_NODE)
+        assertEquals(800L, UrlTestRetryDefaults.SECOND_ATTEMPT_DELAY_MS)
+        assertTrue(shouldRetryAttemptAgain(1, 3, "context deadline exceeded"))
+        assertTrue(shouldRetryAttemptAgain(1, 3, null))
+        assertFalse(shouldRetryAttemptAgain(2, 3, "timeout"))
+        assertFalse(shouldRetryAttemptAgain(1, 1, null))
+        assertFalse(shouldRetryAttemptAgain(1, 2, "plugin not found"))
+        assertFalse(shouldRetryAttemptAgain(1, 3, "x509: certificate signed by unknown authority"))
     }
 
     @Test
@@ -176,10 +212,11 @@ class UrlTestRetryPolicyTest {
 
     @Test
     fun invalidPreferenceValuesFallBackToDefaults() {
-        assertEquals(2, normalizeUrlTestRetryConcurrent(null))
-        assertEquals(2, normalizeUrlTestRetryConcurrent(0))
-        assertEquals(2, normalizeUrlTestRetryConcurrent(-3))
+        assertEquals(1, normalizeUrlTestRetryConcurrent(null))
+        assertEquals(1, normalizeUrlTestRetryConcurrent(0))
+        assertEquals(1, normalizeUrlTestRetryConcurrent(-3))
         assertEquals(1, normalizeUrlTestRetryConcurrent(1))
+        assertEquals(2, normalizeUrlTestRetryConcurrent(2))
         assertEquals(7, normalizeUrlTestRetryConcurrent(7))
 
         assertEquals(10, normalizeUrlTestRetryMaxCount(null))

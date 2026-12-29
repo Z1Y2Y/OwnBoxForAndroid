@@ -15,6 +15,7 @@ import io.nekohasekai.sagernet.ktx.tryResumeWithException
 import kotlinx.coroutines.delay
 import libcore.Libcore
 import moe.matsuri.nb4a.net.LocalResolverImpl
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.suspendCoroutine
 
@@ -35,6 +36,7 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout: 
                 Logs.w("URLTestTrace ktId=$traceId profileId=${profile.id} profile=$traceName stage=plugin-exit elapsed=${SystemClock.elapsedRealtime() - totalStarted}ms error=${it.readableMessage}")
                 c.tryResumeWithException(it)
             }
+            liveInstances.incrementAndGet()
             runOnDefaultDispatcher {
                 var stage = "init"
                 try {
@@ -99,10 +101,11 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout: 
                                         "stage=close failed error=${it.readableMessage}"
                             )
                         }
+                    val stillLive = liveInstances.decrementAndGet()
                     trace(
                         "close",
                         "done elapsed=${SystemClock.elapsedRealtime() - closeStarted}ms " +
-                                "totalElapsed=${SystemClock.elapsedRealtime() - totalStarted}ms"
+                                "totalElapsed=${SystemClock.elapsedRealtime() - totalStarted}ms live=$stillLive"
                     )
                 }
             }
@@ -129,8 +132,14 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout: 
         trace("create-box", "ok elapsed=${SystemClock.elapsedRealtime() - started}ms")
     }
 
-    private companion object {
+    companion object {
         private val traceSequence = AtomicLong()
+
+        // Isolated test boxes started and not yet closed. A timed-out test keeps tearing down
+        // after the caller has given up, so the retry pass waits for this to reach 0.
+        private val liveInstances = AtomicInteger()
+
+        val liveCount: Int get() = liveInstances.get()
     }
 
 }

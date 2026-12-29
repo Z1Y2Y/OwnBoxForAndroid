@@ -1,7 +1,9 @@
 package io.nekohasekai.sagernet.ui
 
 internal object UrlTestRetryDefaults {
-    const val CONCURRENT = 2
+    // Retry runs serially by default: a node that timed out in a busy round one usually
+    // passes when tested alone, like a single-node test.
+    const val CONCURRENT = 1
     const val MAX_COUNT = 10
     const val FAIL_PERCENT = 30
 
@@ -9,8 +11,40 @@ internal object UrlTestRetryDefaults {
     const val PERCENT_CAP_MIN_FAILURES = 5
 
     // Pause between round one and the retry pass so a short network blip can settle.
-    const val RETRY_DELAY_MS = 1500L
+    // Applied after round-one test instances have finished closing.
+    const val RETRY_DELAY_MS = 2000L
+
+    // Before the retry pass, wait for round-one isolated test boxes to finish tearing down
+    // (sockets, plugins, resolver), polling at this interval up to this cap.
+    const val INSTANCE_DRAIN_POLL_MS = 100L
+    const val INSTANCE_DRAIN_MAX_WAIT_MS = 8000L
+
+    // Floor for the longer per-request timeout used by the retry pass.
+    const val RETRY_TIMEOUT_MIN_MS = 5000
+
+    // Each retried node gets at most this many attempts in the retry pass; a transient failure
+    // on the first attempt is tried once more after SECOND_ATTEMPT_DELAY_MS.
+    const val MAX_ATTEMPTS_PER_NODE = 2
+    const val SECOND_ATTEMPT_DELAY_MS = 800L
 }
+
+/**
+ * Per-request timeout for the retry pass: longer than round one so a node that only missed
+ * the deadline under load gets room, but bounded to timeout + 5 s, and never below 5 s.
+ */
+internal fun urlTestRetryTimeoutMillis(timeout: Int): Int {
+    val base = timeout.coerceAtLeast(0).toLong()
+    val longer = minOf(base * 2, base + 5000L)
+    return maxOf(longer, UrlTestRetryDefaults.RETRY_TIMEOUT_MIN_MS.toLong())
+        .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+}
+
+/**
+ * Whether a retry-pass attempt that just failed should be tried once more right away.
+ * [attempt] is 1-based. Only status-3 failures with a transient error qualify.
+ */
+internal fun shouldRetryAttemptAgain(attempt: Int, status: Int, error: String?): Boolean =
+    attempt < UrlTestRetryDefaults.MAX_ATTEMPTS_PER_NODE && status == 3 && isTransientUrlTestError(error)
 
 internal data class UrlTestRetryPlan(
     val shouldRetry: Boolean,

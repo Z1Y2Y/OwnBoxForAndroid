@@ -9,6 +9,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
@@ -90,6 +91,7 @@ import io.nekohasekai.sagernet.bg.StrategySnapshot
 import io.nekohasekai.sagernet.bg.proto.AndroidSpeedTestSession
 import io.nekohasekai.sagernet.bg.proto.SpeedTestQueueRunner
 import io.nekohasekai.sagernet.bg.proto.SpeedTestSnapshot
+import io.nekohasekai.sagernet.bg.proto.TestInstance
 import io.nekohasekai.sagernet.bg.proto.UrlTest
 import io.nekohasekai.sagernet.bg.proto.completedSpeedTestCount
 import io.nekohasekai.sagernet.database.DataStore
@@ -4488,41 +4490,62 @@ class ConfigurationFragment @JvmOverloads constructor(
     /**
      * Test one profile in a URL-test batch and persist the result. Shared by round one and
      * the retry pass. [stage] is the trace tag ("batch" for round one, "retry" for the retry
-     * pass). Returns false when the calling worker's coroutine is no longer active, in which
-     * case nothing was persisted and the worker should stop.
+     * pass). [maxAttempts] > 1 gives a transient failure another immediate attempt (retry
+     * pass only); only the final attempt's result is persisted. [liveWaitMs] is how long the
+     * retry pass waited for round-one test instances to close, for the trace. Returns false
+     * when the calling worker's coroutine is no longer active, in which case nothing was
+     * persisted and the worker should stop.
      */
     private suspend fun runBatchUrlTest(
         urlTest: UrlTest,
         profile: ProxyEntity,
         workerId: Int,
         stage: String,
+        maxAttempts: Int = 1,
+        liveWaitMs: Long = -1L,
     ): Boolean {
-        profile.status = 0
-        Logs.d(
-            "URLTestTrace $stage=dispatch worker=$workerId profileId=${profile.id} " +
-                    "profile=${profile.displayName()} isCurrent=${profile.id == DataStore.currentProfile}"
-        )
-
-        try {
-            val result = kotlinx.coroutines.withTimeoutOrNull(urlTest.totalTimeoutMillis(profile)) {
-                urlTest.doTest(profile)
-            } ?: throw java.util.concurrent.TimeoutException("URL test timeout")
-            profile.status = 1
-            profile.ping = result
-            profile.error = null
-            Logs.d("URLTest ${profile.displayName()}: done, ping=${result}ms")
-        } catch (e: PluginManager.PluginNotFoundException) {
-            profile.status = 2
-            profile.error = e.readableMessage
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            profile.status = 3
-            profile.error = e.readableMessage
-            Logs.w(
-                "URLTestTrace $stage=result worker=$workerId profileId=${profile.id} " +
-                        "profile=${profile.displayName()} failed error=${e.readableMessage}"
+        var attempt = 0
+        while (true) {
+            attempt++
+            profile.status = 0
+            Logs.d(
+                "URLTestTrace $stage=dispatch worker=$workerId profileId=${profile.id} " +
+                        "profile=${profile.displayName()} isCurrent=${profile.id == DataStore.currentProfile}"
             )
+            if (maxAttempts > 1) {
+                Logs.d(
+                    "URLTestTrace $stage=attempt $attempt/$maxAttempts profileId=${profile.id} " +
+                            "timeout=${urlTest.timeout}ms liveWait=${liveWaitMs}ms " +
+                            "liveInstances=${TestInstance.liveCount}"
+                )
+            }
+
+            try {
+                val result = kotlinx.coroutines.withTimeoutOrNull(urlTest.totalTimeoutMillis(profile)) {
+                    urlTest.doTest(profile)
+                } ?: throw java.util.concurrent.TimeoutException("URL test timeout")
+                profile.status = 1
+                profile.ping = result
+                profile.error = null
+                Logs.d("URLTest ${profile.displayName()}: done, ping=${result}ms")
+            } catch (e: PluginManager.PluginNotFoundException) {
+                profile.status = 2
+                profile.error = e.readableMessage
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                profile.status = 3
+                profile.error = e.readableMessage
+                Logs.w(
+                    "URLTestTrace $stage=result worker=$workerId profileId=${profile.id} " +
+                            "profile=${profile.displayName()} failed attempt=$attempt error=${e.readableMessage}"
+                )
+            }
+
+            if (attempt >= maxAttempts || !shouldRetryAttemptAgain(attempt, profile.status, profile.error)) break
+            if (!currentCoroutineContext().isActive) return false
+            // Cancellable: cancelling the dialog ends this wait.
+            delay(UrlTestRetryDefaults.SECOND_ATTEMPT_DELAY_MS)
         }
 
         if (!currentCoroutineContext().isActive) return false
@@ -4681,18 +4704,35 @@ class ConfigurationFragment @JvmOverloads constructor(
                     ProfileManager.postUpdate(profile, false)
                 }
                 test.beginRetry(retryProfiles.map { it.id })
+                // Round-one tests that hit the outer timeout keep closing their isolated box in
+                // the background; wait for them so the retry runs on an idle core like a
+                // single-node test. Cancellable: cancelling the dialog cancels mainJob.
+                val liveWaitStarted = SystemClock.elapsedRealtime()
+                while (isActive && TestInstance.liveCount > 0 &&
+                    SystemClock.elapsedRealtime() - liveWaitStarted < UrlTestRetryDefaults.INSTANCE_DRAIN_MAX_WAIT_MS
+                ) {
+                    delay(UrlTestRetryDefaults.INSTANCE_DRAIN_POLL_MS)
+                }
+                val liveWaitMs = SystemClock.elapsedRealtime() - liveWaitStarted
+                val retryTimeout = urlTestRetryTimeoutMillis(DataStore.connectionTestTimeout)
                 Logs.d(
                     "URLTestTrace batch=retryStart profiles=${retryProfiles.size} " +
-                            "concurrent=$retryWorkers delay=${UrlTestRetryDefaults.RETRY_DELAY_MS}ms"
+                            "concurrent=$retryWorkers delay=${UrlTestRetryDefaults.RETRY_DELAY_MS}ms " +
+                            "timeout=${retryTimeout}ms liveWait=${liveWaitMs}ms liveLeft=${TestInstance.liveCount}"
                 )
                 // Cancellable: cancelling the dialog cancels mainJob and ends this wait.
                 delay(UrlTestRetryDefaults.RETRY_DELAY_MS)
                 repeat(retryWorkers) { workerId ->
                     retryJobs.add(launch(Dispatchers.IO) {
-                        val urlTest = UrlTest(targetUrl, service)
+                        val urlTest = UrlTest(targetUrl, service, retryTimeout)
                         while (isActive) {
                             val profile = retryQueue.poll() ?: break
-                            if (!runBatchUrlTest(urlTest, profile, workerId, "retry")) break
+                            if (!runBatchUrlTest(
+                                    urlTest, profile, workerId, "retry",
+                                    maxAttempts = UrlTestRetryDefaults.MAX_ATTEMPTS_PER_NODE,
+                                    liveWaitMs = liveWaitMs,
+                                )
+                            ) break
                             test.updateRetry(profile)
                         }
                     })

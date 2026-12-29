@@ -13,7 +13,7 @@ class UrlTestRetrySettingsContractTest {
     fun retryDefaultsMatchTheSettledSpecification() {
         val defaults = stringResources("src/main/res/values/test_settings_defaults.xml")
         assertEquals("true", defaults["default_connection_test_retry_enabled"])
-        assertEquals("2", defaults["default_connection_test_retry_concurrent"])
+        assertEquals("1", defaults["default_connection_test_retry_concurrent"])
         assertEquals("10", defaults["default_connection_test_retry_max_count"])
         assertEquals("30", defaults["default_connection_test_retry_fail_percent"])
     }
@@ -98,6 +98,35 @@ class UrlTestRetrySettingsContractTest {
         assertTrue(delayAt >= 0)
         assertTrue(delayAt > urlTest.indexOf("test.beginRetry("))
         assertTrue(delayAt < urlTest.indexOf("repeat(retryWorkers)"))
+
+        // Wait for round-one test instances to close before the delay.
+        val drainAt = urlTest.indexOf("TestInstance.liveCount > 0")
+        assertTrue(drainAt >= 0)
+        assertTrue(urlTest.contains("UrlTestRetryDefaults.INSTANCE_DRAIN_MAX_WAIT_MS"))
+        assertTrue(urlTest.contains("delay(UrlTestRetryDefaults.INSTANCE_DRAIN_POLL_MS)"))
+        assertTrue(drainAt < delayAt)
+
+        // Retry uses the longer timeout and a second attempt per node.
+        assertTrue(urlTest.contains("urlTestRetryTimeoutMillis(DataStore.connectionTestTimeout)"))
+        assertTrue(urlTest.contains("UrlTest(targetUrl, service, retryTimeout)"))
+        assertTrue(urlTest.contains("maxAttempts = UrlTestRetryDefaults.MAX_ATTEMPTS_PER_NODE"))
+    }
+
+    @Test
+    fun testInstancesAreCountedUntilClosedAndUrlTestHonoursTimeoutOverride() {
+        val instance = sourceFile("src/main/java/io/nekohasekai/sagernet/bg/proto/TestInstance.kt").readText()
+        val inc = instance.indexOf("liveInstances.incrementAndGet()")
+        val close = instance.indexOf("runCatching { close() }")
+        val dec = instance.indexOf("liveInstances.decrementAndGet()")
+        assertTrue(inc in 0 until close)
+        assertTrue("decrement only after close() finished", dec > close)
+        assertTrue(instance.contains("val liveCount: Int"))
+
+        val urlTest = sourceFile("src/main/java/io/nekohasekai/sagernet/bg/proto/UrlTest.kt").readText()
+        assertTrue(urlTest.contains("timeoutOverride: Int? = null"))
+        assertTrue(urlTest.contains("timeoutOverride?.takeIf { it > 0 } ?: DataStore.connectionTestTimeout"))
+        val total = urlTest.substringAfter("fun totalTimeoutMillis(").substringBefore("\n}")
+        assertFalse("totalTimeoutMillis must use the (possibly overridden) timeout", total.contains("DataStore.connectionTestTimeout"))
     }
 
     @Test
@@ -126,7 +155,7 @@ class UrlTestRetrySettingsContractTest {
             .substringAfter("fun urlTest(targetProfileIds:")
             .substringBefore("fun tcpPingTest(")
         assertTrue(urlTest.contains("runBatchUrlTest(urlTest, profile, workerId, \"batch\")"))
-        assertTrue(urlTest.contains("runBatchUrlTest(urlTest, profile, workerId, \"retry\")"))
+        assertTrue(urlTest.contains("urlTest, profile, workerId, \"retry\","))
         assertEquals(
             "neither round should keep its own copy of the test body",
             0,
