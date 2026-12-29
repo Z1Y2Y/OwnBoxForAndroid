@@ -89,6 +89,7 @@ class RouteRulePreferences(private val fragment: PreferenceFragmentCompat) {
     }
 
     fun refresh() {
+        if (!fragment.isAdded) return
         val obj = runCatching { RouteRuleEditor.json(DataStore.serverConfig) }.getOrNull() ?: return
         for (field in RouteRuleEditor.fields) {
             val preference = fragment.findPreference<Preference>("$KEY_PREFIX$field") ?: continue
