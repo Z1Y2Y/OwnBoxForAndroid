@@ -1,0 +1,879 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt
+index 875d79c8..df96a2d5 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt
+@@ -1,6 +1,7 @@
+ package io.nekohasekai.sagernet.ui
+ 
+ import io.nekohasekai.sagernet.ui.settings.enableMultiLineTitles
++import io.nekohasekai.sagernet.ui.settings.revealSearchTarget
+ 
+ import android.content.Intent
+ import android.net.Uri
+@@ -49,6 +50,7 @@ class AppearanceSettingsFragment : PreferenceFragmentCompat() {
+         listView.setPadding(0, dp2px(8), 0, dp2px(120))
+         view.setBackgroundColor(TelegramGroupedPreferenceDecoration.resolvedBgColor(view.context))
+         TelegramGroupedPreferenceDecoration.applyTo(listView)
++        revealSearchTarget()
+     }
+ 
+     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/SettingsFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/SettingsFragment.kt
+index f6267ce0..1c0e4ce1 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/SettingsFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/SettingsFragment.kt
+@@ -1,19 +1,31 @@
+ package io.nekohasekai.sagernet.ui
+ 
++import android.graphics.drawable.GradientDrawable
+ import android.os.Bundle
+ import android.view.View
++import android.view.inputmethod.EditorInfo
++import android.widget.EditText
++import android.widget.ImageView
+ import androidx.activity.OnBackPressedCallback
++import androidx.core.graphics.ColorUtils
+ import androidx.core.graphics.drawable.DrawableCompat
+ import androidx.core.view.GravityCompat
+ import androidx.core.view.ViewCompat
++import androidx.core.view.WindowInsetsCompat
++import androidx.core.view.isVisible
++import androidx.core.view.updatePadding
++import androidx.core.widget.doAfterTextChanged
+ import androidx.fragment.app.FragmentManager
+ import androidx.preference.Preference
+ import androidx.preference.PreferenceFragmentCompat
+ import io.nekohasekai.sagernet.R
++import io.nekohasekai.sagernet.ktx.dp2px
+ import io.nekohasekai.sagernet.ktx.getColorAttr
+-import io.nekohasekai.sagernet.widget.ListListener
++import io.nekohasekai.sagernet.ui.settings.SEARCH_TARGET
++import io.nekohasekai.sagernet.utils.Theme
++import moe.matsuri.nb4a.ui.TelegramGroupedPreferenceDecoration
+ 
+-class SettingsFragment : ToolbarFragment(R.layout.layout_config_settings),
++class SettingsFragment : ToolbarFragment(R.layout.layout_search_settings),
+     PreferenceFragmentCompat.OnPreferenceStartFragmentCallback {
+ 
+     private val backCallback = object : OnBackPressedCallback(false) {
+@@ -25,16 +37,91 @@ class SettingsFragment : ToolbarFragment(R.layout.layout_config_settings),
+                 mainActivity.binding.drawerLayout.closeDrawers()
+                 return
+             }
+-            childFragmentManager.popBackStack()
++            if (childFragmentManager.backStackEntryCount == 0) {
++                searchInput?.text?.clear()
++                dismissInput()
++            } else childFragmentManager.popBackStack()
+         }
+     }
+ 
++    private val searchInput get() = view?.findViewById<EditText>(R.id.settings_search_input)
++
++    private fun dismissInput() {
++        searchInput?.let {
++            ViewCompat.getWindowInsetsController(it)?.hide(WindowInsetsCompat.Type.ime())
++            it.clearFocus()
++        }
++    }
++
++    private fun bindSearch(view: View) {
++        val input = view.findViewById<EditText>(R.id.settings_search_input)
++        val bar = view.findViewById<View>(R.id.settings_search_bar)
++        val clear = view.findViewById<ImageView>(R.id.settings_search_clear)
++        val icon = view.findViewById<ImageView>(R.id.settings_search_icon)
++        val ctx = view.context
++        val bg = TelegramGroupedPreferenceDecoration.resolvedBgColor(ctx)
++        view.setBackgroundColor(bg)
++        val text = ctx.getColorAttr(android.R.attr.textColorPrimary)
++        val accent = Theme.resolveReadableThemeColor(ctx, Theme.getPrimaryColor(ctx), bg, 3.0)
++        val surface = ColorUtils.blendARGB(bg, text, .064f)
++        val field = GradientDrawable().apply { cornerRadius = dp2px(25).toFloat() }
++        bar.background = field
++        clear.setColorFilter(ColorUtils.blendARGB(bg, text, .68f))
++        input.setHintTextColor(ColorUtils.blendARGB(surface, text, .65f))
++        fun style(focused: Boolean) {
++            field.setColor(if (focused) ColorUtils.blendARGB(surface, accent, .045f) else surface)
++            field.setStroke(dp2px(1), ColorUtils.setAlphaComponent(accent, if (focused) 150 else 0))
++            icon.setColorFilter(if (focused) accent else ColorUtils.blendARGB(bg, text, .72f))
++        }
++        style(false)
++        input.setOnFocusChangeListener { _, focused -> style(focused) }
++        bar.setOnClickListener {
++            input.requestFocus()
++            ViewCompat.getWindowInsetsController(input)?.show(WindowInsetsCompat.Type.ime())
++        }
++        clear.setOnClickListener {
++            input.text.clear()
++            input.requestFocus()
++            ViewCompat.getWindowInsetsController(input)?.show(WindowInsetsCompat.Type.ime())
++        }
++        val refresh = Runnable {
++            if (this.view !== view) return@Runnable
++            val root = childFragmentManager.findFragmentById(R.id.settings) as? SettingsPreferenceFragment
++            root?.filterSettings(input.text.toString())
++        }
++        input.doAfterTextChanged {
++            clear.isVisible = !it.isNullOrEmpty()
++            input.removeCallbacks(refresh)
++            if (clear.isVisible) input.postDelayed(refresh, 80) else refresh.run()
++            backCallback.isEnabled = childFragmentManager.backStackEntryCount > 0 || clear.isVisible
++        }
++        input.setOnEditorActionListener { _, action, _ ->
++            if (action != EditorInfo.IME_ACTION_SEARCH) false else {
++                dismissInput()
++                true
++            }
++        }
++    }
++
++    internal fun currentSearch() = searchInput?.text?.toString().orEmpty()
++
++    internal fun openSearchTarget(screen: Preference, key: String?) {
++        val name = screen.fragment ?: return
++        openScreen(name, screen.title, Bundle(screen.extras).apply { putString(SEARCH_TARGET, key) })
++    }
++
+     private val backStackListener = FragmentManager.OnBackStackChangedListener { syncToolbar() }
+ 
+     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+         super.onViewCreated(view, savedInstanceState)
+ 
+-        ViewCompat.setOnApplyWindowInsetsListener(view, ListListener)
++        bindSearch(view)
++        ViewCompat.setOnApplyWindowInsetsListener(view) { container, insets ->
++            val nav = WindowInsetsCompat.Type.navigationBars()
++            val types = if (childFragmentManager.backStackEntryCount == 0) nav or WindowInsetsCompat.Type.ime() else nav
++            container.updatePadding(bottom = insets.getInsets(types).bottom)
++            insets
++        }
+         requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, backCallback)
+         childFragmentManager.addOnBackStackChangedListener(backStackListener)
+ 
+@@ -58,6 +145,7 @@ class SettingsFragment : ToolbarFragment(R.layout.layout_config_settings),
+     }
+ 
+     private fun openScreen(name: String, title: CharSequence?, extras: Bundle) {
++        dismissInput()
+         val fragment = childFragmentManager.fragmentFactory.instantiate(requireContext().classLoader, name)
+         fragment.arguments = Bundle(extras).apply {
+             putCharSequence(AppearanceSettingsFragment.ARG_TITLE, title)
+@@ -80,7 +168,11 @@ class SettingsFragment : ToolbarFragment(R.layout.layout_config_settings),
+     private fun syncToolbar() {
+         if (!isToolbarInitialized) return
+         val nested = childFragmentManager.backStackEntryCount > 0
+-        backCallback.isEnabled = nested
++        view?.let {
++            it.findViewById<View>(R.id.settings_search_bar).isVisible = !nested
++            ViewCompat.requestApplyInsets(it)
++        }
++        backCallback.isEnabled = nested || currentSearch().isNotEmpty()
+         val current = childFragmentManager.findFragmentById(R.id.settings)
+         toolbar.title = current?.arguments?.getCharSequence(AppearanceSettingsFragment.ARG_TITLE)
+             ?.takeIf { nested } ?: getString(R.string.settings)
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/SettingsPreferenceFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/SettingsPreferenceFragment.kt
+index 63b633e4..796f9058 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/SettingsPreferenceFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/SettingsPreferenceFragment.kt
+@@ -1,23 +1,82 @@
+ package io.nekohasekai.sagernet.ui
+ 
+-import io.nekohasekai.sagernet.ui.settings.enableMultiLineTitles
+-
+ import android.os.Bundle
++import android.text.SpannableString
++import android.text.Spanned
++import android.text.style.ForegroundColorSpan
+ import android.view.View
+ import androidx.core.graphics.drawable.DrawableCompat
+ import androidx.preference.EditTextPreference
+ import androidx.preference.Preference
++import androidx.preference.PreferenceCategory
+ import androidx.preference.PreferenceFragmentCompat
+ import androidx.preference.PreferenceGroup
++import androidx.preference.PreferenceScreen
+ import io.nekohasekai.sagernet.R
+ import io.nekohasekai.sagernet.database.DataStore
+ import io.nekohasekai.sagernet.ktx.FixedLinearLayoutManager
+ import io.nekohasekai.sagernet.ktx.dp2px
++import io.nekohasekai.sagernet.ui.settings.SettingsIndex
++import io.nekohasekai.sagernet.ui.settings.enableMultiLineTitles
+ import io.nekohasekai.sagernet.utils.Theme
+ import moe.matsuri.nb4a.ui.TelegramGroupedPreferenceDecoration
+ 
+ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
+ 
++    private lateinit var home: PreferenceScreen
++    private val index by lazy { SettingsIndex(resources) }
++    private var lastQuery = ""
++
++    internal fun filterSettings(query: String) {
++        if (!::home.isInitialized || view == null) return
++        val text = query.trim()
++        if (lastQuery == text) return
++        lastQuery = text
++        if (text.isEmpty()) {
++            preferenceScreen = home
++            return
++        }
++        val matches = index.find(text)
++        val ctx = requireContext()
++        val results = preferenceManager.createPreferenceScreen(ctx)
++        results.addPreference(PreferenceCategory(ctx).apply {
++            title = if (matches.isEmpty()) getString(R.string.settings_search_empty)
++                else getString(R.string.settings_search_results, matches.size)
++        })
++        if (matches.isEmpty()) {
++            results.addPreference(Preference(ctx).apply {
++                isSelectable = false
++                setIcon(R.drawable.ic_baseline_search_24)
++                setTitle(R.string.settings_search_retry)
++            })
++        }
++        val accent = Theme.resolveReadableThemeColor(ctx, Theme.getPrimaryColor(ctx))
++        val words = text.split(Regex("""\s+""")).filter { it.isNotBlank() }
++        for (result in matches) {
++            val page = home.findPreference<Preference>(result.screenKey) ?: continue
++            results.addPreference(Preference(ctx).apply {
++                layoutResource = R.layout.layout_settings_entry
++                widgetLayoutResource = R.layout.preference_widget_chevron
++                isPersistent = false
++                isSingleLineTitle = false
++                title = SpannableString(result.title).apply {
++                    for (word in words) {
++                        val start = result.title.indexOf(word, ignoreCase = true)
++                        if (start >= 0) setSpan(ForegroundColorSpan(accent), start, start + word.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
++                    }
++                }
++                summary = result.path
++                setIcon(result.icon)
++                setOnPreferenceClickListener {
++                    (parentFragment as? SettingsFragment)?.openSearchTarget(page, result.key)
++                    true
++                }
++            })
++        }
++        tintPreferenceIcons(results, Theme.resolveReadableThemeColor(ctx, Theme.getPrimaryColor(ctx), minimumContrast = 3.0))
++        preferenceScreen = results
++    }
++
+     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+         super.onViewCreated(view, savedInstanceState)
+         listView.layoutManager = FixedLinearLayoutManager(listView)
+@@ -27,12 +86,15 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
+         listView.setPadding(0, dp2px(8), 0, dp2px(120))
+         view.setBackgroundColor(TelegramGroupedPreferenceDecoration.resolvedBgColor(view.context))
+         TelegramGroupedPreferenceDecoration.applyTo(listView)
++        filterSettings((parentFragment as? SettingsFragment)?.currentSearch().orEmpty())
+     }
+ 
+     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
+         preferenceManager.preferenceDataStore = DataStore.configurationStore
+         DataStore.initGlobal()
+         setPreferencesFromResource(R.xml.global_preferences, rootKey)
++        home = preferenceScreen
++        lastQuery = ""
+         preferenceScreen.enableMultiLineTitles()
+         tintPreferenceIcons(preferenceScreen, Theme.getPrimaryColor(requireContext()))
+     }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/BaseSettingsPreferenceFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/BaseSettingsPreferenceFragment.kt
+index a9959b2d..62bdfe4f 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/BaseSettingsPreferenceFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/BaseSettingsPreferenceFragment.kt
+@@ -1,11 +1,16 @@
+ package io.nekohasekai.sagernet.ui.settings
+ 
++import android.graphics.drawable.GradientDrawable
+ import android.os.Bundle
+ import android.view.View
++import androidx.core.graphics.ColorUtils
+ import androidx.core.graphics.drawable.DrawableCompat
++import androidx.core.view.doOnPreDraw
+ import androidx.preference.Preference
+ import androidx.preference.PreferenceFragmentCompat
+ import androidx.preference.PreferenceGroup
++import androidx.recyclerview.widget.LinearLayoutManager
++import androidx.recyclerview.widget.RecyclerView
+ import io.nekohasekai.sagernet.database.DataStore
+ import io.nekohasekai.sagernet.ktx.FixedLinearLayoutManager
+ import io.nekohasekai.sagernet.ktx.dp2px
+@@ -27,6 +32,7 @@ abstract class BaseSettingsPreferenceFragment : PreferenceFragmentCompat() {
+         listView.setPadding(0, dp2px(8), 0, dp2px(120))
+         view.setBackgroundColor(TelegramGroupedPreferenceDecoration.resolvedBgColor(view.context))
+         TelegramGroupedPreferenceDecoration.applyTo(listView)
++        revealSearchTarget()
+     }
+ 
+     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
+@@ -74,3 +80,45 @@ fun PreferenceGroup.enableMultiLineTitles() {
+         }
+     }
+ }
++
++internal const val SEARCH_TARGET = "settings.searchTarget"
++
++/** Reveal a result without triggering the action (some rows reset settings or clear data). */
++internal fun PreferenceFragmentCompat.revealSearchTarget() {
++    val key = arguments?.getString(SEARCH_TARGET) ?: return
++    arguments?.remove(SEARCH_TARGET)
++    val list = listView
++    list.post {
++        if (view == null || !list.isAttachedToWindow) return@post
++        val adapter = list.adapter as? PreferenceGroup.PreferencePositionCallback ?: return@post
++        val position = adapter.getPreferenceAdapterPosition(key)
++        if (position == RecyclerView.NO_POSITION) return@post
++        (list.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(if (position <= 3) 0 else position, if (position <= 3) 0 else dp2px(42))
++        list.doOnPreDraw {
++            val row = list.findViewHolderForAdapterPosition(position)?.itemView ?: return@doOnPreDraw
++            val ctx = row.context
++            val accent = Theme.resolveReadableThemeColor(ctx, Theme.getPrimaryColor(ctx), minimumContrast = 3.0)
++            val marker = GradientDrawable().apply {
++                cornerRadius = dp2px(16).toFloat()
++                setColor(ColorUtils.setAlphaComponent(accent, 34))
++                setStroke(dp2px(1), ColorUtils.setAlphaComponent(accent, 105))
++                setBounds(dp2px(3), dp2px(1), row.width - dp2px(3), row.height - dp2px(1))
++            }
++            row.overlay.add(marker)
++            val listener = object : RecyclerView.OnChildAttachStateChangeListener {
++                override fun onChildViewAttachedToWindow(view: View) = Unit
++                override fun onChildViewDetachedFromWindow(view: View) {
++                    if (view == row) {
++                        row.overlay.remove(marker)
++                        list.removeOnChildAttachStateChangeListener(this)
++                    }
++                }
++            }
++            list.addOnChildAttachStateChangeListener(listener)
++            list.postDelayed({
++                row.overlay.remove(marker)
++                list.removeOnChildAttachStateChangeListener(listener)
++            }, 1800)
++        }
++    }
++}
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/SettingsSearch.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/SettingsSearch.kt
+new file mode 100644
+index 00000000..3341e991
+--- /dev/null
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/SettingsSearch.kt
+@@ -0,0 +1,127 @@
++package io.nekohasekai.sagernet.ui.settings
++
++import android.content.res.Resources
++import android.content.res.XmlResourceParser
++import android.os.Build
++import io.nekohasekai.sagernet.Key
++import io.nekohasekai.sagernet.R
++import io.nekohasekai.sagernet.database.DataStore
++import org.xmlpull.v1.XmlPullParser
++import java.util.Locale
++
++internal data class SettingTarget(
++    val screenKey: String,
++    val key: String?,
++    val title: String,
++    val path: String,
++    val icon: Int,
++    val description: String,
++) {
++    private val name = normalize(title)
++    private val details = normalize(description)
++    private val section = normalize(path)
++
++    fun rank(words: List<String>): Int {
++        var score = 0
++        for (word in words) {
++            score += when {
++                name == word -> 0
++                name.startsWith(word) -> 1
++                word in name -> 2
++                word in details -> 4
++                word in section -> 6
++                else -> return Int.MAX_VALUE
++            }
++        }
++        return score
++    }
++}
++
++private fun normalize(text: String) = text.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
++private val separators = Regex("""\s+""")
++
++internal fun List<SettingTarget>.searchSettings(query: String): List<SettingTarget> {
++    val words = query.trim().split(separators).map(::normalize).filter(String::isNotEmpty)
++    if (words.isEmpty()) return emptyList()
++    return map { it to it.rank(words) }.filter { it.second != Int.MAX_VALUE }.sortedBy { it.second }.map { it.first }
++}
++
++// Only read packaged labels. Inflating real preferences here can write defaults or
++// expose account values and private DNS endpoints in search results.
++internal class SettingsIndex(private val res: Resources) {
++    private val screens = mapOf(
++        "screenUI" to R.xml.settings_appearance,
++        "screenVPN" to R.xml.settings_vpn,
++        "screenMode" to R.xml.settings_mode,
++        "screenCore" to R.xml.settings_core,
++        "screenDNS" to R.xml.settings_dns,
++        "screenFragment" to R.xml.settings_fragment,
++        "screenObservatory" to R.xml.settings_observatory,
++        "screenAdvanced" to R.xml.settings_advanced,
++    )
++
++    private fun aliases(key: String) = when (key) {
++        "homeWallpaper" -> "背景 背景图 背景圖片 桌布 壁纸 模糊 透明度 wallpaper background blur opacity"
++        "appTheme" -> "颜色 主色 配色 顏色 theme color"
++        "nightTheme" -> "深色 浅色 黑色 夜间 暗色 暗黑 深色模式 夜間 dark light amoled"
++        "showLandingIp" -> "隐藏IP 隱藏IP 出口IP 国旗 国家 归属地 國旗 落地IP exit IP flag country"
++        "subscriptionUpdateConnectionMode" -> "更新订阅 更新訂閱 订阅更新连接方式 自动直连 定时更新 手动更新 update subscription proxy direct"
++        "updateSubscriptionsOnLaunch" -> "打开自动更新 啟動更新 开机更新 startup subscription"
++        "connectionTestURL" -> "延迟 延遲 测速 测试地址 自动重试 失败重试 重试并发 重試 ping urltest latency retry auto-retry"
++        "speedTestMode" -> "测速 測速 speed test"
++        "proxyApps" -> "分应用 分应用代理 应用分流 绕过应用 分應用 per app split tunnel"
++        "appLanguage" -> "语言 語言 language"
++        "profileCardStyle" -> "经典 描边 節點卡片 节点卡片 card style"
++        "notificationPermission" -> "通知权限 通知權限 notification permission"
++        else -> ""
++    }
++
++    private fun XmlResourceParser.index(attr: String) = (0 until attributeCount).firstOrNull { getAttributeName(it) == attr }
++    private fun XmlResourceParser.id(attr: String) = index(attr)?.let { getAttributeResourceValue(it, 0) } ?: 0
++    private fun XmlResourceParser.label(attr: String): String {
++        val ref = id(attr)
++        if (ref != 0) return res.getString(ref)
++        return index(attr)?.let { getAttributeValue(it) }.orEmpty()
++    }
++
++    private fun scan(resource: Int, visit: XmlResourceParser.(String, String, String) -> Unit) {
++        res.getXml(resource).use { xml ->
++            var category = ""
++            while (xml.next() != XmlPullParser.END_DOCUMENT) {
++                if (xml.eventType != XmlPullParser.START_TAG) continue
++                val title = xml.label("title")
++                if (xml.name == "PreferenceCategory") {
++                    category = title
++                    continue
++                }
++                val key = xml.label("key")
++                if (title.isBlank() || key.isBlank() || xml.label("isPreferenceVisible") == "false") continue
++                if (key == Key.METERED_NETWORK && Build.VERSION.SDK_INT < 28) continue
++                xml.visit(key, title, category)
++            }
++        }
++    }
++
++    val entries: List<SettingTarget> by lazy {
++        buildList {
++            scan(R.xml.global_preferences) { page, pageTitle, group ->
++                val icon = id("icon")
++                add(SettingTarget(page, null, pageTitle, group, icon, label("summary")))
++                val resource = screens[page] ?: return@scan
++                scan(resource) { key, title, category ->
++                    val entries = id("entries").takeIf { it != 0 }?.let { res.getStringArray(it).joinToString(" ") }.orEmpty()
++                    val path = listOf(pageTitle, category).filter { it.isNotBlank() }.distinct().joinToString("  ›  ")
++                    val description = listOf(label("summary"), entries, aliases(key)).joinToString(" ")
++                    add(SettingTarget(page, key, title, path, id("icon").takeIf { it != 0 } ?: icon, description))
++                }
++            }
++        }
++    }
++
++    fun find(text: String) = entries.searchSettings(text).filter {
++        when (it.key) {
++            Key.RULES_GEOSITE_URL, Key.RULES_GEOIP_URL -> DataStore.rulesProvider == 4
++            else -> true
++        }
++    }
++}
+diff --git a/app/src/main/res/layout/layout_search_settings.xml b/app/src/main/res/layout/layout_search_settings.xml
+new file mode 100644
+index 00000000..cdbe0334
+--- /dev/null
++++ b/app/src/main/res/layout/layout_search_settings.xml
+@@ -0,0 +1,62 @@
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:orientation="vertical">
++
++    <include
++        layout="@layout/layout_appbar"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content" />
++
++    <LinearLayout
++        android:id="@+id/settings_search_bar"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginHorizontal="16dp"
++        android:layout_marginTop="8dp"
++        android:layout_marginBottom="4dp"
++        android:gravity="center_vertical"
++        android:orientation="horizontal"
++        android:paddingStart="16dp"
++        android:paddingEnd="0dp">
++
++        <ImageView
++            android:id="@+id/settings_search_icon"
++            android:layout_width="22dp"
++            android:layout_height="22dp"
++            android:importantForAccessibility="no"
++            android:src="@drawable/ic_baseline_search_24" />
++
++        <EditText
++            android:id="@+id/settings_search_input"
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_weight="1"
++            android:background="@null"
++            android:hint="@string/settings_search_hint"
++            android:imeOptions="actionSearch|flagNoExtractUi"
++            android:importantForAutofill="no"
++            android:inputType="text"
++            android:maxLength="120"
++            android:minHeight="50dp"
++            android:paddingHorizontal="12dp"
++            android:singleLine="true"
++            android:textColor="?android:attr/textColorPrimary"
++            android:textSize="16sp" />
++
++        <ImageButton
++            android:id="@+id/settings_search_clear"
++            android:layout_width="48dp"
++            android:layout_height="48dp"
++            android:background="?attr/selectableItemBackgroundBorderless"
++            android:contentDescription="@string/settings_search_clear"
++            android:src="@drawable/ic_navigation_close"
++            android:visibility="gone" />
++    </LinearLayout>
++
++    <androidx.fragment.app.FragmentContainerView
++        android:id="@+id/settings"
++        android:layout_width="match_parent"
++        android:layout_height="match_parent" />
++
++</LinearLayout>
+\ No newline at end of file
+diff --git a/app/src/main/res/values-ar/strings.xml b/app/src/main/res/values-ar/strings.xml
+index 717dd90c..92443be5 100644
+--- a/app/src/main/res/values-ar/strings.xml
++++ b/app/src/main/res/values-ar/strings.xml
+@@ -435,5 +435,10 @@
+     <string name="custom_icon_error_not_png">%s is not a valid PNG image</string>
+     <string name="custom_icon_error_security">Security verification failed: %s</string>
+     <string name="custom_icon_requirement_tip">Icon pack must be a ZIP archive containing 512x512 icon.png and tile.png.</string>
++    <string name="settings_search_hint">البحث في الإعدادات</string>
++    <string name="settings_search_clear">مسح البحث</string>
++    <string name="settings_search_results">النتائج (%1$d)</string>
++    <string name="settings_search_empty">لا توجد إعدادات مطابقة</string>
++    <string name="settings_search_retry">جرّب كلمة أخرى</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-be/strings.xml b/app/src/main/res/values-be/strings.xml
+index 0b39c9d0..ba1c5970 100644
+--- a/app/src/main/res/values-be/strings.xml
++++ b/app/src/main/res/values-be/strings.xml
+@@ -167,5 +167,10 @@
+     <string name="custom_icon_error_not_png">%s не є коректним зображенням PNG</string>
+     <string name="custom_icon_error_security">Помилка перевірки безпеки: %s</string>
+     <string name="custom_icon_requirement_tip">Набір іконок має бути ZIP-архівом, що містить icon.png та tile.png розміром 512x512.</string>
++    <string name="settings_search_hint">Пошук налад</string>
++    <string name="settings_search_clear">Ачысціць пошук</string>
++    <string name="settings_search_results">Вынікі (%1$d)</string>
++    <string name="settings_search_empty">Адпаведных налад няма</string>
++    <string name="settings_search_retry">Паспрабуйце іншае слова</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-de/strings.xml b/app/src/main/res/values-de/strings.xml
+index 7c6deabf..e4579252 100644
+--- a/app/src/main/res/values-de/strings.xml
++++ b/app/src/main/res/values-de/strings.xml
+@@ -92,5 +92,10 @@
+     <string name="custom_icon_error_not_png">%s ist keine gültige PNG-Datei</string>
+     <string name="custom_icon_error_security">Sicherheitsprüfung fehlgeschlagen: %s</string>
+     <string name="custom_icon_requirement_tip">Das Symbolpaket muss ein ZIP-Archiv sein, das icon.png und tile.png in 512x512 enthält.</string>
++    <string name="settings_search_hint">Einstellungen durchsuchen</string>
++    <string name="settings_search_clear">Suche löschen</string>
++    <string name="settings_search_results">Ergebnisse (%1$d)</string>
++    <string name="settings_search_empty">Keine passenden Einstellungen</string>
++    <string name="settings_search_retry">Anderen Suchbegriff versuchen</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-es/strings.xml b/app/src/main/res/values-es/strings.xml
+index fac8505f..8a2b033a 100644
+--- a/app/src/main/res/values-es/strings.xml
++++ b/app/src/main/res/values-es/strings.xml
+@@ -503,5 +503,10 @@
+     <string name="custom_icon_error_not_png">%s no es una imagen PNG válida</string>
+     <string name="custom_icon_error_security">Error de verificación de seguridad: %s</string>
+     <string name="custom_icon_requirement_tip">El paquete de iconos debe ser un ZIP que contenga icon.png y tile.png de 512x512.</string>
++    <string name="settings_search_hint">Buscar ajustes</string>
++    <string name="settings_search_clear">Borrar búsqueda</string>
++    <string name="settings_search_results">Resultados (%1$d)</string>
++    <string name="settings_search_empty">No hay ajustes coincidentes</string>
++    <string name="settings_search_retry">Prueba otra palabra</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-fa/strings.xml b/app/src/main/res/values-fa/strings.xml
+index 60b1493d..9d46403a 100644
+--- a/app/src/main/res/values-fa/strings.xml
++++ b/app/src/main/res/values-fa/strings.xml
+@@ -699,5 +699,10 @@
+     <string name="custom_icon_error_not_png">%s is not a valid PNG image</string>
+     <string name="custom_icon_error_security">Security verification failed: %s</string>
+     <string name="custom_icon_requirement_tip">Icon pack must be a ZIP archive containing 512x512 icon.png and tile.png.</string>
++    <string name="settings_search_hint">جستجوی تنظیمات</string>
++    <string name="settings_search_clear">پاک کردن جستجو</string>
++    <string name="settings_search_results">نتایج (%1$d)</string>
++    <string name="settings_search_empty">تنظیمی پیدا نشد</string>
++    <string name="settings_search_retry">کلیدواژه دیگری را امتحان کنید</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-fr/strings.xml b/app/src/main/res/values-fr/strings.xml
+index e178f407..af911d03 100644
+--- a/app/src/main/res/values-fr/strings.xml
++++ b/app/src/main/res/values-fr/strings.xml
+@@ -359,5 +359,10 @@
+     <string name="custom_icon_error_not_png">%s n\'est pas une image PNG valide</string>
+     <string name="custom_icon_error_security">Échec de la vérification de sécurité : %s</string>
+     <string name="custom_icon_requirement_tip">Le pack d\'icônes doit être une archive ZIP contenant icon.png et tile.png en 512x512.</string>
++    <string name="settings_search_hint">Rechercher dans les paramètres</string>
++    <string name="settings_search_clear">Effacer la recherche</string>
++    <string name="settings_search_results">Résultats (%1$d)</string>
++    <string name="settings_search_empty">Aucun paramètre correspondant</string>
++    <string name="settings_search_retry">Essayez un autre mot-clé</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-in/strings.xml b/app/src/main/res/values-in/strings.xml
+index be420378..114fdbb1 100644
+--- a/app/src/main/res/values-in/strings.xml
++++ b/app/src/main/res/values-in/strings.xml
+@@ -258,5 +258,10 @@
+     <string name="custom_icon_error_not_png">%s is not a valid PNG image</string>
+     <string name="custom_icon_error_security">Security verification failed: %s</string>
+     <string name="custom_icon_requirement_tip">Icon pack must be a ZIP archive containing 512x512 icon.png and tile.png.</string>
++    <string name="settings_search_hint">Cari pengaturan</string>
++    <string name="settings_search_clear">Hapus pencarian</string>
++    <string name="settings_search_results">Hasil (%1$d)</string>
++    <string name="settings_search_empty">Tidak ada pengaturan yang cocok</string>
++    <string name="settings_search_retry">Coba kata kunci lain</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-it/strings.xml b/app/src/main/res/values-it/strings.xml
+index 5859a4c5..369aeff1 100644
+--- a/app/src/main/res/values-it/strings.xml
++++ b/app/src/main/res/values-it/strings.xml
+@@ -64,5 +64,10 @@
+     <string name="custom_icon_error_not_png">%s non è un\'immagine PNG valida</string>
+     <string name="custom_icon_error_security">Verifica di sicurezza fallita: %s</string>
+     <string name="custom_icon_requirement_tip">Il pacchetto di icone deve essere un archivio ZIP contenente icon.png e tile.png di 512x512.</string>
++    <string name="settings_search_hint">Cerca impostazioni</string>
++    <string name="settings_search_clear">Cancella ricerca</string>
++    <string name="settings_search_results">Risultati (%1$d)</string>
++    <string name="settings_search_empty">Nessuna impostazione trovata</string>
++    <string name="settings_search_retry">Prova un\'altra parola chiave</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-ja/strings.xml b/app/src/main/res/values-ja/strings.xml
+index 2c7e8b75..e76105d0 100644
+--- a/app/src/main/res/values-ja/strings.xml
++++ b/app/src/main/res/values-ja/strings.xml
+@@ -637,5 +637,10 @@
+     <string name="custom_icon_error_not_png">%s は有効な PNG 画像ファイルではありません</string>
+     <string name="custom_icon_error_security">セキュリティ検証に失敗しました：%s</string>
+     <string name="custom_icon_requirement_tip">アイコンパックは 512x512 の icon.png と tile.png を含む ZIP アーカイブである必要があります。</string>
++    <string name="settings_search_hint">設定を検索</string>
++    <string name="settings_search_clear">検索をクリア</string>
++    <string name="settings_search_results">検索結果（%1$d）</string>
++    <string name="settings_search_empty">一致する設定がありません</string>
++    <string name="settings_search_retry">別のキーワードをお試しください</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
+index a041fb58..508fb5fb 100644
+--- a/app/src/main/res/values-ko/strings.xml
++++ b/app/src/main/res/values-ko/strings.xml
+@@ -631,5 +631,10 @@
+     <string name="custom_icon_error_not_png">%s 은(는) 유효한 PNG 이미지 파일이 아닙니다</string>
+     <string name="custom_icon_error_security">보안 검증 실패: %s</string>
+     <string name="custom_icon_requirement_tip">아이콘 팩은 512x512의 icon.png 및 tile.png를 포함하는 ZIP 파일이어야 합니다.</string>
++    <string name="settings_search_hint">설정 검색</string>
++    <string name="settings_search_clear">검색 지우기</string>
++    <string name="settings_search_results">검색 결과 (%1$d)</string>
++    <string name="settings_search_empty">일치하는 설정이 없습니다</string>
++    <string name="settings_search_retry">다른 키워드를 입력해 보세요</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-nb-rNO/strings.xml b/app/src/main/res/values-nb-rNO/strings.xml
+index c366d260..ac1be24b 100644
+--- a/app/src/main/res/values-nb-rNO/strings.xml
++++ b/app/src/main/res/values-nb-rNO/strings.xml
+@@ -427,5 +427,10 @@
+     <string name="custom_icon_error_not_png">%s is not a valid PNG image</string>
+     <string name="custom_icon_error_security">Security verification failed: %s</string>
+     <string name="custom_icon_requirement_tip">Icon pack must be a ZIP archive containing 512x512 icon.png and tile.png.</string>
++    <string name="settings_search_hint">Søk i innstillinger</string>
++    <string name="settings_search_clear">Tøm søk</string>
++    <string name="settings_search_results">Resultater (%1$d)</string>
++    <string name="settings_search_empty">Ingen samsvarende innstillinger</string>
++    <string name="settings_search_retry">Prøv et annet søkeord</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-nl/strings.xml b/app/src/main/res/values-nl/strings.xml
+index 0a5c2239..f9952d59 100644
+--- a/app/src/main/res/values-nl/strings.xml
++++ b/app/src/main/res/values-nl/strings.xml
+@@ -68,5 +68,10 @@
+     <string name="custom_icon_error_not_png">%s is geen geldige PNG-afbeelding</string>
+     <string name="custom_icon_error_security">Beveiligingscontrole mislukt: %s</string>
+     <string name="custom_icon_requirement_tip">Pictogrampakket moet een ZIP-bestand zijn met 512x512 icon.png en tile.png.</string>
++    <string name="settings_search_hint">Instellingen zoeken</string>
++    <string name="settings_search_clear">Zoekopdracht wissen</string>
++    <string name="settings_search_results">Resultaten (%1$d)</string>
++    <string name="settings_search_empty">Geen overeenkomende instellingen</string>
++    <string name="settings_search_retry">Probeer een ander zoekwoord</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-pt-rBR/strings.xml b/app/src/main/res/values-pt-rBR/strings.xml
+index e3995fb4..9cab032e 100644
+--- a/app/src/main/res/values-pt-rBR/strings.xml
++++ b/app/src/main/res/values-pt-rBR/strings.xml
+@@ -77,5 +77,10 @@
+     <string name="custom_icon_error_not_png">%s não é uma imagem PNG válida</string>
+     <string name="custom_icon_error_security">Falha na verificação de segurança: %s</string>
+     <string name="custom_icon_requirement_tip">O pacote deve ser um arquivo ZIP contendo icon.png e tile.png de 512x512.</string>
++    <string name="settings_search_hint">Pesquisar configurações</string>
++    <string name="settings_search_clear">Limpar pesquisa</string>
++    <string name="settings_search_results">Resultados (%1$d)</string>
++    <string name="settings_search_empty">Nenhuma configuração encontrada</string>
++    <string name="settings_search_retry">Tente outra palavra-chave</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
+index 0d5bff6c..6c1e55b8 100644
+--- a/app/src/main/res/values-ru/strings.xml
++++ b/app/src/main/res/values-ru/strings.xml
+@@ -696,5 +696,10 @@
+     <string name="custom_icon_error_not_png">%s не является корректным изображением PNG</string>
+     <string name="custom_icon_error_security">Ошибка проверки безопасности: %s</string>
+     <string name="custom_icon_requirement_tip">Набор иконок должен быть ZIP-архивом, содержащим icon.png и tile.png размером 512x512.</string>
++    <string name="settings_search_hint">Поиск настроек</string>
++    <string name="settings_search_clear">Очистить поиск</string>
++    <string name="settings_search_results">Результаты (%1$d)</string>
++    <string name="settings_search_empty">Подходящих настроек нет</string>
++    <string name="settings_search_retry">Попробуйте другое слово</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-tr/strings.xml b/app/src/main/res/values-tr/strings.xml
+index 231010a9..f7ad85f0 100644
+--- a/app/src/main/res/values-tr/strings.xml
++++ b/app/src/main/res/values-tr/strings.xml
+@@ -445,5 +445,10 @@
+     <string name="custom_icon_error_not_png">%s geçerli bir PNG resmi değil</string>
+     <string name="custom_icon_error_security">Güvenlik doğrulaması başarısız: %s</string>
+     <string name="custom_icon_requirement_tip">Simge paketi 512x512 icon.png ve tile.png içeren bir ZIP arşivi olmalıdır.</string>
++    <string name="settings_search_hint">Ayarlarda ara</string>
++    <string name="settings_search_clear">Aramayı temizle</string>
++    <string name="settings_search_results">Sonuçlar (%1$d)</string>
++    <string name="settings_search_empty">Eşleşen ayar yok</string>
++    <string name="settings_search_retry">Başka bir anahtar kelime deneyin</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-uk/strings.xml b/app/src/main/res/values-uk/strings.xml
+index a436cdb7..91ac7d30 100644
+--- a/app/src/main/res/values-uk/strings.xml
++++ b/app/src/main/res/values-uk/strings.xml
+@@ -576,5 +576,10 @@
+     <string name="custom_icon_error_not_png">%s не є коректним зображенням PNG</string>
+     <string name="custom_icon_error_security">Помилка перевірки безпеки: %s</string>
+     <string name="custom_icon_requirement_tip">Набір іконок має бути ZIP-архівом, що містить icon.png та tile.png розміром 512x512.</string>
++    <string name="settings_search_hint">Пошук налаштувань</string>
++    <string name="settings_search_clear">Очистити пошук</string>
++    <string name="settings_search_results">Результати (%1$d)</string>
++    <string name="settings_search_empty">Відповідних налаштувань немає</string>
++    <string name="settings_search_retry">Спробуйте інше слово</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 70c37687..36358218 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -2391,4 +2391,9 @@
+     <string name="connection_test_retry_fail_percent_hint">失败超过 5 个且占比超过此值时视为网络异常，不重试；0 或 100 = 不限</string>
+     <string name="connection_test_retry_scope_note">只重试超时、断流等偶发错误，证书/认证等错误不重试</string>
+     <string name="ua_preset_custom">自定义</string>
++    <string name="settings_search_hint">搜索设置</string>
++    <string name="settings_search_clear">清空搜索</string>
++    <string name="settings_search_results">搜索结果（%1$d）</string>
++    <string name="settings_search_empty">没有找到相关设置</string>
++    <string name="settings_search_retry">试试其他关键词</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
+index d35d27e9..f589bcd0 100644
+--- a/app/src/main/res/values-zh-rHK/strings.xml
++++ b/app/src/main/res/values-zh-rHK/strings.xml
+@@ -367,4 +367,9 @@
+     <string name="connection_test_retry_fail_percent_hint">失敗超過 5 個且佔比超過此值時視為網絡異常，不重試；0 或 100 = 不限</string>
+     <string name="connection_test_retry_scope_note">只重試逾時、斷流等偶發錯誤，憑證/認證等錯誤不重試</string>
+     <string name="ua_preset_custom">自訂</string>
++    <string name="settings_search_hint">搜尋設定</string>
++    <string name="settings_search_clear">清除搜尋</string>
++    <string name="settings_search_results">搜尋結果（%1$d）</string>
++    <string name="settings_search_empty">找不到相關設定</string>
++    <string name="settings_search_retry">試試其他關鍵字</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index 3fd9b261..74452d22 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -1117,4 +1117,9 @@
+     <string name="connection_test_retry_fail_percent_hint">失敗超過 5 個且佔比超過此值時視為網路異常，不重試；0 或 100 = 不限</string>
+     <string name="connection_test_retry_scope_note">只重試逾時、斷流等偶發錯誤，憑證/認證等錯誤不重試</string>
+     <string name="ua_preset_custom">自訂</string>
++    <string name="settings_search_hint">搜尋設定</string>
++    <string name="settings_search_clear">清除搜尋</string>
++    <string name="settings_search_results">搜尋結果（%1$d）</string>
++    <string name="settings_search_empty">找不到相關設定</string>
++    <string name="settings_search_retry">試試其他關鍵字</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index c221544e..909118d7 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2470,4 +2470,9 @@
+     <string name="connection_test_retry_fail_percent_hint">When more than 5 nodes fail and their share is above this value, the network is treated as down and nothing is retried; 0 or 100 = no cap</string>
+     <string name="connection_test_retry_scope_note">Only occasional errors such as timeouts and dropped connections are retried; certificate, authentication and similar errors are not</string>
+     <string name="ua_preset_custom">Custom</string>
++    <string name="settings_search_hint">Search settings</string>
++    <string name="settings_search_clear">Clear search</string>
++    <string name="settings_search_results">Results (%1$d)</string>
++    <string name="settings_search_empty">No matching settings</string>
++    <string name="settings_search_retry">Try another keyword</string>
+ </resources>
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/settings/SettingsSearchTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/settings/SettingsSearchTest.kt
+new file mode 100644
+index 00000000..29f67bd5
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/ui/settings/SettingsSearchTest.kt
+@@ -0,0 +1,22 @@
++package io.nekohasekai.sagernet.ui.settings
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class SettingsSearchTest {
++    private val exact = SettingTarget("screenAdvanced", "mode", "订阅更新方式", "进阶设置", 0, "优先代理，连接失败时直连")
++    private val other = SettingTarget("screenAdvanced", "ua", "订阅更新", "进阶设置", 0, "User-Agent")
++    private val ip = SettingTarget("screenUI", "ip", "显示落地 IP", "界面设置", 0, "国旗")
++    private val targets = listOf(exact, other, ip)
++
++    @Test fun searchUsesAllWordsAcrossTitleOptionAndPage() {
++        assertEquals(listOf(other, exact), targets.searchSettings("订阅更新"))
++        assertEquals(listOf(exact), targets.searchSettings(" 直连   进阶 "))
++        assertEquals(listOf(ip), targets.searchSettings("落地ip"))
++        assertEquals(listOf(ip), targets.searchSettings("IP 国旗"))
++        assertEquals(listOf(other), targets.searchSettings("userAGENT"))
++        assertTrue(targets.searchSettings("ip 代理").isEmpty())
++        assertTrue(targets.searchSettings("...").isEmpty())
++    }
++}

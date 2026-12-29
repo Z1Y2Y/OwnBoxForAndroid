@@ -1,0 +1,184 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ktx/Utils.kt b/app/src/main/java/io/nekohasekai/sagernet/ktx/Utils.kt
+index f8d57511..4d1bbf10 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ktx/Utils.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ktx/Utils.kt
+@@ -306,8 +306,15 @@ fun Fragment.needReload() {
+ }
+ 
+ fun Fragment.needRestart() {
++    // The snackbar belongs to the activity and can outlive this settings page.
++    val host = activity ?: return
++    if (host.isFinishing || host.isDestroyed) return
++    var applied = false
+     snackbar(R.string.need_restart).setAction(R.string.apply) {
+-        triggerFullRestart(requireContext())
++        if (!applied && !host.isFinishing && !host.isDestroyed) {
++            applied = true
++            triggerFullRestart(host)
++        }
+     }.show()
+ }
+ 
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/route/RouteRuleEditor.kt b/app/src/main/java/io/nekohasekai/sagernet/route/RouteRuleEditor.kt
+index 89f52faf..9c58154a 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/route/RouteRuleEditor.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/route/RouteRuleEditor.kt
+@@ -11,6 +11,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+ 
+ /** Advanced fields stay in the existing config column and Parcel, without changing legacy rows. */
+ object RouteRuleEditor {
++    const val DNS_SERVER_LOCAL = "dns-local"
++    const val DNS_SERVER_DIRECT = "dns-direct"
++    const val DNS_SERVER_REMOTE = "dns-remote"
++    const val DNS_SERVER_FAKE = "dns-fake"
+     val lists = setOf("domain", "domain_suffix", "domain_keyword", "domain_regex", "inbound", "sniffer", "network_type")
+     val booleans = setOf("ip_is_private", "source_ip_is_private", "invert", "no_drop", "network_is_expensive")
+     val scalars = setOf("action", "method", "strategy", "ip_version", "override_address", "override_port")
+@@ -232,7 +236,7 @@ object RouteRuleEditor {
+     /** Legacy domain/IP alternatives remain OR; invert applies to the combined predicate once. */
+     fun invertedGroup(rules: List<SingBoxOptions.Rule_DefaultOptions>): SingBoxOptions.Rule? {
+         if (rules.size < 2 || !rules.any { json(it._hack_custom_config.orEmpty()).optBoolean("invert") }) return null
+-        val actionKeys = setOf("action", "outbound", "method", "no_drop", "strategy", "sniffer", "timeout", "override_address", "override_port")
++        val actionKeys = setOf("action", "outbound", "method", "no_drop", "strategy", "server", "sniffer", "timeout", "override_address", "override_port")
+         val first = JSONObject(rules.first().asMap())
+         val children = JSONArray()
+         rules.forEach { rule ->
+@@ -245,7 +249,7 @@ object RouteRuleEditor {
+         return SingBoxOptions.Rule().apply { _hack_custom_config = group.toString() }
+     }
+     /** No socket/TUN is started. Placeholder rule-sets avoid downloads while the real core checks RE2/schema. */
+-    fun validationConfig(rule: RuleEntity): String {
++    fun validationConfig(rule: RuleEntity, useFakeDns: Boolean = false): String {
+         val r = SingBoxOptions.Rule_DefaultOptions()
+         if (rule.domains.isNotBlank()) r.makeSingBoxRule(rule.domains.listByLineOrComma(), false)
+         if (rule.ip.isNotBlank()) r.makeSingBoxRule(rule.ip.listByLineOrComma(), true)
+@@ -274,7 +278,20 @@ object RouteRuleEditor {
+         val sets = JSONArray()
+         for (tag in tags) sets.put(JSONObject().put("type", "inline").put("tag", tag)
+             .put("rules", JSONArray().put(JSONObject().put("domain", JSONArray().put("validation.invalid")))))
+-        return JSONObject().put("inbounds", inbounds).put("outbounds", outbounds)
+-            .put("route", JSONObject().put("rules", JSONArray().put(projected)).put("rule_set", sets)).toString()
++        val config = JSONObject().put("inbounds", inbounds).put("outbounds", outbounds)
++            .put("route", JSONObject().put("rules", JSONArray().put(projected)).put("rule_set", sets))
++        if (projected.optString("action") == "resolve" && projected.has("server")) {
++            // Model the runtime tags, never the user's input. The core must reject unknown references.
++            val servers = JSONArray()
++            fun addServer(tag: String) {
++                servers.put(JSONObject().put("type", "local").put("tag", tag))
++            }
++            addServer(DNS_SERVER_LOCAL)
++            addServer(DNS_SERVER_DIRECT)
++            addServer(DNS_SERVER_REMOTE)
++            if (useFakeDns) addServer(DNS_SERVER_FAKE)
++            config.put("dns", JSONObject().put("servers", servers))
++        }
++        return config.toString()
+     }
+ }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt
+index 3afed233..34f8bd25 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt
+@@ -34,6 +34,7 @@ import io.nekohasekai.sagernet.database.ProfileManager
+ import io.nekohasekai.sagernet.database.RuleEntity
+ import io.nekohasekai.sagernet.database.SagerDatabase
+ import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
++import io.nekohasekai.sagernet.fmt.shouldUseFakeDns
+ import io.nekohasekai.sagernet.ktx.Logs
+ import io.nekohasekai.sagernet.ktx.app
+ import io.nekohasekai.sagernet.ktx.onMainDispatcher
+@@ -413,7 +414,15 @@ class RouteSettingsActivity(
+             try {
+                 // Constructor + close only: actual pinned core schema/Go RE2 validation, no Start(),
+                 // TUN creation, DNS downloads or change to the running proxy instance.
+-                libcore.Libcore.newTestSingBoxInstance(RouteRuleEditor.validationConfig(candidate), null).close()
++                val useFakeDns = shouldUseFakeDns(
++                    enableFakeDns = DataStore.enableFakeDns,
++                    forTest = false,
++                    serviceMode = DataStore.serviceMode,
++                    proxyApps = DataStore.proxyApps,
++                    bypass = DataStore.bypass,
++                )
++                val config = RouteRuleEditor.validationConfig(candidate, useFakeDns)
++                libcore.Libcore.newTestSingBoxInstance(config, null).close()
+             } catch (e: Exception) {
+                 onMainDispatcher { MaterialAlertDialogBuilder(this@RouteSettingsActivity).setTitle(R.string.rr_invalid)
+                     .setMessage(getString(R.string.rr_core_error, e.message.orEmpty()))
+@@ -470,6 +479,7 @@ class RouteSettingsActivity(
+ 
+     override fun onDestroy() {
+         DataStore.profileCacheStore.unregisterChangeListener(this)
++        rulePreferences = null
+         super.onDestroy()
+     }
+ 
+@@ -479,7 +489,7 @@ class RouteSettingsActivity(
+         if (key == Key.PROFILE_DIRTY || key.startsWith(RouteRulePreferences.KEY_PREFIX)) return
+         DataStore.dirty = true
+         runOnUiThread {
+-            rulePreferences?.refresh()
++            if (!isFinishing && !isDestroyed) rulePreferences?.refresh()
+         }
+     }
+ 
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/route/RouteRulePreferences.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/route/RouteRulePreferences.kt
+index cc46ee87..c3eef96d 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/route/RouteRulePreferences.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/route/RouteRulePreferences.kt
+@@ -89,6 +89,7 @@ class RouteRulePreferences(private val fragment: PreferenceFragmentCompat) {
+     }
+ 
+     fun refresh() {
++        if (!fragment.isAdded) return
+         val obj = runCatching { RouteRuleEditor.json(DataStore.serverConfig) }.getOrNull() ?: return
+         for (field in RouteRuleEditor.fields) {
+             val preference = fragment.findPreference<Preference>("$KEY_PREFIX$field") ?: continue
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/RouteRuleEditorTest.kt b/app/src/test/java/io/nekohasekai/sagernet/RouteRuleEditorTest.kt
+index 4d1c5726..5275de70 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/RouteRuleEditorTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/RouteRuleEditorTest.kt
+@@ -10,6 +10,44 @@ import org.junit.Test
+ import java.io.File
+ 
+ class RouteRuleEditorTest {
++    @Test fun resolveValidationProvidesOnlyAvailableBuiltInServers() {
++        val standard = setOf("dns-local", "dns-direct", "dns-remote")
++        for (fake in listOf(false, true)) {
++            val expected = if (fake) standard + "dns-fake" else standard
++            for (tag in standard + setOf("dns-fake", "dns-typo", "local")) {
++                val json = """{"action":"resolve","server":"$tag"}"""
++                val rule = RuleEntity(domains = "example.org", config = json)
++                val config = JSONObject(Editor.validationConfig(rule, fake))
++                val servers = config.getJSONObject("dns").getJSONArray("servers")
++                val tags = (0 until servers.length()).map {
++                    val server = servers.getJSONObject(it)
++                    assertEquals("local", server.getString("type"))
++                    server.getString("tag")
++                }
++                assertEquals(expected, tags.toSet())
++                assertEquals(expected.size, tags.size)
++                val projected = config.getJSONObject("route").getJSONArray("rules").getJSONObject(0)
++                assertEquals(tag, projected.getString("server"))
++                assertFalse(projected.has("outbound"))
++                assertEquals(json, rule.config)
++            }
++        }
++        val inherited = RuleEntity(domains = "example.org", config = """{"action":"resolve"}""")
++        assertFalse(JSONObject(Editor.validationConfig(inherited, true)).has("dns"))
++    }
++
++    @Test fun resolveServerBelongsToTheOuterInvertedActionOnly() {
++        val children = listOf("a.test", "b.test").map { name ->
++            SingBoxOptions.Rule_DefaultOptions().apply {
++                domain = listOf(name)
++                Editor.applyAction(this, """{"action":"resolve","server":"dns-direct","invert":true}""")
++            }
++        }
++        val group = JSONObject(Editor.invertedGroup(children)!!.asMap())
++        assertEquals("dns-direct", group.getString("server"))
++        for (i in children.indices) assertFalse(group.getJSONArray("rules").getJSONObject(i).has("server"))
++    }
++
+     private fun sourceFile(relative: String): File {
+         return sequenceOf(File(relative), File("app", relative), File("../app", relative))
+             .firstOrNull { it.exists() } ?: File(relative)

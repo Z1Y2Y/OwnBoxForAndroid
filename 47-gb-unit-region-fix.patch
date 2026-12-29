@@ -1,0 +1,223 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/LiveUpdateFormatter.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/LiveUpdateFormatter.kt
+index 429e15db..15f7dcac 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/LiveUpdateFormatter.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/LiveUpdateFormatter.kt
+@@ -144,7 +144,8 @@ object LiveUpdateFormatter {
+ 
+     fun resolveCountryCodeFromName(name: String): String {
+         if (name.isBlank()) return ""
+-        val trimmed = name.trim()
++        val trimmed = RegionExtractor.stripNonRegionMetadata(name)
++        if (trimmed.isEmpty()) return ""
+         val lower = trimmed.lowercase(Locale.ROOT)
+         for ((code, patterns) in COUNTRY_CODE_RULES) {
+             for (pattern in patterns) {
+@@ -183,34 +184,19 @@ object LiveUpdateFormatter {
+         }
+     }
+ 
++    private val CHINA_MARKERS = listOf("🇨🇳", "中国", "中國", "回国", "回國", "国内", "國內", "大陆", "大陸")
++    private val CHINA_WORD_REGEX = Regex("(?i)(^|[^a-z0-9])(china|cn)([^a-z0-9]|$)")
++
+     fun inferCountryFromName(name: String): String {
+-        if (name.isEmpty()) return ""
+-        val n = name.lowercase(Locale.ROOT)
+-        return when {
+-            name.contains("🇯🇵") || name.contains("日本") || n.contains("japan") || n.contains("tokyo") || n.contains("osaka") || n.contains("jp") -> "日本"
+-            name.contains("🇭🇰") || name.contains("香港") || n.contains("hong kong") || n.contains("hongkong") || n.contains("hk") -> "香港"
+-            name.contains("🇹🇼") || name.contains("台湾") || name.contains("臺灣") || n.contains("taiwan") || n.contains("taipei") || n.contains("tw") -> "台湾"
+-            name.contains("🇸🇬") || name.contains("新加坡") || name.contains("狮城") || n.contains("singapore") || n.contains("sg") -> "新加坡"
+-            name.contains("🇺🇸") || name.contains("美国") || name.contains("美國") || n.contains("united states") || n.contains("usa") || n.contains("los angeles") || n.contains("silicon") || n.contains("us") -> "美国"
+-            name.contains("🇬🇧") || name.contains("英国") || name.contains("英國") || n.contains("united kingdom") || n.contains("london") || n.contains("uk") -> "英国"
+-            name.contains("🇰🇷") || name.contains("韩国") || name.contains("韓國") || n.contains("korea") || n.contains("seoul") || n.contains("kr") -> "韩国"
+-            name.contains("🇩🇪") || name.contains("德国") || name.contains("德國") || n.contains("germany") || n.contains("frankfurt") || n.contains("de") -> "德国"
+-            name.contains("🇫🇷") || name.contains("法国") || name.contains("法國") || n.contains("france") || n.contains("paris") || n.contains("fr") -> "法国"
+-            name.contains("🇨🇦") || name.contains("加拿大") || n.contains("canada") || n.contains("toronto") || n.contains("vancouver") || n.contains("ca") -> "加拿大"
+-            name.contains("🇦🇺") || name.contains("澳大利亚") || name.contains("澳洲") || n.contains("australia") || n.contains("sydney") || n.contains("au") -> "澳大利亚"
+-            name.contains("🇷🇺") || name.contains("俄罗斯") || name.contains("俄羅斯") || n.contains("russia") || n.contains("moscow") || n.contains("ru") -> "俄罗斯"
+-            name.contains("🇲🇾") || name.contains("马来西亚") || name.contains("馬來西亞") || n.contains("malaysia") || n.contains("my") -> "马来西亚"
+-            name.contains("🇹🇭") || name.contains("泰国") || name.contains("泰國") || n.contains("thailand") || n.contains("bangkok") || n.contains("th") -> "泰国"
+-            name.contains("🇵🇭") || name.contains("菲律宾") || name.contains("菲律賓") || n.contains("philippines") || n.contains("ph") -> "菲律宾"
+-            name.contains("🇮🇳") || name.contains("印度") || n.contains("india") || n.contains("in") -> "印度"
+-            name.contains("🇻🇳") || name.contains("越南") || n.contains("vietnam") || n.contains("vn") -> "越南"
+-            name.contains("🇹🇷") || name.contains("土耳其") || n.contains("turkey") || n.contains("istanbul") || n.contains("tr") -> "土耳其"
+-            name.contains("🇦🇷") || name.contains("阿根廷") || n.contains("argentina") || n.contains("ar") -> "阿根廷"
+-            name.contains("🇧🇷") || name.contains("巴西") || n.contains("brazil") || n.contains("br") -> "巴西"
+-            name.contains("🇳🇱") || name.contains("荷兰") || name.contains("荷蘭") || n.contains("netherlands") || n.contains("amsterdam") || n.contains("nl") -> "荷兰"
+-            name.contains("🇨🇳") || name.contains("回国") || name.contains("国内") || n.contains("china") -> "中国"
+-            else -> ""
++        if (name.isBlank()) return ""
++        val cleaned = RegionExtractor.stripNonRegionMetadata(name)
++        if (cleaned.isEmpty()) return ""
++        RegionExtractor.extractKnownRegionName(cleaned).takeIf { it.isNotEmpty() }?.let { return it }
++        val lower = cleaned.lowercase(Locale.ROOT)
++        if (CHINA_MARKERS.any { lower.contains(it) } || CHINA_WORD_REGEX.containsMatchIn(cleaned)) {
++            return "中国"
+         }
++        return ""
+     }
+ 
+     private val PLACEHOLDER_REGEX = Regex("""\{\s*([a-zA-Z0-9_]+)\s*\}""")
+@@ -354,6 +340,12 @@ object LiveUpdateFormatter {
+                     }
+                 }
+             }
++            if (country.isEmpty() && rawCountryCode.isEmpty() && effectiveProfileId > 0L) {
++                val persistedCode = LandingIpManager.getCachedProfileCountry(effectiveProfileId)
++                if (!persistedCode.isNullOrBlank()) {
++                    rawCountryCode = IpRiskParser.normalizeCountryCode(persistedCode)
++                }
++            }
+         }
+ 
+         if (isStrategy && profile != null) {
+@@ -394,23 +386,19 @@ object LiveUpdateFormatter {
+         }
+ 
+         if (country.isEmpty()) {
+-            val fromRegion = RegionExtractor.extractRegion(profileName, null).ifBlank {
+-                RegionExtractor.extractRegion(groupName, null)
+-            }
+-            if (fromRegion.isNotBlank()) {
+-                country = cleanCountryName(fromRegion)
+-            }
+-        }
+-
+-        if (country.isEmpty()) {
+-            val inferred = inferCountryFromName(profileName).ifEmpty { inferCountryFromName(groupName) }
+-            if (inferred.isNotEmpty()) {
+-                country = inferred
++            val known = RegionExtractor.extractKnownRegionName(profileName)
++                .ifEmpty { inferCountryFromName(profileName) }
++                .ifEmpty { RegionExtractor.extractKnownRegionName(groupName) }
++                .ifEmpty { inferCountryFromName(groupName) }
++            if (known.isNotEmpty()) {
++                country = cleanCountryName(known)
+             }
+         }
+ 
+         if (country.isEmpty()) {
+-            country = profileName.ifEmpty { groupName }
++            val fallback = RegionExtractor.extractRegionName(profileName)
++                .ifEmpty { profileName.ifEmpty { groupName } }
++            country = cleanCountryName(fallback)
+         }
+ 
+         val countryCode = IpRiskParser.normalizeCountryCode(rawCountryCode).ifEmpty {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/utils/CountryFlagUtils.kt b/app/src/main/java/io/nekohasekai/sagernet/utils/CountryFlagUtils.kt
+index bd1eba2a..bee8c1d5 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/utils/CountryFlagUtils.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/utils/CountryFlagUtils.kt
+@@ -11,7 +11,7 @@ object CountryFlagUtils {
+     fun getFlag(name: String): String? {
+         if (hasFlag(name)) return null
+ 
+-        val upper = name.uppercase()
++        val upper = RegionExtractor.stripNonRegionMetadata(name).uppercase()
+ 
+         return when {
+             containsAny(upper, "香港", "HK", "HONG KONG", "HONGKONG") -> "🇭🇰"
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/utils/RegionExtractor.kt b/app/src/main/java/io/nekohasekai/sagernet/utils/RegionExtractor.kt
+index d46de11c..fbf357f7 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/utils/RegionExtractor.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/utils/RegionExtractor.kt
+@@ -36,19 +36,31 @@ object RegionExtractor {
+         RegionRule("阿联酋", listOf("阿联酋", "迪拜", "🇦🇪", "uae", "united arab emirates", "dubai", "ae"))
+     )
+ 
++    private val DATA_UNIT_REGEX = Regex(
++        """(?i)(?<![a-z0-9])\d+(?:[.,]\d+)?\s*(?:[kmgtpe]i?b(?:/s)?|[kmgtpe]?bps)(?![a-z0-9])"""
++    )
++
++    fun stripNonRegionMetadata(name: String): String {
++        if (name.isBlank()) return ""
++        return DATA_UNIT_REGEX.replace(name, " ").trim()
++    }
++
+     /**
+-     * Extracts a clean 2~4 Chinese character region name for status bar capsule display.
++     * Matches only explicit known region keywords/flags/codes after removing data/rate units.
++     * Returns empty string when no known region is found.
+      */
+-    fun extractRegionName(nodeName: String?): String {
++    fun extractKnownRegionName(nodeName: String?): String {
+         if (nodeName.isNullOrBlank()) return ""
+-        val lower = nodeName.lowercase()
++        val cleaned = stripNonRegionMetadata(nodeName)
++        if (cleaned.isEmpty()) return ""
++        val lower = cleaned.lowercase()
+ 
+         for (rule in rules) {
+             for (pattern in rule.patterns) {
+                 if (pattern.all { it.isLetter() && it.code < 128 }) {
+                     // For pure ASCII abbreviations like "jp", "us", "hk", match with word boundary or non-letters
+                     val regex = Regex("(?i)(^|[^a-z0-9])${Regex.escape(pattern)}([^a-z0-9]|\$)")
+-                    if (regex.containsMatchIn(nodeName)) {
++                    if (regex.containsMatchIn(cleaned)) {
+                         return rule.name
+                     }
+                 } else {
+@@ -58,6 +70,15 @@ object RegionExtractor {
+                 }
+             }
+         }
++        return ""
++    }
++
++    /**
++     * Extracts a clean 2~4 Chinese character region name for status bar capsule display.
++     */
++    fun extractRegionName(nodeName: String?): String {
++        if (nodeName.isNullOrBlank()) return ""
++        extractKnownRegionName(nodeName).takeIf { it.isNotEmpty() }?.let { return it }
+ 
+         // Fallback: extract continuous Chinese characters if available (up to 4 chars)
+         val chineseMatch = Regex("[\\u4e00-\\u9fa5]{2,4}").find(nodeName)
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/bg/LiveUpdateFormatterTest.kt b/app/src/test/java/io/nekohasekai/sagernet/bg/LiveUpdateFormatterTest.kt
+index baa7a057..0a86c50a 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/bg/LiveUpdateFormatterTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/bg/LiveUpdateFormatterTest.kt
+@@ -197,4 +197,18 @@ class LiveUpdateFormatterTest {
+         assertTrue(LiveUpdateFormatter.requiresEgressProbe(base.copy(collapsed = "{country_code}")))
+         assertTrue(LiveUpdateFormatter.requiresEgressProbe(base.copy(collapsed = "{flag}")))
+     }
++
++    @Test
++    fun testDataUnitsAndSubstringsDoNotFalselyMatchCountries() {
++        assertEquals("", LiveUpdateFormatter.resolveCountryCodeFromName("剩余流量：36.7 GB"))
++        assertEquals("", LiveUpdateFormatter.inferCountryFromName("剩余流量：36.7 GB"))
++        assertEquals("", LiveUpdateFormatter.inferCountryFromName("Custom Proxy"))
++        assertEquals("", LiveUpdateFormatter.inferCountryFromName("Auto Select"))
++        assertEquals("", LiveUpdateFormatter.inferCountryFromName("Free Node"))
++        assertEquals("", LiveUpdateFormatter.inferCountryFromName("Traffic 100GB"))
++        assertEquals("", LiveUpdateFormatter.inferCountryFromName("Login Server"))
++
++        assertEquals("GB", LiveUpdateFormatter.resolveCountryCodeFromName("GB-01"))
++        assertEquals("英国", LiveUpdateFormatter.inferCountryFromName("UK London"))
++    }
+ }
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/bg/RegionExtractorTest.kt b/app/src/test/java/io/nekohasekai/sagernet/bg/RegionExtractorTest.kt
+index 42998374..5600e78c 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/bg/RegionExtractorTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/bg/RegionExtractorTest.kt
+@@ -27,4 +27,20 @@ class RegionExtractorTest {
+         assertEquals("美国", RegionExtractor.extractRegion("US Node", ""))
+         assertEquals("香港", RegionExtractor.extractRegion("🇭🇰 HK Node", null))
+     }
++
++    @Test
++    fun testDataUnitsDoNotMatchUnitedKingdom() {
++        assertEquals("", RegionExtractor.extractKnownRegionName("剩余流量：36.7 GB"))
++        assertEquals("剩余流量", RegionExtractor.extractRegionName("剩余流量：36.7 GB"))
++        assertEquals("", RegionExtractor.extractKnownRegionName("已用 91.30 GiB / 共 128.00 GiB"))
++        assertEquals("", RegionExtractor.extractKnownRegionName("100GB 剩余流量"))
++        assertEquals("", RegionExtractor.extractKnownRegionName("10Gbps 专线"))
++        assertEquals("香港", RegionExtractor.extractKnownRegionName("香港 10Gbps 专线"))
++
++        assertEquals("英国", RegionExtractor.extractKnownRegionName("🇬🇧 英国 01"))
++        assertEquals("英国", RegionExtractor.extractKnownRegionName("UK 01"))
++        assertEquals("英国", RegionExtractor.extractKnownRegionName("GB-01"))
++        assertEquals("英国", RegionExtractor.extractKnownRegionName("[GB] London"))
++        assertEquals("英国", RegionExtractor.extractKnownRegionName("GB 专线 01"))
++    }
+ }

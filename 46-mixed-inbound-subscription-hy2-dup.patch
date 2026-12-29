@@ -1,0 +1,823 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/hysteria/Hy2PinPolicy.java b/app/src/main/java/io/nekohasekai/sagernet/fmt/hysteria/Hy2PinPolicy.java
+index bdcbdb57..e699952a 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/fmt/hysteria/Hy2PinPolicy.java
++++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/hysteria/Hy2PinPolicy.java
+@@ -3,6 +3,7 @@ package io.nekohasekai.sagernet.fmt.hysteria;
+ import java.util.ArrayList;
+ import java.util.Collections;
+ import java.util.HashMap;
++import java.util.HashSet;
+ import java.util.IdentityHashMap;
+ import java.util.List;
+ import java.util.Locale;
+@@ -24,6 +25,26 @@ public final class Hy2PinPolicy {
+         return s.startsWith("[") && s.endsWith("]") ? s.substring(1, s.length() - 1) : s;
+     }
+ 
++    private static boolean isBlank(String value) {
++        return value == null || value.trim().isEmpty();
++    }
++
++    private static Set<String> normalizedPins(HysteriaBean b) {
++        return new HashSet<>(HysteriaFmtKt.normalizeHysteriaPinSha256(b == null ? null : b.pinSha256));
++    }
++
++    private static boolean sameTrustProfile(HysteriaBean a, HysteriaBean b) {
++        if (protectedPin(a) != protectedPin(b) || a.pinOrigin != b.pinOrigin || a.pinReview != b.pinReview) {
++            return false;
++        }
++        if (Boolean.TRUE.equals(a.allowInsecure) != Boolean.TRUE.equals(b.allowInsecure)) {
++            return false;
++        }
++        String caA = a.caText == null ? "" : a.caText.trim();
++        String caB = b.caText == null ? "" : b.caText.trim();
++        return Objects.equals(caA, caB) && normalizedPins(a).equals(normalizedPins(b));
++    }
++
+     /** No credentials or display names in the identifier. Include the full hopping range. */
+     public static String endpoint(HysteriaBean b) {
+         if (b == null || !Integer.valueOf(2).equals(b.protocolVersion)) return "";
+@@ -67,6 +88,7 @@ public final class Hy2PinPolicy {
+     public static final class Matches {
+         private final Map<HysteriaBean, HysteriaBean> matched = new IdentityHashMap<>();
+         private final Set<HysteriaBean> reserved = Collections.newSetFromMap(new IdentityHashMap<>());
++        private final Set<HysteriaBean> reconciledLegacy = Collections.newSetFromMap(new IdentityHashMap<>());
+ 
+         private boolean ambiguous;
+ 
+@@ -88,18 +110,59 @@ public final class Hy2PinPolicy {
+                     bind(before.get(0), after.get(0));
+                     continue;
+                 }
+-                // Disambiguate duplicate endpoints. Each chosen pair must be unique both ways.
+-                for (int pass = 0; pass < 3; pass++) {
++                // Disambiguate duplicate endpoints. Each chosen pair must be unique both ways,
++                // ignoring rows that were already paired in earlier passes.
++                for (int pass = 0; pass < 4; pass++) {
+                     for (HysteriaBean node : before) {
+                         if (reserved.contains(node)) continue;
+-                        HysteriaBean other = unique(node, after, pass);
+-                        if (other != null && unique(other, before, pass) == node) bind(node, other);
++                        HysteriaBean other = unique(node, after, matched.keySet(), pass);
++                        if (other != null && unique(other, before, reserved, pass) == node) bind(node, other);
+                     }
+                 }
+-                // No trustworthy pairing for at least one still-present endpoint. Let the
+-                // updater keep the previous snapshot intact instead of deleting the manual pin.
+-                if (before.stream().anyMatch(n -> protectedPin(n) && !reserved.contains(n)) &&
+-                        after.stream().anyMatch(n -> !matched.containsKey(n))) ambiguous = true;
++                List<HysteriaBean> unmatchedBefore = new ArrayList<>();
++                List<HysteriaBean> unmatchedProtected = new ArrayList<>();
++                for (HysteriaBean n : before) {
++                    if (!reserved.contains(n)) {
++                        unmatchedBefore.add(n);
++                        if (protectedPin(n)) unmatchedProtected.add(n);
++                    }
++                }
++                List<HysteriaBean> unmatchedAfter = new ArrayList<>();
++                for (HysteriaBean n : after) {
++                    if (!matched.containsKey(n)) unmatchedAfter.add(n);
++                }
++                // No trustworthy pairing for at least one still-present endpoint.
++                if (!unmatchedProtected.isEmpty() && !unmatchedAfter.isEmpty()) {
++                    // Rule A: Legacy (v9) pins without origin metadata whose exact pin is still
++                    // delivered by the subscription have no conflict and can transition cleanly.
++                    boolean allLegacyNoCa = unmatchedProtected.stream()
++                            .allMatch(n -> n.pinOrigin == LEGACY && isBlank(n.caText));
++                    boolean allIncomingMatchedLegacy = allLegacyNoCa && unmatchedAfter.stream().allMatch(inc -> {
++                        if (!isBlank(inc.caText)) return false;
++                        Set<String> incPins = normalizedPins(inc);
++                        if (incPins.isEmpty()) return false;
++                        boolean incInsecure = Boolean.TRUE.equals(inc.allowInsecure);
++                        return unmatchedProtected.stream().anyMatch(prev ->
++                                Boolean.TRUE.equals(prev.allowInsecure) == incInsecure &&
++                                        normalizedPins(prev).equals(incPins));
++                    });
++                    if (allIncomingMatchedLegacy) {
++                        reconciledLegacy.addAll(unmatchedAfter);
++                        continue;
++                    }
++                    // Rule B: If every unmatched old row shares the exact same protected trust profile
++                    // and we are not fanning one pin out to more incoming nodes, pair 1-to-1 safely.
++                    boolean allIdenticalProtected = unmatchedBefore.size() >= unmatchedAfter.size()
++                            && unmatchedBefore.size() == unmatchedProtected.size()
++                            && unmatchedBefore.stream().allMatch(n -> sameTrustProfile(unmatchedBefore.get(0), n));
++                    if (allIdenticalProtected) {
++                        for (int i = 0; i < unmatchedAfter.size(); i++) {
++                            bind(unmatchedBefore.get(i), unmatchedAfter.get(i));
++                        }
++                        continue;
++                    }
++                    ambiguous = true;
++                }
+             }
+         }
+ 
+@@ -112,12 +175,25 @@ public final class Hy2PinPolicy {
+             return map;
+         }
+ 
+-        private static HysteriaBean unique(HysteriaBean node, List<HysteriaBean> nodes, int pass) {
++        private static HysteriaBean unique(HysteriaBean node, List<HysteriaBean> nodes, Set<HysteriaBean> skip, int pass) {
+             HysteriaBean found = null;
++            Set<String> nodePins = pass == 3 ? normalizedPins(node) : Collections.emptySet();
++            if (pass == 3 && nodePins.isEmpty()) return null;
+             for (HysteriaBean other : nodes) {
+-                boolean sameAuth = Objects.equals(node.authPayload, other.authPayload);
+-                boolean sameName = node.name != null && !node.name.trim().isEmpty() && node.name.equals(other.name);
+-                if (!(pass == 0 ? sameName && sameAuth : pass == 1 ? sameAuth : sameName)) continue;
++                if (skip.contains(other)) continue;
++                boolean match;
++                if (pass == 0) {
++                    boolean sameAuth = Objects.equals(node.authPayload, other.authPayload);
++                    boolean sameName = !isBlank(node.name) && node.name.equals(other.name);
++                    match = sameName && sameAuth;
++                } else if (pass == 1) {
++                    match = Objects.equals(node.authPayload, other.authPayload);
++                } else if (pass == 2) {
++                    match = !isBlank(node.name) && node.name.equals(other.name);
++                } else {
++                    match = nodePins.equals(normalizedPins(other));
++                }
++                if (!match) continue;
+                 if (found != null) return null;
+                 found = other;
+             }
+@@ -135,6 +211,12 @@ public final class Hy2PinPolicy {
+         /** Compare normalized pins, so hex, Base64 and reordered sets do not cause false alerts. */
+         public void merge(HysteriaBean old, HysteriaBean incoming, boolean equalPins) {
+             if (!protectedPin(old) || incoming == null || !Integer.valueOf(2).equals(incoming.protocolVersion)) return;
++            if (old.pinOrigin == LEGACY && equalPins && reconciledLegacy.contains(incoming) &&
++                    !endpoint(old).isEmpty() && endpoint(old).equals(endpoint(incoming)) &&
++                    isBlank(old.caText) && isBlank(incoming.caText) &&
++                    Boolean.TRUE.equals(old.allowInsecure) == Boolean.TRUE.equals(incoming.allowInsecure)) {
++                return;
++            }
+             if (matched.get(incoming) != old) {
+                 // A name-only or ambiguous match is not authority to move trust.
+                 incoming.pinReview = true;
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ktx/Nets.kt b/app/src/main/java/io/nekohasekai/sagernet/ktx/Nets.kt
+index 7c92af7b..7781b013 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ktx/Nets.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ktx/Nets.kt
+@@ -12,7 +12,7 @@ import java.net.Socket
+ 
+ /**
+  * 内部 HTTP（订阅/资产/版本检查）优先经 mixedPort SOCKS5 代理拨号（跨主进程与 :bg 进程通用）；
+- * 当禁用混合入站（纯 TUN）时回退至 tryBoxOutbound。
++ * 当禁用混合入站（纯 TUN）时回退至 tryBoxOutbound（主进程通过 App 私有 Unix Domain Socket 桥接至 :bg 默认出站）。
+  */
+ fun HTTPClient.tryProxyOutbound() {
+     if (!io.nekohasekai.sagernet.database.DataStore.mixedInboundDisabled) {
+@@ -24,7 +24,7 @@ fun HTTPClient.tryProxyOutbound() {
+             user,
+             pass
+         )
+-    } else if (io.nekohasekai.sagernet.SagerNet.application.isBgProcess) {
++    } else {
+         tryBoxOutbound()
+     }
+ }
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/hysteria/Hy2PinPolicyTest.java b/app/src/test/java/io/nekohasekai/sagernet/fmt/hysteria/Hy2PinPolicyTest.java
+index c96a9574..df4fbb49 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/hysteria/Hy2PinPolicyTest.java
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/hysteria/Hy2PinPolicyTest.java
+@@ -245,4 +245,71 @@ public class Hy2PinPolicyTest {
+             check(next.pinSha256.equals(i % 2 == 0 ? old.pinSha256 : ""));
+         }
+     }
++
++    @Test public void legacyDuplicateEndpointsWithSameSubscriptionPinTransitionCleanly() {
++        HysteriaBean a = node("Old1", PIN, LEGACY);
++        HysteriaBean b = node("Old2", PIN, LEGACY);
++        HysteriaBean x = node("New1", PIN, SUBSCRIPTION);
++        HysteriaBean y = node("New2", PIN.toUpperCase(Locale.ROOT), SUBSCRIPTION);
++        HysteriaBean z = node("New3", PIN, SUBSCRIPTION);
++        Matches pairs = new Matches(Arrays.asList(a, b), Arrays.asList(x, y, z));
++        check(!pairs.ambiguous());
++        for (HysteriaBean next : Arrays.asList(x, y, z)) {
++            pairs.merge(a, next, true);
++            check(next.pinOrigin == SUBSCRIPTION && !next.pinReview && !next.pinSha256.isEmpty());
++        }
++    }
++
++    @Test public void legacyDuplicateWithDroppedOrChangedPinRemainsAmbiguousWhenExpanded() {
++        HysteriaBean a = node("Old1", PIN, LEGACY);
++        HysteriaBean empty1 = node("New1", "", SUBSCRIPTION);
++        HysteriaBean empty2 = node("New2", "", SUBSCRIPTION);
++        check(new Matches(Collections.singletonList(a), Arrays.asList(empty1, empty2)).ambiguous());
++
++        HysteriaBean other1 = node("New3", OTHER, SUBSCRIPTION);
++        HysteriaBean other2 = node("New4", OTHER, SUBSCRIPTION);
++        check(new Matches(Collections.singletonList(a), Arrays.asList(other1, other2)).ambiguous());
++
++        HysteriaBean matching = node("New5", PIN, SUBSCRIPTION);
++        Matches resolved = new Matches(Collections.singletonList(a), Arrays.asList(empty1, matching));
++        check(!resolved.ambiguous() && resolved.source(matching) == a && resolved.source(empty1) == null);
++    }
++
++    @Test public void identicalManualProfilesOnDuplicateEndpointsBindOneToOne() {
++        HysteriaBean a = node("Old1", PIN, MANUAL);
++        HysteriaBean b = node("Old2", PIN, MANUAL);
++        HysteriaBean x = node("New1", "", SUBSCRIPTION);
++        HysteriaBean y = node("New2", "", SUBSCRIPTION);
++        Matches pairs = new Matches(Arrays.asList(a, b), Arrays.asList(x, y));
++        check(!pairs.ambiguous());
++        HysteriaBean srcX = pairs.source(x);
++        HysteriaBean srcY = pairs.source(y);
++        check(srcX != null && srcY != null && srcX != srcY);
++        pairs.merge(srcX, x, false);
++        pairs.merge(srcY, y, false);
++        check(PIN.equals(x.pinSha256) && x.pinOrigin == MANUAL);
++        check(PIN.equals(y.pinSha256) && y.pinOrigin == MANUAL);
++    }
++
++    @Test public void skippingAlreadyMatchedRowResolvesRenamedSharedAuthManualNode() {
++        HysteriaBean a = node("Keep", "", SUBSCRIPTION);
++        HysteriaBean b = node("OldManual", PIN, MANUAL);
++        HysteriaBean x = node("Keep", "", SUBSCRIPTION);
++        HysteriaBean y = node("RenamedManual", "", SUBSCRIPTION);
++        Matches pairs = new Matches(Arrays.asList(a, b), Arrays.asList(x, y));
++        check(!pairs.ambiguous() && pairs.source(x) == a && pairs.source(y) == b);
++        pairs.merge(b, y, false);
++        check(PIN.equals(y.pinSha256) && y.pinOrigin == MANUAL);
++    }
++
++    @Test public void mixedOrConflictingUnmatchedManualRowsStayAmbiguous() {
++        HysteriaBean m1 = node("Old1", PIN, MANUAL);
++        HysteriaBean plain = node("Old2", "", SUBSCRIPTION);
++        HysteriaBean x = node("New1", "", SUBSCRIPTION);
++        HysteriaBean y = node("New2", "", SUBSCRIPTION);
++        check(new Matches(Arrays.asList(m1, plain), Arrays.asList(x, y)).ambiguous());
++
++        HysteriaBean m2 = node("Old2", OTHER, MANUAL);
++        check(new Matches(Arrays.asList(m1, m2), Arrays.asList(x, y)).ambiguous());
++    }
+ }
+diff --git a/libcore/box.go b/libcore/box.go
+index 2404ff3e..cf079509 100644
+--- a/libcore/box.go
++++ b/libcore/box.go
+@@ -919,6 +919,7 @@ func (b *BoxInstance) Close() (err error) {
+ 	// clear main instance
+ 	if mainInstance == b {
+ 		mainInstance = nil
++		goServeBoxProxy(nil)
+ 		goServeProtect(false)
+ 	}
+ 
+@@ -998,6 +999,7 @@ func (b *BoxInstance) Wake() {
+ func (b *BoxInstance) SetAsMain() {
+ 	mainInstance = b
+ 	goServeProtect(true)
++	goServeBoxProxy(b)
+ }
+ 
+ func (b *BoxInstance) SetV2rayStats(outbounds string) {
+@@ -1986,9 +1988,15 @@ func urlTestDirect(client *http.Client, link string) (int32, error) {
+ 	return latency, nil
+ }
+ 
+-var protectCloser io.Closer
++var (
++	localServersMu sync.Mutex
++	protectCloser  io.Closer
++	boxProxyCloser io.Closer
++)
+ 
+ func goServeProtect(start bool) {
++	localServersMu.Lock()
++	defer localServersMu.Unlock()
+ 	if protectCloser != nil {
+ 		protectCloser.Close()
+ 		protectCloser = nil
+@@ -2002,3 +2010,27 @@ func goServeProtect(start bool) {
+ 		})
+ 	}
+ }
++
++func goServeBoxProxy(b *BoxInstance) {
++	localServersMu.Lock()
++	defer localServersMu.Unlock()
++	if boxProxyCloser != nil {
++		_ = boxProxyCloser.Close()
++		boxProxyCloser = nil
++	}
++	if b != nil {
++		path := GetBoxProxySocketPath()
++		if path != "" {
++			boxProxyCloser = serveBoxProxy(path, func(ctx context.Context, network string, dest M.Socksaddr) (net.Conn, error) {
++				if b.Box == nil || mainInstance != b {
++					return nil, errors.New("box not running")
++				}
++				outbound := b.Outbound().Default()
++				if outbound == nil {
++					return nil, errors.New("no default outbound")
++				}
++				return outbound.DialContext(ctx, network, dest)
++			})
++		}
++	}
++}
+diff --git a/libcore/box_proxy.go b/libcore/box_proxy.go
+new file mode 100644
+index 00000000..f34c2b10
+--- /dev/null
++++ b/libcore/box_proxy.go
+@@ -0,0 +1,196 @@
++package libcore
++
++import (
++	"bufio"
++	"context"
++	"io"
++	"log"
++	"net"
++	"net/netip"
++	"os"
++	"sync"
++	"time"
++
++	"github.com/sagernet/sing/common/metadata"
++	"github.com/sagernet/sing/protocol/socks/socks5"
++	"golang.org/x/sys/unix"
++)
++
++type boxProxyServer struct {
++	path     string
++	listener *net.UnixListener
++	ctx      context.Context
++	cancel   context.CancelFunc
++	done     chan struct{}
++}
++
++func (s *boxProxyServer) Close() error {
++	s.cancel()
++	err := s.listener.Close()
++	<-s.done
++	_ = os.Remove(s.path)
++	return err
++}
++
++// serveBoxProxy listens on an app-private Unix domain socket (mode 0600 with
++// SO_PEERCRED UID verification) so the main process can dial through the :bg
++// box's default outbound when mixed inbound is disabled without opening any TCP port.
++func serveBoxProxy(
++	path string,
++	dialFn func(ctx context.Context, network string, dest metadata.Socksaddr) (net.Conn, error),
++) io.Closer {
++	if path == "" || dialFn == nil {
++		return nil
++	}
++	_ = os.Remove(path)
++	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
++	if err != nil {
++		log.Println("serveBoxProxy listen failed:", err)
++		return nil
++	}
++	if err := os.Chmod(path, 0600); err != nil {
++		listener.Close()
++		_ = os.Remove(path)
++		return nil
++	}
++	ctx, cancel := context.WithCancel(context.Background())
++	server := &boxProxyServer{
++		path:     path,
++		listener: listener,
++		ctx:      ctx,
++		cancel:   cancel,
++		done:     make(chan struct{}),
++	}
++	go server.loop(dialFn)
++	return server
++}
++
++func (s *boxProxyServer) loop(
++	dialFn func(ctx context.Context, network string, dest metadata.Socksaddr) (net.Conn, error),
++) {
++	defer close(s.done)
++	for {
++		conn, err := s.listener.AcceptUnix()
++		if err != nil {
++			return
++		}
++		go s.handleConn(conn, dialFn)
++	}
++}
++
++func verifyPeerSameUID(conn *net.UnixConn) bool {
++	raw, err := conn.SyscallConn()
++	if err != nil {
++		return false
++	}
++	var allowed bool
++	var sockErr error
++	ctrlErr := raw.Control(func(fd uintptr) {
++		ucred, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
++		if err != nil {
++			sockErr = err
++			return
++		}
++		allowed = ucred.Uid == uint32(os.Getuid())
++	})
++	return ctrlErr == nil && sockErr == nil && allowed
++}
++
++func (s *boxProxyServer) handleConn(
++	conn *net.UnixConn,
++	dialFn func(ctx context.Context, network string, dest metadata.Socksaddr) (net.Conn, error),
++) {
++	defer conn.Close()
++	defer func() {
++		if r := recover(); r != nil {
++			log.Println("box_proxy: handler recovered from panic:", r)
++		}
++	}()
++
++	if !verifyPeerSameUID(conn) {
++		return
++	}
++	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
++		return
++	}
++
++	reader := bufio.NewReader(conn)
++	authReq, err := socks5.ReadAuthRequest(reader)
++	if err != nil {
++		return
++	}
++	noAuthAccepted := false
++	for _, m := range authReq.Methods {
++		if m == socks5.AuthTypeNotRequired {
++			noAuthAccepted = true
++			break
++		}
++	}
++	if !noAuthAccepted {
++		_ = socks5.WriteAuthResponse(conn, socks5.AuthResponse{Method: socks5.AuthTypeNoAcceptedMethods})
++		return
++	}
++	if err := socks5.WriteAuthResponse(conn, socks5.AuthResponse{Method: socks5.AuthTypeNotRequired}); err != nil {
++		return
++	}
++
++	req, err := socks5.ReadRequest(reader)
++	if err != nil {
++		return
++	}
++	zeroBind := metadata.Socksaddr{Addr: netip.IPv4Unspecified()}
++	if req.Command != socks5.CommandConnect {
++		_ = socks5.WriteResponse(conn, socks5.Response{ReplyCode: socks5.ReplyCodeUnsupported, Bind: zeroBind})
++		return
++	}
++
++	dialCtx, dialCancel := context.WithTimeout(s.ctx, 15*time.Second)
++	upstream, err := dialFn(dialCtx, "tcp", req.Destination)
++	dialCancel()
++	if err != nil {
++		code := socks5.ReplyCodeForError(err)
++		if code == socks5.ReplyCodeSuccess {
++			code = socks5.ReplyCodeFailure
++		}
++		_ = socks5.WriteResponse(conn, socks5.Response{ReplyCode: code, Bind: zeroBind})
++		return
++	}
++	defer upstream.Close()
++
++	if err := socks5.WriteResponse(conn, socks5.Response{ReplyCode: socks5.ReplyCodeSuccess, Bind: zeroBind}); err != nil {
++		return
++	}
++	if err := conn.SetDeadline(time.Time{}); err != nil {
++		return
++	}
++
++	stopWatch := make(chan struct{})
++	defer close(stopWatch)
++	go func() {
++		select {
++		case <-s.ctx.Done():
++			_ = conn.Close()
++			_ = upstream.Close()
++		case <-stopWatch:
++		}
++	}()
++
++	var wg sync.WaitGroup
++	wg.Add(2)
++	go func() {
++		defer wg.Done()
++		// Must copy from reader so buffered bytes read past the SOCKS5 request are preserved.
++		_, _ = io.Copy(upstream, reader)
++		if cw, ok := upstream.(interface{ CloseWrite() error }); ok {
++			_ = cw.CloseWrite()
++		} else {
++			_ = upstream.Close()
++		}
++	}()
++	go func() {
++		defer wg.Done()
++		_, _ = io.Copy(conn, upstream)
++		_ = conn.CloseWrite()
++	}()
++	wg.Wait()
++}
+diff --git a/libcore/box_proxy_test.go b/libcore/box_proxy_test.go
+new file mode 100644
+index 00000000..d7805c08
+--- /dev/null
++++ b/libcore/box_proxy_test.go
+@@ -0,0 +1,196 @@
++package libcore
++
++import (
++	"context"
++	"errors"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"sync/atomic"
++	"testing"
++
++	"github.com/sagernet/sing/common/metadata"
++)
++
++func TestBoxProxyUnixSocketRelayWithRequireProxy(t *testing.T) {
++	origSock, origMain, origBg := boxProxySocketPath, mainInstance, isBgProcess
++	defer func() { boxProxySocketPath, mainInstance, isBgProcess = origSock, origMain, origBg }()
++
++	mainInstance = nil
++	isBgProcess = false
++	sockPath := filepath.Join(t.TempDir(), "box_proxy_path")
++	boxProxySocketPath = sockPath
++
++	var hits atomic.Int32
++	dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		hits.Add(1)
++		w.WriteHeader(http.StatusOK)
++		_, _ = w.Write([]byte("proxied-ok"))
++	}))
++	defer dst.Close()
++
++	var relayed atomic.Int32
++	srv := serveBoxProxy(sockPath, func(ctx context.Context, network string, dest metadata.Socksaddr) (net.Conn, error) {
++		relayed.Add(1)
++		var d net.Dialer
++		return d.DialContext(ctx, network, dest.String())
++	})
++	if srv == nil {
++		t.Fatal("serveBoxProxy returned nil")
++	}
++
++	info, err := os.Stat(sockPath)
++	if err != nil {
++		srv.Close()
++		t.Fatalf("stat socket failed: %v", err)
++	}
++	if perm := info.Mode().Perm(); perm != 0600 {
++		srv.Close()
++		t.Fatalf("expected socket perm 0600, got %o", perm)
++	}
++
++	c := NewHttpClient()
++	defer c.Close()
++	c.RequireProxy()
++	c.TryBoxOutbound()
++	req := c.NewRequest()
++	if err := req.SetURL(dst.URL); err != nil {
++		srv.Close()
++		t.Fatal(err)
++	}
++	resp, err := req.Execute()
++	if err != nil {
++		srv.Close()
++		t.Fatalf("expected proxied request to succeed, got %v", err)
++	}
++	body, err := resp.GetContentString()
++	if err != nil || body == nil || body.Value != "proxied-ok" {
++		srv.Close()
++		t.Fatalf("unexpected response body=%v err=%v", body, err)
++	}
++	if relayed.Load() != 1 || hits.Load() != 1 {
++		srv.Close()
++		t.Fatalf("expected relayed=1 hits=1, got relayed=%d hits=%d", relayed.Load(), hits.Load())
++	}
++
++	if err := srv.Close(); err != nil {
++		t.Fatalf("close server failed: %v", err)
++	}
++	if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
++		t.Fatalf("expected socket to be removed after Close, got err=%v", err)
++	}
++}
++
++func TestBoxProxyUnixSocketUnavailableFailClosed(t *testing.T) {
++	origSock, origMain, origBg := boxProxySocketPath, mainInstance, isBgProcess
++	defer func() { boxProxySocketPath, mainInstance, isBgProcess = origSock, origMain, origBg }()
++
++	mainInstance = nil
++	isBgProcess = false
++	boxProxySocketPath = filepath.Join(t.TempDir(), "missing_box_proxy")
++
++	var hits atomic.Int32
++	dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		hits.Add(1)
++		w.WriteHeader(http.StatusOK)
++	}))
++	defer dst.Close()
++
++	c := NewHttpClient()
++	defer c.Close()
++	c.RequireProxy()
++	c.TryBoxOutbound()
++	req := c.NewRequest()
++	if err := req.SetURL(dst.URL); err != nil {
++		t.Fatal(err)
++	}
++	_, err := req.Execute()
++	if !errors.Is(err, errFailConnectSocks5) {
++		t.Fatalf("expected errFailConnectSocks5, got %v", err)
++	}
++	if hits.Load() != 0 {
++		t.Fatalf("expected 0 direct hits, got %d", hits.Load())
++	}
++}
++
++func TestBoxProxyUpstreamDialFailureDoesNotFallbackAsSocks5Unavailable(t *testing.T) {
++	origSock, origMain, origBg := boxProxySocketPath, mainInstance, isBgProcess
++	defer func() { boxProxySocketPath, mainInstance, isBgProcess = origSock, origMain, origBg }()
++
++	mainInstance = nil
++	isBgProcess = false
++	sockPath := filepath.Join(t.TempDir(), "box_proxy_path")
++	boxProxySocketPath = sockPath
++
++	var hits atomic.Int32
++	dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		hits.Add(1)
++		w.WriteHeader(http.StatusOK)
++	}))
++	defer dst.Close()
++
++	srv := serveBoxProxy(sockPath, func(ctx context.Context, network string, dest metadata.Socksaddr) (net.Conn, error) {
++		return nil, errors.New("outbound unreachable")
++	})
++	if srv == nil {
++		t.Fatal("serveBoxProxy returned nil")
++	}
++	defer srv.Close()
++
++	c := NewHttpClient()
++	defer c.Close()
++	c.RequireProxy()
++	c.TryBoxOutbound()
++	req := c.NewRequest()
++	if err := req.SetURL(dst.URL); err != nil {
++		t.Fatal(err)
++	}
++	_, err := req.Execute()
++	if err == nil {
++		t.Fatal("expected error when upstream dial fails")
++	}
++	if errors.Is(err, errFailConnectSocks5) {
++		t.Fatalf("upstream failure must not be reported as errFailConnectSocks5: %v", err)
++	}
++	if hits.Load() != 0 {
++		t.Fatalf("expected 0 direct hits, got %d", hits.Load())
++	}
++}
++
++func TestBoxProxyNonRequiredFallbackWhenUnavailable(t *testing.T) {
++	origSock, origMain, origBg := boxProxySocketPath, mainInstance, isBgProcess
++	defer func() { boxProxySocketPath, mainInstance, isBgProcess = origSock, origMain, origBg }()
++
++	mainInstance = nil
++	isBgProcess = false
++	boxProxySocketPath = filepath.Join(t.TempDir(), "missing_box_proxy")
++
++	var hits atomic.Int32
++	dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		hits.Add(1)
++		w.WriteHeader(http.StatusOK)
++		_, _ = w.Write([]byte("direct-ok"))
++	}))
++	defer dst.Close()
++
++	c := NewHttpClient()
++	defer c.Close()
++	c.TryBoxOutbound()
++	req := c.NewRequest()
++	if err := req.SetURL(dst.URL); err != nil {
++		t.Fatal(err)
++	}
++	resp, err := req.Execute()
++	if err != nil {
++		t.Fatalf("expected non-required fallback to succeed, got %v", err)
++	}
++	body, err := resp.GetContentString()
++	if err != nil || body == nil || body.Value != "direct-ok" {
++		t.Fatalf("unexpected response body=%v err=%v", body, err)
++	}
++	if hits.Load() != 1 {
++		t.Fatalf("expected 1 direct hit, got %d", hits.Load())
++	}
++}
+diff --git a/libcore/http.go b/libcore/http.go
+index 38c1bf61..6c84e412 100644
+--- a/libcore/http.go
++++ b/libcore/http.go
+@@ -187,19 +187,51 @@ func (c *httpClient) TrySocks5(port int32, username string, password string) {
+ 
+ // TryBoxOutbound 经当前 main box 默认 outbound 拨号（严格失败闭合，绝不静默回退物理直连）。
+ // 用于 disableMixedInbound（纯 TUN）场景：VPN 应用自身流量默认不进 tun，
+-// 不能再走 127.0.0.1:mixedPort（入站已不存在），必须显式经节点出站。
++// 不能再走 127.0.0.1:mixedPort（入站已不存在），必须显式经节点出站；
++// 主进程跨进程通过 App 私有 Unix Domain Socket（0600 + 同 UID 校验）转发至 :bg 默认出站。
+ func (c *httpClient) TryBoxOutbound() {
+ 	c.boxProxy = true
+ 	c.h1h2Transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+-		b := mainInstance
+-		if b == nil || b.Box == nil {
++		dest := metadata.ParseSocksaddr(addr)
++		if b := mainInstance; b != nil && b.Box != nil {
++			outbound := b.Outbound().Default()
++			if outbound == nil {
++				return nil, errors.New("no default outbound")
++			}
++			return outbound.DialContext(ctx, network, dest)
++		}
++		sockPath := GetBoxProxySocketPath()
++		if sockPath == "" {
++			if c.proxyRequired || c.tryH3Direct {
++				return nil, errFailConnectSocks5
++			}
+ 			return nil, errors.New("box not running")
+ 		}
+-		outbound := b.Outbound().Default()
+-		if outbound == nil {
+-			return nil, errors.New("no default outbound")
++		unixDialer := &net.Dialer{Timeout: 5 * time.Second}
++		conn, err := unixDialer.DialContext(ctx, "unix", sockPath)
++		if err != nil {
++			if ctx.Err() != nil {
++				return nil, ctx.Err()
++			}
++			if c.proxyRequired || c.tryH3Direct {
++				return nil, errFailConnectSocks5
++			}
++			if isBgProcess {
++				return nil, errors.New("box not running")
++			}
++			directDialer := &net.Dialer{Timeout: 10 * time.Second}
++			return directDialer.DialContext(ctx, network, addr)
++		}
++		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
++		_, err = socks.ClientHandshake5(conn, socks5.CommandConnect, dest, "", "")
++		if err != nil {
++			_ = conn.Close()
++			// Never return errFailConnectSocks5 here so RawUpdater auto mode won't fall back to direct
++			// when the :bg proxy socket is alive but the outbound dial itself failed.
++			return nil, fmt.Errorf("box proxy dial failed: %w", err)
+ 		}
+-		return outbound.DialContext(ctx, network, metadata.ParseSocksaddr(addr))
++		_ = conn.SetDeadline(time.Time{})
++		return conn, nil
+ 	}
+ }
+ 
+diff --git a/libcore/nb4a.go b/libcore/nb4a.go
+index ccd7c71c..300bed9d 100644
+--- a/libcore/nb4a.go
++++ b/libcore/nb4a.go
+@@ -48,8 +48,9 @@ func waitAssetsExtraction(timeout time.Duration) {
+ }
+ 
+ var (
+-	resourcePaths     []string
+-	protectSocketPath string
++	resourcePaths      []string
++	protectSocketPath  string
++	boxProxySocketPath string
+ )
+ 
+ func GetProtectSocketPath() string {
+@@ -59,6 +60,10 @@ func GetProtectSocketPath() string {
+ 	return "protect_path"
+ }
+ 
++func GetBoxProxySocketPath() string {
++	return boxProxySocketPath
++}
++
+ func NekoLogPrintln(s string) {
+ 	log.Println(s)
+ }
+@@ -88,6 +93,7 @@ func InitCore(process, cachePath, internalAssets, externalAssets string,
+ 	os.MkdirAll(tmp, 0755)
+ 	os.Chdir(tmp)
+ 	protectSocketPath = filepath.Join(tmp, "protect_path")
++	boxProxySocketPath = filepath.Join(tmp, "box_proxy_path")
+ 
+ 	memLimitFile := filepath.Join(tmp, "mem_limit_mb")
+ 	if data, err := os.ReadFile(memLimitFile); err == nil {

@@ -1,0 +1,184 @@
+diff --git a/libcore/box.go b/libcore/box.go
+index a20493e6..45c2a024 100644
+--- a/libcore/box.go
++++ b/libcore/box.go
+@@ -80,6 +80,7 @@ func deduplicateTags(tags []string) []string {
+ }
+ 
+ func sanitizeOutbounds(outbounds []option.Outbound) {
++	sanitizeUTLSFingerprints(outbounds)
+ 	for i := range outbounds {
+ 		ob := &outbounds[i]
+ 
+diff --git a/libcore/utls_compat.go b/libcore/utls_compat.go
+new file mode 100644
+index 00000000..427364f1
+--- /dev/null
++++ b/libcore/utls_compat.go
+@@ -0,0 +1,93 @@
++package libcore
++
++import (
++	"log"
++	"slices"
++	"strings"
++
++	"libcore/protocol/autoselect"
++	"libcore/protocol/loadbalance"
++	"libcore/protocol/urltest"
++	"libcore/protocol/vless"
++
++	"github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++)
++
++// Normalize only the parsed runtime options. Xray's fp=unsafe requests Go TLS,
++// not insecure certificate verification. REALITY still requires uTLS.
++func normalizeUTLSFingerprint(t *option.OutboundTLSOptions) bool {
++	if t == nil || !t.Enabled || t.UTLS == nil || !t.UTLS.Enabled {
++		return true
++	}
++	fp := strings.ToLower(strings.TrimSpace(t.UTLS.Fingerprint))
++	switch fp {
++	case "unsafe":
++		if t.Reality != nil && t.Reality.Enabled {
++			t.UTLS.Fingerprint = "chrome"
++		} else {
++			t.UTLS = nil
++		}
++	case "", "chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized",
++		"chrome_psk", "chrome_psk_shuffle", "chrome_padding_psk_shuffle", "chrome_pq", "chrome_pq_psk":
++		t.UTLS.Fingerprint = fp
++	default:
++		return false
++	}
++	return true
++}
++
++func sanitizeUTLSFingerprints(outbounds []option.Outbound) {
++	var invalid map[string]*option.Outbound
++	for i := range outbounds {
++		ob := &outbounds[i]
++		valid := true
++		switch opts := ob.Options.(type) {
++		case *vless.VLESSOutboundOptions:
++			valid = normalizeUTLSFingerprint(opts.TLS)
++			if opts.Transport != nil && opts.Transport.XHTTPOptions.Download != nil {
++				valid = normalizeUTLSFingerprint(opts.Transport.XHTTPOptions.Download.TLS) && valid
++			}
++		case option.OutboundTLSOptionsWrapper:
++			valid = normalizeUTLSFingerprint(opts.TakeOutboundTLSOptions())
++		}
++		if !valid && ob.Tag != "" {
++			if invalid == nil {
++				invalid = make(map[string]*option.Outbound)
++			}
++			invalid[ob.Tag] = ob
++		}
++	}
++	if len(invalid) == 0 {
++		return
++	}
++
++	// Only isolate automatic group members. Keep a rejecting outbound under
++	// the same tag so explicit routes cannot silently fall back to direct.
++	for _, ob := range outbounds {
++		var members *[]string
++		switch group := ob.Options.(type) {
++		case *autoselect.AutoSelectOptions:
++			members = &group.Outbounds
++		case *urltest.URLTestOptions:
++			members = &group.Outbounds
++		case *loadbalance.LoadBalanceOptions:
++			members = &group.Outbounds
++		default:
++			continue
++		}
++		if !slices.ContainsFunc(*members, func(tag string) bool { return invalid[tag] == nil }) {
++			// Never allow an empty group to turn into a direct connection.
++			continue
++		}
++		*members = slices.DeleteFunc(*members, func(tag string) bool {
++			bad := invalid[tag]
++			if bad == nil {
++				return false
++			}
++			log.Printf("Skipping outbound %q in %q: unsupported uTLS fingerprint", tag, ob.Tag)
++			bad.Type, bad.Options = constant.TypeBlock, &option.StubOptions{}
++			return true
++		})
++	}
++}
+diff --git a/libcore/utls_compat_test.go b/libcore/utls_compat_test.go
+new file mode 100644
+index 00000000..4e0721df
+--- /dev/null
++++ b/libcore/utls_compat_test.go
+@@ -0,0 +1,67 @@
++package libcore
++
++import (
++	"slices"
++	"testing"
++
++	"libcore/protocol/autoselect"
++	"libcore/protocol/vless"
++	"libcore/protocol/vless/xhttp"
++
++	"github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++)
++
++func testFingerprintTLS(fp string) *option.OutboundTLSOptions {
++	return &option.OutboundTLSOptions{
++		Enabled: true, ServerName: "test.example",
++		UTLS: &option.OutboundUTLSOptions{Enabled: true, Fingerprint: fp},
++	}
++}
++
++func TestUnsafeFingerprintCompatibility(t *testing.T) {
++	plain := testFingerprintTLS(" Unsafe ")
++	reality := testFingerprintTLS("unsafe")
++	reality.Reality = &option.OutboundRealityOptions{Enabled: true, PublicKey: "key", ShortID: "0123"}
++	download := &xhttp.V2RayXHTTPDownloadOptions{}
++	download.TLS = testFingerprintTLS("unsafe")
++	download.TLS.Insecure = true
++	v := &vless.VLESSOutboundOptions{TLS: plain, Transport: &vless.V2RayTransportOptions{}}
++	v.Transport.XHTTPOptions.Download = download
++	trojan := &option.TrojanOutboundOptions{}
++	trojan.TLS = reality
++	sanitizeOutbounds([]option.Outbound{{Type: "vless", Options: v}, {Type: "trojan", Options: trojan}})
++	if plain.UTLS != nil || !plain.Enabled || plain.Insecure || plain.ServerName != "test.example" {
++		t.Fatal("expected native TLS without changing verification or SNI")
++	}
++	if download.TLS.UTLS != nil || !download.TLS.Insecure {
++		t.Fatal("XHTTP download TLS settings not preserved")
++	}
++	if reality.UTLS == nil || !reality.UTLS.Enabled || reality.UTLS.Fingerprint != "chrome" ||
++		reality.Insecure || reality.Reality.PublicKey != "key" || reality.Reality.ShortID != "0123" {
++		t.Fatal("expected REALITY to retain its keys and use Chrome")
++	}
++}
++
++func TestUnsupportedFingerprintIsolatedOnlyWithAlternatives(t *testing.T) {
++	bad := &vless.VLESSOutboundOptions{TLS: testFingerprintTLS("unknown-test")}
++	good := &vless.VLESSOutboundOptions{TLS: testFingerprintTLS("firefox")}
++	group := &autoselect.AutoSelectOptions{Outbounds: []string{"bad"}}
++	out := []option.Outbound{
++		{Type: "vless", Tag: "bad", Options: bad},
++		{Type: "vless", Tag: "good", Options: good},
++		{Type: "autoselect", Tag: "group", Options: group},
++	}
++	sanitizeOutbounds(out)
++	if out[0].Type != "vless" || !slices.Equal(group.Outbounds, []string{"bad"}) {
++		t.Fatal("must not route an invalid group to direct")
++	}
++	group.Outbounds = []string{"bad", "good"}
++	sanitizeOutbounds(out)
++	if out[0].Type != constant.TypeBlock || out[0].Tag != "bad" || !slices.Equal(group.Outbounds, []string{"good"}) {
++		t.Fatal("only the unsupported member should be isolated")
++	}
++	if good.TLS.UTLS.Fingerprint != "firefox" || bad.TLS.UTLS.Fingerprint != "unknown-test" {
++		t.Fatal("unexpected fingerprint rewrite")
++	}
++}

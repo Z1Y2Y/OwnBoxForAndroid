@@ -1,0 +1,142 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/v2ray/V2RayFmt.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/v2ray/V2RayFmt.kt
+index a7c693fa..538ca227 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/fmt/v2ray/V2RayFmt.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/v2ray/V2RayFmt.kt
+@@ -1,6 +1,7 @@
+ package io.nekohasekai.sagernet.fmt.v2ray
+ 
+ import android.text.TextUtils
++import com.google.common.io.BaseEncoding
+ import com.google.gson.Gson
+ import io.nekohasekai.sagernet.database.DataStore
+ import io.nekohasekai.sagernet.fmt.http.HttpBean
+@@ -51,7 +52,58 @@ fun StandardV2RayBean.setTLS(boolean: Boolean) {
+     security = if (boolean) "tls" else ""
+ }
+ 
++// Some clients encode the whole UUID@host:port (sometimes prefixed with ':', 'auto:' or 'none:') in Base64.
++private val encodedVlessEndpoint = Regex(
++    """(?:(?:auto|none)?:)?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})@(\[[0-9a-f:.]+]|[a-z0-9._-]+):([0-9]{1,5})""",
++    RegexOption.IGNORE_CASE
++)
++
++private fun parseEncodedVless(link: String): VMessBean? {
++    val body = link.substringAfter("://").substringBefore('#')
++    val token = body.substringBefore('?')
++    if ('@' in token || ':' in token) return null // Standard authority, keep the original parser.
++
++    require(token.length in 1..512) { "Invalid encoded VLESS endpoint" }
++    val bytes = BaseEncoding.base64().decode(token.replace('-', '+').replace('_', '/'))
++    val (id, host, port) = encodedVlessEndpoint.matchEntire(bytes.toString(Charsets.UTF_8))
++        ?.destructured ?: error("Invalid encoded VLESS endpoint")
++    val url = HttpUrl.Builder()
++        .scheme("https")
++        .username(id)
++        .host(host)
++        .port(port.toInt())
++        .encodedQuery(body.substringAfter('?', ""))
++        .encodedFragment(link.substringAfter('#', ""))
++        .build()
++
++    // Supply aliases only for this dialect. Explicit standard fields take precedence.
++    val normalized = url.newBuilder()
++    fun fallback(key: String, value: String?) {
++        if (url.queryParameter(key).isNullOrBlank() && !value.isNullOrBlank()) {
++            normalized.setQueryParameter(key, value)
++        }
++    }
++    if (!url.queryParameter("pbk").isNullOrBlank()) {
++        fallback("security", "reality")
++    } else if (url.queryParameter("tls") in listOf("1", "true")) {
++        fallback("security", "tls")
++    }
++    fallback("sni", url.queryParameter("peer"))
++    fallback("fp", url.queryParameter("fingerprint"))
++    if (url.queryParameter("xtls") == "2") fallback("flow", "xtls-rprx-vision")
++
++    return VMessBean().apply {
++        alterId = -1
++        val label = url.fragment?.takeIf { it.isNotBlank() } ?: url.queryParameter("remarks")
++        parseDuckSoft(normalized.build(), label)
++    }
++}
++
+ fun parseV2Ray(link: String): StandardV2RayBean {
++    if (link.startsWith("vless://")) {
++        parseEncodedVless(link)?.let { return it }
++    }
++
+     // Try parse stupid formats first
+ 
+     if (!link.contains("?")) {
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/v2ray/VLESSRealityFmtTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/v2ray/VLESSRealityFmtTest.kt
+index b5e8488f..a95cab35 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/v2ray/VLESSRealityFmtTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/v2ray/VLESSRealityFmtTest.kt
+@@ -10,6 +10,66 @@ import org.junit.Test
+ 
+ class VLESSRealityFmtTest {
+ 
++    private val id = "11111111-2222-3333-4444-555555555555"
++
++    private fun encodedLink(endpoint: String): String =
++        "vless://" + java.util.Base64.getEncoder().encodeToString(endpoint.toByteArray())
++
++    @Test
++    fun encodedVlessImportsRealityAndVision() {
++        val link = encodedLink(":$id@198.51.100.7:443") +
++            "?remarks=%E6%B5%8B%E8%AF%95%2001&tls=1&peer=dest.example.com" +
++            "&allowInsecure=1&udp=1&xtls=2&pbk=test_key-123&sid=0123456789abcdef&fingerprint=chrome"
++        val bean = parseV2Ray(link) as VMessBean
++        bean.initializeDefaultValues()
++        assertTrue(bean.isVLESS)
++        assertEquals(id, bean.uuid)
++        assertEquals("198.51.100.7", bean.serverAddress)
++        assertEquals(443, bean.serverPort.toInt())
++        assertEquals("测试 01", bean.name)
++        assertTrue(bean.allowInsecure)
++        assertEquals("reality", bean.security)
++        val outbound = buildSingBoxOutboundStandardV2RayBean(bean) as SingBoxOptions.Outbound_VLESSOptions
++        assertEquals("xtls-rprx-vision", outbound.flow)
++        assertEquals("dest.example.com", outbound.tls.server_name)
++        assertEquals("test_key-123", outbound.tls.reality.public_key)
++        assertEquals("0123456789abcdef", outbound.tls.reality.short_id)
++        assertEquals("chrome", outbound.tls.utls.fingerprint)
++    }
++
++    @Test
++    fun encodedVlessKeepsExplicitFieldsAndBracketedIpv6() {
++        val link = encodedLink("auto:$id@[2001:db8::1]:8443").trimEnd('=') +
++            "?tls=1&sni=first.example&peer=other.example&fp=firefox&fingerprint=chrome" +
++            "&type=ws&path=%2Ftest%3Fa%3D1&remarks=ignored#Name%202"
++        val bean = parseV2Ray(link)
++        assertEquals("2001:db8::1", bean.serverAddress)
++        assertEquals(8443, bean.serverPort.toInt())
++        assertEquals("tls", bean.security)
++        assertEquals("first.example", bean.sni)
++        assertEquals("firefox", bean.utlsFingerprint)
++        assertEquals("ws", bean.type)
++        assertEquals("/test?a=1", bean.path)
++        assertEquals("Name 2", bean.name)
++    }
++
++    @Test
++    fun encodedVlessRejectsMalformedEndpoints() {
++        for (endpoint in listOf("not-a-uuid@example.com:443", "$id@example.com",
++            "$id@example.com:0", "$id@example.com:65536", "$id@a@b:443")) {
++            assertTrue(runCatching { parseV2Ray(encodedLink(endpoint) + "?tls=1") }.isFailure)
++        }
++    }
++
++    @Test
++    fun standardVlessKeepsExistingQuerySemantics() {
++        val bean = parseV2Ray("vless://$id@example.com:8443?tls=1&peer=other.example&remarks=ignored#original")
++        assertEquals(id, bean.uuid)
++        assertEquals("example.com", bean.serverAddress)
++        assertEquals("original", bean.name)
++        assertEquals("none", bean.security)
++    }
++
+     @Test
+     fun parseVlessRealityUrlPreservesPublicKeyAfterKryoRoundTrip() {
+         val testUrl = "vless://11111111-2222-3333-4444-555555555555@reality.example.com:443" +

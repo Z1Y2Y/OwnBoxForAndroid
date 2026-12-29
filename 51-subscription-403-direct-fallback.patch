@@ -1,0 +1,84 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt b/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt
+index 5db62c48..bf8ad219 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt
+@@ -306,6 +306,12 @@ object RawUpdater : GroupUpdater() {
+                 throw IllegalStateException(app.getString(R.string.subscription_proxy_only_not_connected))
+             }
+ 
++            // Plain HTTP 403 from the proxy route for every UA (auto mode only). Device/HWID
++            // rejections carry extra detail and never count.
++            var plainProxyRefusals = 0
++            val autoProxyFirst = connMode != 1 && connMode != 2 && proxyConnected &&
++                subscription.updateWhenConnectedOnly != true
++
+             for (ua in candidateUas) {
+                 currentCoroutineContext().ensureActive()
+                 try {
+@@ -321,6 +327,7 @@ object RawUpdater : GroupUpdater() {
+                                 detectHwidErrorFromMessage(proxyError.message, DataStore.subscriptionSendHwidHeaders)?.let {
+                                     throw HwidRejectedException(it)
+                                 }
++                                if (autoProxyFirst && proxyError.message == "HTTP 403") plainProxyRefusals++
+                                 if (subscription.updateWhenConnectedOnly == true ||
+                                     proxyError.message != "fail connect socks5"
+                                 ) {
+@@ -354,6 +361,28 @@ object RawUpdater : GroupUpdater() {
+                 }
+             }
+ 
++            if (fetchedProxies.isNullOrEmpty() && autoProxyFirst && candidateUas.isNotEmpty() &&
++                plainProxyRefusals == candidateUas.size
++            ) {
++                currentCoroutineContext().ensureActive()
++                // A subscription may have been edited or removed while trying the proxy.
++                val latest = SagerDatabase.groupDao.getById(proxyGroup.id)?.subscription
++                check(latest != null && latest.link == subscription.link && latest.updateWhenConnectedOnly != true) {
++                    "Subscription changed, retry"
++                }
++                Logs.w("Subscription proxy returned HTTP 403 for all user agents, retrying direct once")
++                try {
++                    if (!executeRequest(candidateUas.first(), useProxy = false, consume = ::processResponse)) {
++                        error(app.getString(R.string.no_proxies_found))
++                    }
++                } catch (e: Exception) {
++                    if (e is CancellationException) throw e
++                    detectHwidErrorFromMessage(e.message, DataStore.subscriptionSendHwidHeaders)?.let {
++                        throw HwidRejectedException(it)
++                    }
++                    lastException = e
++                }
++            }
+             if (fetchedProxies.isNullOrEmpty()) {
+                 throw lastException ?: IllegalStateException(app.getString(R.string.no_proxies_found))
+             }
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionForbiddenFallbackTest.kt b/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionForbiddenFallbackTest.kt
+new file mode 100644
+index 00000000..1a83298f
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionForbiddenFallbackTest.kt
+@@ -0,0 +1,24 @@
++package io.nekohasekai.sagernet.group
++
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import java.io.File
++
++class SubscriptionForbiddenFallbackTest {
++    private fun source(): String {
++        val rel = "src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt"
++        val f = listOf(File(rel), File("app", rel)).firstOrNull { it.isFile } ?: error("missing $rel")
++        return f.readText()
++    }
++
++    @Test
++    fun autoModeRetriesDirectOnceWhenEveryProxyAttemptIsPlain403() {
++        val text = source()
++        assertTrue(text.contains("proxyError.message == \"HTTP 403\") plainProxyRefusals++"))
++        assertTrue(text.contains("plainProxyRefusals == candidateUas.size"))
++        assertTrue(text.contains("executeRequest(candidateUas.first(), useProxy = false"))
++        // Connected-only subscriptions and proxy-only mode never fall back to direct.
++        assertTrue(text.contains("subscription.updateWhenConnectedOnly != true"))
++        assertTrue(text.contains("connMode != 1 && connMode != 2 && proxyConnected"))
++    }
++}

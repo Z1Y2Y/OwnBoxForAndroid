@@ -19,7 +19,7 @@ v26.12.1.27-preview `3eebbc85` 326 文件 +48854/-3693；SINGBOX_VERSION alpha.1
 换底包提交叠在 26.12.1.16 `c2302af2` 之上（树 = 底包 + 36 块补丁 + 身份），CI 结果见
 “校验结果（26.12.12）”。
 
-应用顺序不变：`00a → 00b → 00c → 01 → … → 11 → 13 → 14 → … → 31 → 33 → 34 → 35 → 36 → 37 → 38 → 39 → 40`（无 12、32；
+应用顺序不变：`00a → 00b → 00c → 01 → … → 11 → 13 → 14 → … → 31 → 33 → 34 → 35 → 36 → 37 → 38 → 39 → 40 → 41 → … → 52`（无 12、32；
 00 是测试版身份，正式版不贴）。
 
 ## v26.12.12.1（2026-12-13）
@@ -266,6 +266,48 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
 - 未真机测试，待用户装机验收：更新中卡片出现取消按钮、点取消后立即恢复
   编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
   正常；更新正常完成时取消按钮消失。
+
+## v26.12.12.3 / 2700（2026-12-29）：选择性跟进上游（补丁 41–52）
+
+**versionName 26.12.12.3 / versionCode 2700**（nb4a VERSION_NAME 26.12.12.3、VERSION_CODE 637；workflow
+`-PoverrideVersionCode=2700`）。上游已评估到 **v26.12.12.76-preview**；本轮为**选择性 backport 模式**：
+只挑与我们相关的修复/功能，按上游提交移植相关 hunk，补丁 00a–40 的行为（StatsBar 补丁 29、路由节点状态
+30/33–35、URL 测试自动复测 40）保持不变。每块补丁注明对应上游 SHA。补丁集增至 **53 块**（00a–52，无 12、32；
+00 为测试版身份不计）。内核 SINGBOX_VERSION 升至 **v1.15.0-beta.6**（nb4a.properties，不在补丁内）。
+
+| 补丁 | 文件 | formal 提交 | 上游 SHA | 方式 |
+|---|---|---|---|---|
+| 41 | `41-utls-fingerprint-compat.patch` | `b6dba657` | b1490e6d | 移植 |
+| 42 | `42-base64-vless-import.patch` | `5b3008f5` | 9443b0ff | 原样 |
+| 43 | `43-sing-box-beta6.patch` | `17b931ad` | 7d35179b 43326beb 2271e424 6823f0c1 | 改编 |
+| 44 | `44-pure-ip-rule-sets.patch` | `7e0d199c` | 255ca59b | 改编 |
+| 45 | `45-protocol-hy2-reality-anytls-masque.patch` | `9bcd581d` | 11f643df 4a640f64 967bb281 | 改编 |
+| 46 | `46-mixed-inbound-subscription-hy2-dup.patch` | `ca8284cd` | 8eec13a9 | 原样 |
+| 47 | `47-gb-unit-region-fix.patch` | `eaf771f8` | cc6d2eca | 改编 |
+| 48 | `48-subscription-ua-reset.patch` | `2108858c` | 3ea95e8d | 改编 |
+| 49 | `49-dns-hosts-bootstrap-reuse.patch` | `e7e99669` | e9f53d1c | 改编 |
+| 50 | `50-restart-crash-route-editor-guards.patch` | `da722402` | 6db856d4 faeaf84c | 改编 |
+| 51 | `51-subscription-403-direct-fallback.patch` | `61a823a3` | db5ce917 | 改编 |
+| 52 | `52-settings-search.patch` | `d00d3cc1` | 1e3b1ca9 | 改编 |
+
+评估后**未移植**：
+- `7b715d60`（链式代理前后置引用/嵌套顺序/取消选择残留）：依赖未移植的中间 ConfigBuilder 改动（emptyBalancers、
+  excludedCount/filteredByInclusion），且引入新的 fail-closed 链校验模型（InvalidChainException/requiredHop/
+  wouldCreateChainCycle）与 NodeTopology 顺序变更，须与 ConfigBuilder 同步改；我们保留宽松的前置/落地处理，风险过高，放弃。
+- 其余上游提交（7d35179b 测速 UI、b2dffe6c 托管远程规则、多出口加固、贡献者主页、侧栏返回动画等）属于我们不需要的功能或依赖未移植工作。
+
+## 校验结果（26.12.12.3，2026-12-29）
+
+- formal HEAD `e9060112`（d7f03a3a 之上 12 个补丁提交 + 1 个 workflow 提交，快进推送，非强推）。
+- **重放校验**：全新 v26.12.12（`2febdba1`）副本按 `00a → 00b → 00c → 01 → … → 11 → 13 → … → 31 → 33 → … → 52`
+  顺序（不含 00）逐块 `git apply --check` + `git apply`，**53 块全部干净贴上**；重放树与 formal `e9060112` 仅差已知
+  10 个非代码文件（preview.yml、release.yml、test1-artifact-only.yml、6 个身份文件、nb4a.properties）。
+- **CI**：Formal Artifact Only run **52475498975**（head `e9060112`）一次通过：版本化 sing-box beta.6 补丁回归、
+  libcore Go 测试、`app:testPreviewDebugUnitTest`（BUILD SUCCESSFUL；测试源 @Test 600 个，2699 时 542 个）、签名/身份/ABI 自检。
+- **APK**：artifact `MyBox-26.12.12.3-arm64-v8a`（id `18125324444`），26,547,468 字节，SHA256
+  `6ee8178983284dba815457b2a90be329301bba5104defef5d0dd5039ba9d5deb`（与 CI sha256sums.txt 一致）；CI aapt：
+  package com.ownbox.fork、label MyBox、versionName 26.12.12.3、versionCode 2700、arm64-v8a，证书 SHA256 `a9094d2f…`。
+- 未真机测试。
 
 ## v26.12.12.2（2026-12-24）：URL 测试失败自动复测与设置项
 
@@ -2134,3 +2176,255 @@ workflow 2699 只在 formal）。来源：formal 提交 `4d64c1c1`（2698 首版
   `app:testPreviewDebugUnitTest`、签名/身份/ABI 自检），artifact `16651748900`
   `MyBox-26.12.12-arm64-v8a`，APK 26116882 字节，sha256
   `daf525d8de8107c6b142c7035bb376f9163dae0b472d0af6ff286af0a7210e17`（与 sha256sums.txt 一致）。
+
+## 41-utls-fingerprint-compat.patch（26.12.12.3 / 2700，上游 b1490e6d）
+
+uTLS 指纹兼容：按 TLS 类型处理 fp=unsafe，未知指纹在自动组中隔离（libcore utls_compat.go + box.go 钩子 + 测试）。未移植：流量统计 XML（我们的布局无该问题）。
+
+| 文件 | + / - |
+|---|---|
+| libcore/box.go | 1/0 |
+| libcore/utls_compat.go | 93/0 |
+| libcore/utls_compat_test.go | 67/0 |
+
+## 42-base64-vless-import.patch（26.12.12.3 / 2700，上游 9443b0ff）
+
+Base64 编码的 VLESS 节点导入 + 兼容测试。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/fmt/v2ray/V2RayFmt.kt | 52/0 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/v2ray/VLESSRealityFmtTest.kt | 60/0 |
+
+## 43-sing-box-beta6.patch（26.12.12.3 / 2700，上游 7d35179b 43326beb 2271e424 6823f0c1）
+
+内核 sing-box v1.15.0-beta.1 → beta.6：libcore go.mod、legacy TLS fragment 迁移、autoselect/VLESS IPOnly、urltest/loadbalance/autoselect OutboundReference、WireGuard peer、版本化 sing-box 补丁目录改为 beta.6 并在 beta.6 上重新生成。保留我们的 appsticky（sticky_by_app）。未移植：测速/上传统计 UI、路由编辑器 route_only/新嗅探 UI、remote_rules 托管缓存、autoselect site-memory。注意：nb4a.properties 的 SINGBOX_VERSION=v1.15.0-beta.6 不在补丁里（随身份/版本文件处理）。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt | 18/8 |
+| app/src/main/java/io/nekohasekai/sagernet/fmt/wireguard/WireGuardFmt.kt | 0/1 |
+| app/src/main/java/moe/matsuri/nb4a/SingBoxOptions.java | 3/0 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderWireGuardTest.kt | 17/0 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/wireguard/WireGuardFmtTest.kt | 6/2 |
+| buildScript/lib/core/patches/{v1.15.0-beta.1 | 6/6 |
+| buildScript/lib/core/patches/{v1.15.0-beta.1 | 0/0 |
+| buildScript/lib/core/patches/{v1.15.0-beta.1 | 2/2 |
+| buildScript/lib/core/patches/{v1.15.0-beta.1 | 3/3 |
+| libcore/box.go | 146/40 |
+| libcore/go.mod | 18/14 |
+| libcore/outbound_sanitize_test.go | 173/17 |
+| libcore/protocol/autoselect/helpers_test.go | 19/2 |
+| libcore/protocol/autoselect/options.go | 27/22 |
+| libcore/protocol/autoselect/outbound.go | 151/47 |
+| libcore/protocol/autoselect/outbound_test.go | 21/14 |
+| libcore/protocol/autoselect/persist_and_race_test.go | 5/5 |
+| libcore/protocol/autoselect/probe_test.go | 12/12 |
+| libcore/protocol/autoselect/route_integration_test.go | 36/4 |
+| libcore/protocol/autoselect/scorer_test.go | 15/15 |
+| libcore/protocol/autoselect/sticky_by_app_test.go | 2/2 |
+| libcore/protocol/loadbalance/outbound.go | 24/18 |
+| libcore/protocol/urltest/outbound.go | 37/13 |
+| libcore/protocol/vless/outbound.go | 7/0 |
+| libcore/protocol/vless/route_only_test.go | 31/0 |
+| libcore/protocol/vless/xhttp/client.go | 10/5 |
+| libcore/protocol/vless/xhttp/options.go | 1/1 |
+| libcore/route_compat_test.go | 25/0 |
+| libcore/sniff_override.go | 15/1 |
+| libcore/sniff_override_test.go | 67/0 |
+| libcore/toolbox_route_trace.go | 17/1 |
+| libcore/toolbox_stage4_test.go | 82/3 |
+| libcore/utls_compat.go | 21/19 |
+| libcore/utls_compat_test.go | 4/5 |
+| libcore/wireguard_config_test.go | 288/10 |
+
+## 44-pure-ip-rule-sets.patch（26.12.12.3 / 2700，上游 255ca59b）
+
+识别纯 IP 规则集，不放进 dns.rules；InspectRuleSetKind 去掉上游托管远程缓存分支，沿用我们的 externalAssetsPath/srs 缓存命名。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/route/RuleSetCatalog.kt | 9/7 |
+| app/src/main/java/io/nekohasekai/sagernet/route/RuleSets.kt | 72/5 |
+| app/src/test/java/io/nekohasekai/sagernet/route/RuleSetLocalAndCacheTest.kt | 61/0 |
+| libcore/box.go | 1/0 |
+| libcore/ruleset_kind.go | 294/0 |
+| libcore/ruleset_kind_test.go | 314/0 |
+
+## 45-protocol-hy2-reality-anytls-masque.patch（26.12.12.3 / 2700，上游 11f643df 4a640f64 967bb281）
+
+协议修复：Hy2 证书指纹获取/锁定保护、严格订阅解析与事务式更新、beta.5 引用校验、Reality/AnyTLS 解析、官方 MASQUE 客户端。判断：保留我们宽松的路由规则缺失目标处理（跳过+提示/回退），不采用上游 fail-closed；链/前置严格校验保留。未移植：托管规则缓存、LatencyPanel 旋转修复、公共规则缓存复用。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt | 4/0 |
+| app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | 10/1 |
+| app/src/main/java/io/nekohasekai/sagernet/database/DatabaseOpen.kt | 77/0 |
+| app/src/main/java/io/nekohasekai/sagernet/database/RestoreGuard.kt | 117/0 |
+| app/src/main/java/io/nekohasekai/sagernet/database/SagerDatabase.kt | 11/48 |
+| app/src/main/java/io/nekohasekai/sagernet/database/preference/PublicDatabase.kt | 4/37 |
+| app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt | 44/24 |
+| app/src/main/java/io/nekohasekai/sagernet/fmt/MasqueClient.kt | 42/0 |
+| app/src/main/java/io/nekohasekai/sagernet/fmt/hysteria/Hy2PinPolicy.java | 155/0 |
+| app/src/main/java/io/nekohasekai/sagernet/fmt/hysteria/HysteriaBean.java | 36/1 |
+| app/src/main/java/io/nekohasekai/sagernet/fmt/hysteria/HysteriaFmt.kt | 22/3 |
+| app/src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt | 6/1 |
+| app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt | 311/82 |
+| app/src/main/java/io/nekohasekai/sagernet/ktx/Formats.kt | 46/39 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/BackupFragment.kt | 26/22 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt | 16/5 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/profile/Hy2Certificate.kt | 106/0 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/profile/Hy2CertificateDialog.kt | 319/0 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/profile/Hy2PinPreference.kt | 43/0 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/profile/HysteriaSettingsActivity.kt | 154/3 |
+| app/src/main/java/moe/matsuri/nb4a/NativeInterface.kt | 25/1 |
+| app/src/main/java/moe/matsuri/nb4a/Protocols.kt | 8/6 |
+| app/src/main/java/moe/matsuri/nb4a/proxy/anytls/AnyTLSFmt.kt | 29/6 |
+| app/src/main/java/moe/matsuri/nb4a/proxy/config/ConfigBean.java | 2/1 |
+| app/src/main/java/moe/matsuri/nb4a/proxy/config/ConfigSettingActivity.kt | 14/1 |
+| app/src/main/res/layout/hy2_pin_fetch.xml | 15/0 |
+| app/src/main/res/values-zh-rCN/hy2_certificate.xml | 49/0 |
+| app/src/main/res/values-zh-rTW/hy2_certificate.xml | 49/0 |
+| app/src/main/res/values/hy2_certificate.xml | 49/0 |
+| app/src/main/res/xml/hysteria_preferences.xml | 2/2 |
+| app/src/test/java/io/nekohasekai/sagernet/database/DatabaseOpenTest.kt | 32/0 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt | 20/0 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/MasqueClientTest.kt | 74/0 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/hysteria/Hy2PinPolicyTest.java | 248/0 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/v2ray/VlessRealityCompatTest.kt | 60/0 |
+| app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionStrictTest.kt | 68/0 |
+| app/src/test/java/moe/matsuri/nb4a/proxy/anytls/AnyTLSFmtTest.kt | 67/0 |
+| libcore/box.go | 19/3 |
+| libcore/box_include.go | 2/0 |
+| libcore/flow_observation_test.go | 154/0 |
+| libcore/http.go | 85/46 |
+| libcore/hy2_certificate.go | 170/0 |
+| libcore/hy2_certificate_test.go | 95/0 |
+| libcore/nb4a.go | 15/11 |
+| libcore/platform_box.go | 3/29 |
+| libcore/platform_java.go | 1/0 |
+| libcore/preview59_test.go | 35/0 |
+| libcore/protect.go | 27/17 |
+| libcore/protect_ack_test.go | 191/0 |
+| libcore/protocol/urltest/outbound.go | 1/1 |
+| libcore/protocol/urltest/threshold_test.go | 59/0 |
+| libcore/protocol/vless/outbound.go | 20/4 |
+| libcore/protocol/vless/reality_compat.go | 252/58 |
+| libcore/protocol/vless/reality_compat_stub.go | 18/1 |
+| libcore/protocol/vless/reality_compat_test.go | 185/7 |
+| libcore/reference_validation.go | 257/0 |
+| libcore/reference_validation_test.go | 162/0 |
+| libcore/ruleset.go | 6/0 |
+| libcore/subscription_network_test.go | 138/0 |
+| libcore/third_party/sing-juicity/go.mod | 9/9 |
+| libcore/transport_verification_test.go | 97/0 |
+| libcore/utls_compat.go | 12/0 |
+| libcore/utls_compat_test.go | 29/0 |
+
+## 46-mixed-inbound-subscription-hy2-dup.patch（26.12.12.3 / 2700，上游 8eec13a9）
+
+关闭混合入站时主进程经 box_proxy unix socket 更新订阅；Hy2 重复节点误拦修复。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/fmt/hysteria/Hy2PinPolicy.java | 94/12 |
+| app/src/main/java/io/nekohasekai/sagernet/ktx/Nets.kt | 2/2 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/hysteria/Hy2PinPolicyTest.java | 67/0 |
+| libcore/box.go | 33/1 |
+| libcore/box_proxy.go | 196/0 |
+| libcore/box_proxy_test.go | 196/0 |
+| libcore/http.go | 39/7 |
+| libcore/nb4a.go | 8/2 |
+
+## 47-gb-unit-region-fix.patch（26.12.12.3 / 2700，上游 cc6d2eca）
+
+GB/GiB/Gbps 不再被识别成英国（RegionExtractor/CountryFlagUtils/LiveUpdateFormatter + 测试）。未移植：多出口加固、BalancerCountries。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/bg/LiveUpdateFormatter.kt | 28/40 |
+| app/src/main/java/io/nekohasekai/sagernet/utils/CountryFlagUtils.kt | 1/1 |
+| app/src/main/java/io/nekohasekai/sagernet/utils/RegionExtractor.kt | 25/4 |
+| app/src/test/java/io/nekohasekai/sagernet/bg/LiveUpdateFormatterTest.kt | 14/0 |
+| app/src/test/java/io/nekohasekai/sagernet/bg/RegionExtractorTest.kt | 16/0 |
+
+## 48-subscription-ua-reset.patch（26.12.12.3 / 2700，上游 3ea95e8d）
+
+订阅 User-Agent 启动时不再被重置，只有显式“更新现有订阅”才改未锁定分组；UA 预设加“自定义”。未移植：贡献者主页。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt | 0/1 |
+| app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | 20/38 |
+| app/src/main/java/io/nekohasekai/sagernet/widget/SubscriptionUserAgentPreference.kt | 44/30 |
+| app/src/main/java/io/nekohasekai/sagernet/widget/UserAgentPreference.kt | 4/26 |
+| app/src/main/res/values-zh-rCN/strings.xml | 1/0 |
+| app/src/main/res/values-zh-rHK/strings.xml | 1/0 |
+| app/src/main/res/values-zh-rTW/strings.xml | 1120/1119 |
+| app/src/main/res/values/strings.xml | 1/0 |
+| app/src/test/java/io/nekohasekai/sagernet/ServiceStartupAndToggleResilienceContractTest.kt | 4/2 |
+| app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionIncrementalUpdateTest.kt | 30/0 |
+
+## 49-dns-hosts-bootstrap-reuse.patch（26.12.12.3 / 2700，上游 e9f53d1c）
+
+dns-direct / dns-remote / dns-sub-* 的 domain_resolver 优先复用内置与自定义 DNS Hosts（按 IPv6 模式检查有可用 IP，否则回退 dns-local / dns-direct）；DNS Hosts 域名小写化。上游 extractDnsHost/buildDnsHostsMap 等辅助函数来自未移植的中间提交，改为内联取 host。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt | 46/7 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt | 32/0 |
+
+## 50-restart-crash-route-editor-guards.patch（26.12.12.3 / 2700，上游 6db856d4 faeaf84c）
+
+进阶设置“需要重启”Snackbar 在页面销毁后点应用闪退修复；路由编辑页保存离开后不再刷新已销毁页面；resolve 动作 DNS server 预校验（按运行时 tag，fake-ip 时含 dns-fake）。未移植：侧栏返回/ConfigurationReturn/SeamlessAppBar/MenuScrim（我们没有该 UI）、route_only。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ktx/Utils.kt | 8/1 |
+| app/src/main/java/io/nekohasekai/sagernet/route/RouteRuleEditor.kt | 21/4 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt | 12/2 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/route/RouteRulePreferences.kt | 1/0 |
+| app/src/test/java/io/nekohasekai/sagernet/RouteRuleEditorTest.kt | 38/0 |
+
+## 51-subscription-403-direct-fallback.patch（26.12.12.3 / 2700，上游 db5ce917）
+
+自动模式（优先代理）且代理已连接时，所有 UA 经代理都返回普通 HTTP 403，则用首选 UA 直连重试一次。保留我们的“仅在连接时更新”选项（上游删除），开启该选项的订阅不回退直连。上游 SubscriptionDownload 类在我们的树里不存在，改为在 RawUpdater 内联实现。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt | 29/0 |
+| app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionForbiddenFallbackTest.kt | 24/0 |
+
+## 52-settings-search.patch（26.12.12.3 / 2700，上游 1e3b1ca9）
+
+设置搜索：读取打包的设置 XML 标签建索引（不读取实际值），结果跳转到目标页并高亮；URL 测试“失败自动重试”加入搜索别名；5 条字符串覆盖 20 个语言目录。未移植：同提交的订阅下载/探测策略/延迟面板/首页 IP 隐藏等。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/ui/AppearanceSettingsFragment.kt | 2/0 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/SettingsFragment.kt | 97/5 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/SettingsPreferenceFragment.kt | 64/2 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/settings/BaseSettingsPreferenceFragment.kt | 48/0 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/settings/SettingsSearch.kt | 127/0 |
+| app/src/main/res/layout/layout_search_settings.xml | 62/0 |
+| app/src/main/res/values-ar/strings.xml | 5/0 |
+| app/src/main/res/values-be/strings.xml | 5/0 |
+| app/src/main/res/values-de/strings.xml | 5/0 |
+| app/src/main/res/values-es/strings.xml | 5/0 |
+| app/src/main/res/values-fa/strings.xml | 5/0 |
+| app/src/main/res/values-fr/strings.xml | 5/0 |
+| app/src/main/res/values-in/strings.xml | 5/0 |
+| app/src/main/res/values-it/strings.xml | 5/0 |
+| app/src/main/res/values-ja/strings.xml | 5/0 |
+| app/src/main/res/values-ko/strings.xml | 5/0 |
+| app/src/main/res/values-nb-rNO/strings.xml | 5/0 |
+| app/src/main/res/values-nl/strings.xml | 5/0 |
+| app/src/main/res/values-pt-rBR/strings.xml | 5/0 |
+| app/src/main/res/values-ru/strings.xml | 5/0 |
+| app/src/main/res/values-tr/strings.xml | 5/0 |
+| app/src/main/res/values-uk/strings.xml | 5/0 |
+| app/src/main/res/values-zh-rCN/strings.xml | 5/0 |
+| app/src/main/res/values-zh-rHK/strings.xml | 5/0 |
+| app/src/main/res/values-zh-rTW/strings.xml | 5/0 |
+| app/src/main/res/values/strings.xml | 5/0 |
+| app/src/test/java/io/nekohasekai/sagernet/ui/settings/SettingsSearchTest.kt | 22/0 |

@@ -1,0 +1,155 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+index 0c158f65..b09787b0 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+@@ -1412,6 +1412,30 @@ private fun sanitizeDnsEntry(value: String): String {
+     return value.filterNot { it.isISOControl() }.trim()
+ }
+ 
++internal fun resolveDnsServerDomainResolver(
++    address: String,
++    dnsHosts: Map<String, List<String>>,
++    ipv6Mode: Int,
++    fallbackResolver: String,
++): String {
++    val trimmed = address.trim()
++    if (trimmed.isBlank() || trimmed == "local" || trimmed == "hosts" || trimmed == "fakeip" ||
++        trimmed.startsWith("dhcp://", ignoreCase = true)
++    ) return fallbackResolver
++    val withScheme = if (trimmed.contains("://")) trimmed else "udp://$trimmed"
++    val host = runCatching { java.net.URI(withScheme).host }.getOrNull()
++        ?.removePrefix("[")?.removeSuffix("]")?.lowercase()
++        ?: trimmed.substringAfter("://").substringBefore("/").substringBefore(":").lowercase()
++    if (host.isBlank() || host.isIpAddress()) return fallbackResolver
++    val candidates = dnsHosts[host] ?: return fallbackResolver
++    val hasCompatibleIp = when (ipv6Mode) {
++        IPv6Mode.DISABLE -> candidates.any { !it.contains(':') }
++        IPv6Mode.ONLY -> candidates.any { it.contains(':') }
++        else -> candidates.isNotEmpty()
++    }
++    return if (hasCompatibleIp) TAG_DNS_HOSTS else fallbackResolver
++}
++
+ private fun parseDnsHosts(value: String): Map<String, List<String>> {
+     val hosts = linkedMapOf<String, MutableList<String>>()
+     value.lineSequence().forEach { line ->
+@@ -1419,7 +1443,7 @@ private fun parseDnsHosts(value: String): Map<String, List<String>> {
+         if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEach
+         val tokens = trimmed.split("\\s+".toRegex())
+         if (tokens.size < 2) return@forEach
+-        val domain = tokens.first()
++        val domain = tokens.first().lowercase()
+         val addresses = tokens.drop(1).filter { it.isIpAddress() }
+         if (addresses.isEmpty()) return@forEach
+         hosts.getOrPut(domain) { mutableListOf() }.addAll(addresses)
+@@ -2497,7 +2521,7 @@ fun buildConfig(
+                 address = address.substringAfter("://")
+             }
+             "https://$address".toHttpUrlOrNull()?.apply {
+-                if (!host.isIpAddress() && !dnsHosts.containsKey(host)) {
++                if (!host.isIpAddress() && !dnsHosts.containsKey(host.lowercase())) {
+                     domainListDNSDirectForce.add("full:$host")
+                 }
+             }
+@@ -2521,21 +2545,30 @@ fun buildConfig(
+             rawDirectAddress
+         }
+         val normalizedDirect = normalizeDnsAddress(directAddress)
++        val directDomainResolver = resolveDnsServerDomainResolver(
++            address = normalizedDirect,
++            dnsHosts = dnsHosts,
++            ipv6Mode = ipv6Mode,
++            fallbackResolver = "dns-local",
++        )
+         dns.servers.add(
+             buildDnsServer(
+                 address = normalizedDirect,
+                 tag = "dns-direct",
+                 detour = TAG_DIRECT,
+-                domainResolver = "dns-local",
++                domainResolver = directDomainResolver,
+                 domainStrategy = autoDnsDomainStrategy(SingBoxOptionsUtil.domainStrategy("dns-direct"))
+             )
+         )
+ 
+         val remoteAddress = remoteDns.firstOrNull()?.takeIf { it.isNotBlank() } ?: "https://dns.google/dns-query"
+         val normalizedRemote = normalizeRemoteDnsAddress(remoteAddress)
+-        val remoteUri = runCatching { java.net.URI(normalizedRemote) }.getOrNull()
+-        val remoteHost = remoteUri?.host ?: normalizedRemote.substringAfter("://").substringBefore("/").substringBefore(":")
+-        val remoteDomainResolver = if (dnsHosts.containsKey(remoteHost)) TAG_DNS_HOSTS else "dns-direct"
++        val remoteDomainResolver = resolveDnsServerDomainResolver(
++            address = normalizedRemote,
++            dnsHosts = dnsHosts,
++            ipv6Mode = ipv6Mode,
++            fallbackResolver = "dns-direct",
++        )
+         dns.servers.add(
+             buildDnsServer(
+                 address = normalizedRemote,
+@@ -2575,12 +2608,18 @@ fun buildConfig(
+         perGroupResolver.forEach { (gid, resolver) ->
+             val serverTag = "dns-sub-$gid"
+             val address = normalizeDnsAddress(resolver)
++            val subDomainResolver = resolveDnsServerDomainResolver(
++                address = address,
++                dnsHosts = dnsHosts,
++                ipv6Mode = ipv6Mode,
++                fallbackResolver = "dns-direct",
++            )
+             dns.servers.add(
+                 buildDnsServer(
+                     address = address,
+                     tag = serverTag,
+                     detour = TAG_DIRECT,
+-                    domainResolver = "dns-direct",
++                    domainResolver = subDomainResolver,
+                     domainStrategy = autoDnsDomainStrategy(SingBoxOptionsUtil.domainStrategy("server"))
+                 )
+             )
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt
+index dd9213d9..b0fe3e76 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt
+@@ -1,5 +1,6 @@
+ package io.nekohasekai.sagernet.fmt
+ 
++import io.nekohasekai.sagernet.IPv6Mode
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertFalse
+ import org.junit.Assert.assertTrue
+@@ -266,4 +267,35 @@ class ConfigBuilderRouteIssuesTest {
+         assertTrue("Expected ECH exemption rule referencing domain = echQueryDomains", echRuleIdx > echExtractIdx)
+         assertTrue("Expected ECH exemption rule routed explicitly via server = \"dns-direct\"", echDirectIdx > echRuleIdx)
+     }
++
++    @Test
++    fun dnsDirectUsesBuiltinAndCustomDnsHostsBeforeLocalFallback() {
++        val hosts = mapOf(
++            "dns.alidns.com" to listOf("223.5.5.5", "2400:3200::1"),
++            "doh.pub" to listOf("1.12.12.12", "120.53.53.53"),
++            "my.doh.example" to listOf("1.2.3.4"),
++            "onlyv6.doh.example" to listOf("2001:db8::53"),
++        )
++
++        assertEquals(TAG_DNS_HOSTS, resolveDnsServerDomainResolver("quic://dns.alidns.com", hosts, IPv6Mode.ENABLE, "dns-local"))
++        assertEquals(TAG_DNS_HOSTS, resolveDnsServerDomainResolver("quic://dns.alidns.com", hosts, IPv6Mode.DISABLE, "dns-local"))
++        assertEquals(TAG_DNS_HOSTS, resolveDnsServerDomainResolver("quic://dns.alidns.com", hosts, IPv6Mode.ONLY, "dns-local"))
++
++        assertEquals(TAG_DNS_HOSTS, resolveDnsServerDomainResolver("https://doh.pub/dns-query", hosts, IPv6Mode.ENABLE, "dns-local"))
++        assertEquals("dns-local", resolveDnsServerDomainResolver("https://doh.pub/dns-query", hosts, IPv6Mode.ONLY, "dns-local"))
++
++        assertEquals(TAG_DNS_HOSTS, resolveDnsServerDomainResolver("https://MY.DOH.EXAMPLE/dns-query", hosts, IPv6Mode.DISABLE, "dns-local"))
++        assertEquals("dns-local", resolveDnsServerDomainResolver("https://my.doh.example/dns-query", hosts, IPv6Mode.ONLY, "dns-local"))
++        assertEquals("dns-local", resolveDnsServerDomainResolver("https://onlyv6.doh.example/dns-query", hosts, IPv6Mode.DISABLE, "dns-local"))
++        assertEquals(TAG_DNS_HOSTS, resolveDnsServerDomainResolver("https://onlyv6.doh.example/dns-query", hosts, IPv6Mode.ONLY, "dns-local"))
++
++        assertEquals("dns-local", resolveDnsServerDomainResolver("https://unmapped.doh.example/dns-query", hosts, IPv6Mode.ENABLE, "dns-local"))
++        assertEquals("dns-local", resolveDnsServerDomainResolver("https://223.5.5.5/dns-query", hosts, IPv6Mode.ENABLE, "dns-local"))
++        assertEquals("dns-local", resolveDnsServerDomainResolver("local", hosts, IPv6Mode.ENABLE, "dns-local"))
++
++        val text = resolveSourceFile("src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt").readText()
++        assertTrue(text.contains("val directDomainResolver = resolveDnsServerDomainResolver("))
++        assertTrue(text.contains("val remoteDomainResolver = resolveDnsServerDomainResolver("))
++        assertTrue(text.contains("val subDomainResolver = resolveDnsServerDomainResolver("))
++    }
+ }
