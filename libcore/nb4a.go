@@ -48,8 +48,9 @@ func waitAssetsExtraction(timeout time.Duration) {
 }
 
 var (
-	resourcePaths     []string
-	protectSocketPath string
+	resourcePaths      []string
+	protectSocketPath  string
+	boxProxySocketPath string
 )
 
 func GetProtectSocketPath() string {
@@ -57,6 +58,10 @@ func GetProtectSocketPath() string {
 		return protectSocketPath
 	}
 	return "protect_path"
+}
+
+func GetBoxProxySocketPath() string {
+	return boxProxySocketPath
 }
 
 func NekoLogPrintln(s string) {
@@ -88,6 +93,7 @@ func InitCore(process, cachePath, internalAssets, externalAssets string,
 	os.MkdirAll(tmp, 0755)
 	os.Chdir(tmp)
 	protectSocketPath = filepath.Join(tmp, "protect_path")
+	boxProxySocketPath = filepath.Join(tmp, "box_proxy_path")
 
 	memLimitFile := filepath.Join(tmp, "mem_limit_mb")
 	if data, err := os.ReadFile(memLimitFile); err == nil {

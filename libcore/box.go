@@ -919,6 +919,7 @@ func (b *BoxInstance) Close() (err error) {
 	// clear main instance
 	if mainInstance == b {
 		mainInstance = nil
+		goServeBoxProxy(nil)
 		goServeProtect(false)
 	}
 
@@ -998,6 +999,7 @@ func (b *BoxInstance) Wake() {
 func (b *BoxInstance) SetAsMain() {
 	mainInstance = b
 	goServeProtect(true)
+	goServeBoxProxy(b)
 }
 
 func (b *BoxInstance) SetV2rayStats(outbounds string) {
@@ -1986,9 +1988,15 @@ func urlTestDirect(client *http.Client, link string) (int32, error) {
 	return latency, nil
 }
 
-var protectCloser io.Closer
+var (
+	localServersMu sync.Mutex
+	protectCloser  io.Closer
+	boxProxyCloser io.Closer
+)
 
 func goServeProtect(start bool) {
+	localServersMu.Lock()
+	defer localServersMu.Unlock()
 	if protectCloser != nil {
 		protectCloser.Close()
 		protectCloser = nil
@@ -2000,5 +2008,29 @@ func goServeProtect(start bool) {
 			}
 			return intfBox.AutoDetectInterfaceControl(int32(fd))
 		})
+	}
+}
+
+func goServeBoxProxy(b *BoxInstance) {
+	localServersMu.Lock()
+	defer localServersMu.Unlock()
+	if boxProxyCloser != nil {
+		_ = boxProxyCloser.Close()
+		boxProxyCloser = nil
+	}
+	if b != nil {
+		path := GetBoxProxySocketPath()
+		if path != "" {
+			boxProxyCloser = serveBoxProxy(path, func(ctx context.Context, network string, dest M.Socksaddr) (net.Conn, error) {
+				if b.Box == nil || mainInstance != b {
+					return nil, errors.New("box not running")
+				}
+				outbound := b.Outbound().Default()
+				if outbound == nil {
+					return nil, errors.New("no default outbound")
+				}
+				return outbound.DialContext(ctx, network, dest)
+			})
+		}
 	}
 }
