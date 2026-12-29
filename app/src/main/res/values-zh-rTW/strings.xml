@@ -1116,4 +1116,5 @@
     <string name="connection_test_retry_max_count_hint">0 = 不限；超過時只重試前 N 個</string>
     <string name="connection_test_retry_fail_percent_hint">失敗超過 5 個且佔比超過此值時視為網路異常，不重試；0 或 100 = 不限</string>
     <string name="connection_test_retry_scope_note">只重試逾時、斷流等偶發錯誤，憑證/認證等錯誤不重試</string>
+    <string name="ua_preset_custom">自訂</string>
 </resources>
