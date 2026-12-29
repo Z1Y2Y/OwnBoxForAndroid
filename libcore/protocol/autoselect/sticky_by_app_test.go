@@ -24,7 +24,7 @@ func newStickyAutoSelect(t *testing.T, members map[string]adapter.Outbound, tags
 	mgr := &mockOutboundManager{items: members}
 	ctx := newAutoSelectTestContext(mgr)
 	ob, err := NewAutoSelect(ctx, nil, log.NewNOPFactory().Logger(), "strategy-sticky", AutoSelectOptions{
-		Outbounds:   tags,
+		Outbounds:   outboundRefs(tags...),
 		StickyByApp: true,
 	})
 	if err != nil {
@@ -121,7 +121,7 @@ func TestAutoSelectStickyByAppDropsMissingMember(t *testing.T) {
 	mgr := &mockOutboundManager{items: map[string]adapter.Outbound{"sg-1": m1, "sg-2": m2}}
 	plainCtx := newAutoSelectTestContext(mgr)
 	plain, err := NewAutoSelect(plainCtx, nil, log.NewNOPFactory().Logger(), "strategy-plain", AutoSelectOptions{
-		Outbounds: []string{"sg-1", "sg-2"},
+		Outbounds: outboundRefs("sg-1", "sg-2"),
 	})
 	if err != nil {
 		t.Fatalf("NewAutoSelect error: %v", err)

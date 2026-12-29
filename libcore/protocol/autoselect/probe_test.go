@@ -17,7 +17,7 @@ var errTestFail = errors.New("probe failed")
 func TestProberPreservesExactTestURLAndProbesAllMembers(t *testing.T) {
 	customURL := "https://www.gstatic.com/generate_204"
 	opts := AutoSelectOptions{
-		Outbounds:     []string{"n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9"},
+		Outbounds:     outboundRefs("n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9"),
 		URL:           customURL,
 		CheckInterval: badoption.Duration(300 * time.Second),
 	}.normalized()
@@ -52,7 +52,7 @@ func TestProberPreservesExactTestURLAndProbesAllMembers(t *testing.T) {
 func TestProberSingleFailureMarksUnavailableImmediatelyAndClearsHistory(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	opts := AutoSelectOptions{
-		Outbounds: []string{"n1", "n2"},
+		Outbounds: outboundRefs("n1", "n2"),
 	}.normalized()
 	hist := urltest.NewHistoryStorage()
 	s := newScorer([]string{"n1", "n2"}, opts)
@@ -103,7 +103,7 @@ func TestProberInterfaceUpdatedDebouncesStartupThenResetsCheckSchedule(t *testin
 	}
 
 	opts := AutoSelectOptions{
-		Outbounds:     []string{"n1", "n2"},
+		Outbounds:     outboundRefs("n1", "n2"),
 		CheckInterval: badoption.Duration(300 * time.Second),
 	}.normalized()
 	s := newScorer([]string{"n1", "n2"}, opts)
@@ -160,7 +160,7 @@ func TestProberInterfaceUpdatedDebouncesStartupThenResetsCheckSchedule(t *testin
 func TestProbeConnectivityGuardRollsBackMassOutage(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	opts := AutoSelectOptions{
-		Outbounds: []string{"n1", "n2", "n3"},
+		Outbounds: outboundRefs("n1", "n2", "n3"),
 	}.normalized()
 
 	scorer := newScorer([]string{"n1", "n2", "n3"}, opts)
@@ -198,7 +198,7 @@ func TestProbeConnectivityGuardRollsBackMassOutage(t *testing.T) {
 
 func TestProberStreamingEarlyReadyWithoutWaitingSlowMembers(t *testing.T) {
 	opts := AutoSelectOptions{
-		Outbounds:     []string{"dead-node", "fast-node"},
+		Outbounds:     outboundRefs("dead-node", "fast-node"),
 		CheckInterval: badoption.Duration(300 * time.Second),
 	}.normalized()
 
@@ -262,7 +262,7 @@ func TestProberBatchAtomicToleranceNoStaleMidBatchSwitch(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	tol := uint16(30)
 	opts := AutoSelectOptions{
-		Outbounds: []string{"node-a", "node-b"},
+		Outbounds: outboundRefs("node-a", "node-b"),
 		Tolerance: &tol,
 	}.normalized()
 
@@ -331,7 +331,7 @@ func TestProberBatchAtomicToleranceNoStaleMidBatchSwitch(t *testing.T) {
 func TestProberTwoPhaseStartupSplitsTop8ThenRemaining(t *testing.T) {
 	tags := []string{"n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10", "n11"}
 	opts := AutoSelectOptions{
-		Outbounds:     tags,
+		Outbounds:     outboundRefs(tags...),
 		SelectionMode: SelectionModeLatency,
 		CheckInterval: badoption.Duration(300 * time.Second),
 	}.normalized()
@@ -401,7 +401,7 @@ func TestProberTwoPhaseStartupSplitsTop8ThenRemaining(t *testing.T) {
 func TestProberCommitsCompletedResultsOnBatchDeadlineExceeded(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	opts := AutoSelectOptions{
-		Outbounds: []string{"n1", "n2", "n3"},
+		Outbounds: outboundRefs("n1", "n2", "n3"),
 	}.normalized()
 	hist := urltest.NewHistoryStorage()
 	s := newScorer([]string{"n1", "n2", "n3"}, opts)
@@ -459,7 +459,7 @@ func TestProberDefersInterfaceUpdatedAfterOfflineRecovery(t *testing.T) {
 	}
 
 	opts := AutoSelectOptions{
-		Outbounds: []string{"n1", "n2"},
+		Outbounds: outboundRefs("n1", "n2"),
 	}.normalized()
 	s := newScorer([]string{"n1", "n2"}, opts)
 	p := newProber(opts, s, nil, nil, nil, nil, nil)
@@ -522,7 +522,7 @@ func TestProberTriggerUrgentProbeRespectsCooldown(t *testing.T) {
 	}
 
 	opts := AutoSelectOptions{
-		Outbounds: []string{"n1", "n2"},
+		Outbounds: outboundRefs("n1", "n2"),
 	}.normalized()
 	s := newScorer([]string{"n1", "n2"}, opts)
 	p := newProber(opts, s, nil, nil, nil, nil, nil)
@@ -590,7 +590,7 @@ func TestProberDeviceWakeProbesLightweightSubsetWithCooldown(t *testing.T) {
 
 	tags := []string{"n1", "n2", "n3", "n4", "n5"}
 	opts := AutoSelectOptions{
-		Outbounds:     tags,
+		Outbounds:     outboundRefs(tags...),
 		SelectionMode: SelectionModeLatency,
 		CheckInterval: badoption.Duration(300 * time.Second),
 	}.normalized()
@@ -701,7 +701,7 @@ func TestProberDeviceWakeProbesLightweightSubsetWithCooldown(t *testing.T) {
 func TestProberActiveBlipConfirmationPreventsFalseSwitchWhenTrafficRecent(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	opts := AutoSelectOptions{
-		Outbounds:     []string{"n1", "n2"},
+		Outbounds:     outboundRefs("n1", "n2"),
 		SelectionMode: SelectionModePriority,
 	}.normalized()
 	s := newScorer([]string{"n1", "n2"}, opts)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/sagernet/sing-box/common/interrupt"
 	singUrltest "github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
@@ -28,6 +30,7 @@ import (
 
 var (
 	_ adapter.Outbound                      = (*AutoSelect)(nil)
+	_ adapter.IPOnlyOutbound                = (*AutoSelect)(nil)
 	_ adapter.ConnectionHandler             = (*AutoSelect)(nil)
 	_ adapter.PacketConnectionHandler       = (*AutoSelect)(nil)
 	_ adapter.InterfaceUpdateListener       = (*AutoSelect)(nil)
@@ -144,6 +147,8 @@ type AutoSelect struct {
 	appSticky          map[string]string
 	appStickyStore     *appsticky.Store
 	nowFn              func() time.Time
+	initialDelays      map[string]uint16
+	deferredScorerInit bool
 	started            atomic.Bool
 }
 
@@ -155,6 +160,14 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
 	if outboundMgr == nil {
 		return nil, E.New("missing outbound manager")
 	}
+	tags, err := customUrltest.BindOutboundReferences(ctx, options.Outbounds)
+	if err != nil {
+		return nil, err
+	}
+	hasParamOutbound := slices.ContainsFunc(options.Outbounds, func(ref option.OutboundReference) bool {
+		return len(ref.Parameters) > 0
+	})
+
 	history := service.PtrFromContext[singUrltest.HistoryStorage](ctx)
 	if history == nil {
 		history = singUrltest.NewHistoryStorage()
@@ -165,105 +178,70 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
 	if err != nil {
 		return nil, E.Cause(err, "open app sticky store")
 	}
+	hasParamTier := false
+	if len(options.Tiers) > 0 {
+		boundTiers := make([][]string, len(options.Tiers))
+		for i, tierRefs := range options.Tiers {
+			if len(tierRefs) == 0 {
+				continue
+			}
+			boundTiers[i] = make([]string, len(tierRefs))
+			for j, ref := range tierRefs {
+				if len(ref.Parameters) > 0 {
+					hasParamTier = true
+				}
+				if err := adapter.BindOutboundReference(ctx, ref, &boundTiers[i][j]); err != nil {
+					return nil, E.Cause(err, "tiers[", i, "][", j, "]")
+				}
+			}
+		}
+		cfg.tiers = boundTiers
+	}
+
 	var passive *passiveTracker
 	if cfg.learnFromConnections {
 		passive = newPassiveTracker(defaultSiteStickyTTL)
 	}
 
+	var initialDelays map[string]uint16
+	if len(options.InitialDelays) > 0 {
+		initialDelays = make(map[string]uint16, len(options.InitialDelays))
+		for memberTag, delay := range options.InitialDelays {
+			initialDelays[memberTag] = delay
+		}
+	}
+
+	// Share the exact backing slice `tags` with Adapter.Dependencies() so
+	// OutboundManager.resolveReferences() updates both in place before Start().
 	g := &AutoSelect{
-		Adapter:        outbound.NewAdapter(TypeAutoSelect, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.Outbounds),
-		ctx:            ctx,
-		router:         router,
-		outbound:       outboundMgr,
-		connection:     service.FromContext[adapter.ConnectionManager](ctx),
-		logger:         logger,
-		cfg:            cfg,
-		tags:           append([]string(nil), options.Outbounds...),
-		outbounds:      make(map[string]adapter.Outbound, len(options.Outbounds)),
-		scorer:         newScorer(options.Outbounds, cfg),
-		passive:        passive,
-		history:        history,
-		interruptGroup: interrupt.NewGroup(),
+		Adapter:            outbound.NewAdapter(TypeAutoSelect, tag, []string{N.NetworkTCP, N.NetworkUDP}, tags),
+		ctx:                ctx,
+		router:             router,
+		outbound:           outboundMgr,
+		connection:         service.FromContext[adapter.ConnectionManager](ctx),
+		logger:             logger,
+		cfg:                cfg,
+		tags:               tags,
+		outbounds:          make(map[string]adapter.Outbound, len(tags)),
+		passive:            passive,
+		history:            history,
+		interruptGroup:     interrupt.NewGroup(),
 		dialFails:          make(map[string]dialFailState),
 		noRespFails:        make(map[string]dialFailState),
 		lastTrafficSuccess: make(map[string]time.Time),
-		transferMeters:     make(map[string]*nodeTransferMeter, len(options.Outbounds)),
+		transferMeters:     make(map[string]*nodeTransferMeter, len(tags)),
 		stallTimeout:       customUrltest.DefaultFirstByteStallTimeout,
 		appSticky:          make(map[string]string),
 		appStickyStore:     stickyStore,
 		nowFn:              time.Now,
+		initialDelays:      initialDelays,
 	}
 
-	if cfg.stickyByApp {
-		for key, entry := range stickyStore.Snapshot(g.now(), 0) {
-			if containsTag(g.tags, entry.Tag) {
-				g.appSticky[key] = entry.Tag
-			}
-		}
-	}
-
-	g.resolveOutboundsLocked()
-	now := g.now()
-	validMembers := make(map[string]bool, len(options.Outbounds))
-	for _, memberTag := range options.Outbounds {
-		if memberTag != "" {
-			validMembers[memberTag] = true
-		}
-	}
-
-	persistedLoaded := false
-	if persisted, ok := loadPersistedGroupState(cfg.cacheKey, now); ok {
-		modeMatches := persisted.SelectionMode == cfg.selectionMode ||
-			(persisted.SelectionMode == "" && cfg.selectionMode == SelectionModeLatency)
-		activeToRestore := ""
-		if modeMatches {
-			activeToRestore = persisted.ActiveTag
-		}
-		persistedLoaded = g.scorer.restorePersisted(activeToRestore, persisted.Delays, now)
-		if history != nil {
-			for memberTag, delay := range persisted.Delays {
-				if delay > 0 && validMembers[memberTag] {
-					history.StoreURLTestHistory(memberTag, &adapter.URLTestHistory{
-						Time:  now,
-						Delay: delay,
-					})
-				}
-			}
-		}
-		if modeMatches && g.passive != nil && len(persisted.Sites) > 0 {
-			g.passive.ImportSites(persisted.Sites, validMembers, now)
-		}
-	}
-
-	if len(options.InitialDelays) > 0 {
-		for memberTag, delay := range options.InitialDelays {
-			if delay > 0 && (!persistedLoaded || !g.scorer.hasMemberDelay(memberTag)) {
-				g.scorer.recordSample(memberTag, delay, nil, now)
-				if history != nil {
-					history.StoreURLTestHistory(memberTag, &adapter.URLTestHistory{
-						Time:  now,
-						Delay: delay,
-					})
-				}
-			}
-		}
-	}
-
-	// Fill any remaining un-seeded members from sing-box's runtime HistoryStorage.
-	if history != nil {
-		seededDelays := make(map[string]uint16)
-		for _, memberTag := range options.Outbounds {
-			if h := history.LoadURLTestHistory(memberTag); h != nil && h.Delay > 0 && now.Sub(h.Time) <= persistedMaxAge {
-				seededDelays[memberTag] = h.Delay
-			}
-		}
-		if len(seededDelays) > 0 && g.scorer.activeTagSnapshot() == "" {
-			g.scorer.restorePersisted("", seededDelays, now)
-		}
-	}
-
-	if g.scorer.activeTagSnapshot() == "" {
-		g.scorer.evaluate(now, g.passive)
+	if hasParamOutbound || hasParamTier {
+		g.deferredScorerInit = true
+		g.scorer = newScorer(nil, cfg)
+	} else {
+		g.initScorerState()
 	}
 
 	pauseMgr := service.FromContext[pause.Manager](ctx)
@@ -283,6 +261,87 @@ func NewAutoSelect(ctx context.Context, router adapter.Router, logger log.Contex
 	g.prober.recentTrafficSuccessFn = g.hasRecentTrafficSuccess
 	g.prober.isBulkTransferActiveFn = g.isBulkTransferActive
 	return g, nil
+}
+
+func (g *AutoSelect) initScorerState() {
+	if g.cfg.stickyByApp && g.appStickyStore != nil {
+		for key, entry := range g.appStickyStore.Snapshot(g.now(), 0) {
+			if containsTag(g.tags, entry.Tag) {
+				g.appStickyMu.Lock()
+				g.appSticky[key] = entry.Tag
+				g.appStickyMu.Unlock()
+			}
+		}
+	}
+
+	g.resolveOutboundsLocked()
+	g.scorer = newScorer(g.tags, g.cfg)
+	now := g.now()
+	validMembers := make(map[string]bool, len(g.tags))
+	for _, memberTag := range g.tags {
+		if memberTag != "" {
+			validMembers[memberTag] = true
+		}
+	}
+
+	persistedLoaded := false
+	if persisted, ok := loadPersistedGroupState(g.cfg.cacheKey, now); ok {
+		modeMatches := persisted.SelectionMode == g.cfg.selectionMode ||
+			(persisted.SelectionMode == "" && g.cfg.selectionMode == SelectionModeLatency)
+		activeToRestore := ""
+		if modeMatches {
+			activeToRestore = persisted.ActiveTag
+		}
+		persistedLoaded = g.scorer.restorePersisted(activeToRestore, persisted.Delays, now)
+		if g.history != nil {
+			for memberTag, delay := range persisted.Delays {
+				if delay > 0 && validMembers[memberTag] {
+					g.history.StoreURLTestHistory(memberTag, &adapter.URLTestHistory{
+						Time:  now,
+						Delay: delay,
+					})
+				}
+			}
+		}
+		if modeMatches && g.passive != nil && len(persisted.Sites) > 0 {
+			g.passive.ImportSites(persisted.Sites, validMembers, now)
+		}
+	}
+
+	if len(g.initialDelays) > 0 {
+		for memberTag, delay := range g.initialDelays {
+			if delay > 0 && (!persistedLoaded || !g.scorer.hasMemberDelay(memberTag)) {
+				g.scorer.recordSample(memberTag, delay, nil, now)
+				if g.history != nil {
+					g.history.StoreURLTestHistory(memberTag, &adapter.URLTestHistory{
+						Time:  now,
+						Delay: delay,
+					})
+				}
+			}
+		}
+	}
+
+	// Fill any remaining un-seeded members from sing-box's runtime HistoryStorage.
+	if g.history != nil {
+		seededDelays := make(map[string]uint16)
+		for _, memberTag := range g.tags {
+			if h := g.history.LoadURLTestHistory(memberTag); h != nil && h.Delay > 0 && now.Sub(h.Time) <= persistedMaxAge {
+				seededDelays[memberTag] = h.Delay
+			}
+		}
+		if len(seededDelays) > 0 && g.scorer.activeTagSnapshot() == "" {
+			g.scorer.restorePersisted("", seededDelays, now)
+		}
+	}
+
+	if g.scorer.activeTagSnapshot() == "" {
+		g.scorer.evaluate(now, g.passive)
+	}
+	if g.prober != nil {
+		g.prober.scorer = g.scorer
+		g.prober.cfg = g.cfg
+	}
 }
 
 func (g *AutoSelect) now() time.Time {
@@ -319,9 +378,50 @@ func (g *AutoSelect) outboundByTag(tag string) adapter.Outbound {
 	return nil
 }
 
+// The router decides whether to discard resolved IPs before AutoSelect chooses
+// a site-specific member or retries a failed dial. Preserve IPs if any eligible
+// fallback needs them. Do not expose Selected: that would bypass our dialer.
+func (g *AutoSelect) IPOnly(metadata *adapter.InboundContext) bool {
+	return needsResolvedIP(g, metadata, 0)
+}
+
+func needsResolvedIP(ob adapter.Outbound, metadata *adapter.InboundContext, depth int) bool {
+	if ob == nil || !common.Contains(ob.Network(), metadata.Network) {
+		return false
+	}
+	if depth >= 16 {
+		return true
+	}
+	switch member := ob.(type) {
+	case *AutoSelect:
+		if tag := member.PinnedOutbound(); tag != "" {
+			return needsResolvedIP(member.outboundByTag(tag), metadata, depth+1)
+		}
+		for _, tag := range member.tags {
+			if needsResolvedIP(member.outboundByTag(tag), metadata, depth+1) {
+				return true
+			}
+		}
+	case adapter.OutboundGroup:
+		return needsResolvedIP(member.Selected(metadata.Network), metadata, depth+1)
+	case adapter.FlowOutbound:
+		return true
+	case adapter.IPOnlyOutbound:
+		return member.IPOnly(metadata)
+	}
+	return false
+}
+
 func (g *AutoSelect) Start(stage adapter.StartStage, _ *adapter.Scope) error {
 	switch stage {
 	case adapter.StartStateStart:
+		seen := make(map[string]bool, len(g.tags))
+		for _, memberTag := range g.tags {
+			if seen[memberTag] {
+				return E.New("duplicate tag in outbound group[", g.Tag(), "]: ", memberTag)
+			}
+			seen[memberTag] = true
+		}
 		g.outboundsMu.Lock()
 		for _, memberTag := range g.tags {
 			detour, loaded := g.outbound.Outbound(memberTag)
@@ -332,6 +432,10 @@ func (g *AutoSelect) Start(stage adapter.StartStage, _ *adapter.Scope) error {
 			g.outbounds[memberTag] = detour
 		}
 		g.outboundsMu.Unlock()
+		if g.deferredScorerInit {
+			g.initScorerState()
+			g.deferredScorerInit = false
+		}
 	case adapter.StartStateStarted:
 		g.started.Store(true)
 		g.prober.Start(g.ctx)

@@ -63,7 +63,7 @@ func TestResolveOutboundPreservesConnectionHandlingGroups(t *testing.T) {
 				resolveOutboundTestGroup: &resolveOutboundTestGroup{tag: "ai-related", selected: member},
 			}
 
-			chain, err := resolveOutbound(group, network)
+			chain, err := resolveOutbound(group, &adapter.InboundContext{Network: network})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -78,7 +78,7 @@ func TestResolveOutboundStillExpandsSelectorLikeGroups(t *testing.T) {
 	member := &resolveOutboundTestNode{tag: "selected-node"}
 	group := &resolveOutboundTestGroup{tag: "manual-selector", selected: member}
 
-	chain, err := resolveOutbound(group, N.NetworkTCP)
+	chain, err := resolveOutbound(group, &adapter.InboundContext{Network: N.NetworkTCP})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestResolveOutboundStillExpandsSelectorLikeGroups(t *testing.T) {
 func TestResolveOutboundKeepsExplicitSingleNode(t *testing.T) {
 	node := &resolveOutboundTestNode{tag: "explicit-node"}
 
-	chain, err := resolveOutbound(node, N.NetworkTCP)
+	chain, err := resolveOutbound(node, &adapter.InboundContext{Network: N.NetworkTCP})
 	if err != nil {
 		t.Fatal(err)
 	}

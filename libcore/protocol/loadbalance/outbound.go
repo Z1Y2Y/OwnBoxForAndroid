@@ -41,13 +41,13 @@ const TypeLoadBalance = "loadbalance"
 
 type LoadBalanceOptions struct {
 	option.URLTestOutboundOptions
-	Strategy             string   `json:"strategy,omitempty"`
-	Default              string   `json:"default,omitempty"`
-	StickyByApp          bool     `json:"sticky_by_app,omitempty"`
-	StickyStorePath      string   `json:"sticky_store_path,omitempty"`
-	PersistStickyByApp   bool     `json:"persist_sticky_by_app,omitempty"`
-	HealthyOutbounds     []string `json:"healthy_outbounds,omitempty"`
-	UnavailableOutbounds []string `json:"unavailable_outbounds,omitempty"`
+	Strategy             string                   `json:"strategy,omitempty"`
+	Default              option.OutboundReference `json:"default,omitzero"`
+	StickyByApp          bool                     `json:"sticky_by_app,omitempty"`
+	StickyStorePath      string                   `json:"sticky_store_path,omitempty"`
+	PersistStickyByApp   bool                     `json:"persist_sticky_by_app,omitempty"`
+	HealthyOutbounds     []string                 `json:"healthy_outbounds,omitempty"`
+	UnavailableOutbounds []string                 `json:"unavailable_outbounds,omitempty"`
 }
 
 func RegisterLoadBalance(registry *outbound.Registry) {
@@ -55,12 +55,12 @@ func RegisterLoadBalance(registry *outbound.Registry) {
 }
 
 var (
-	_ adapter.Outbound                 = (*LoadBalance)(nil)
-	_ adapter.OutboundGroup            = (*LoadBalance)(nil)
-	_ adapter.ConnectionHandler        = (*LoadBalance)(nil)
-	_ adapter.PacketConnectionHandler  = (*LoadBalance)(nil)
-	_ adapter.InterfaceUpdateListener  = (*LoadBalance)(nil)
-	_ adapter.Referrer                 = (*LoadBalance)(nil)
+	_ adapter.Outbound                   = (*LoadBalance)(nil)
+	_ adapter.OutboundGroup              = (*LoadBalance)(nil)
+	_ adapter.ConnectionHandler          = (*LoadBalance)(nil)
+	_ adapter.PacketConnectionHandler    = (*LoadBalance)(nil)
+	_ adapter.InterfaceUpdateListener    = (*LoadBalance)(nil)
+	_ adapter.Referrer                   = (*LoadBalance)(nil)
 	_ urltestPkg.StrategyGroupController = (*LoadBalance)(nil)
 )
 
@@ -321,6 +321,15 @@ type LoadBalance struct {
 }
 
 func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options LoadBalanceOptions) (adapter.Outbound, error) {
+	tags, err := urltestPkg.BindOutboundReferences(ctx, options.Outbounds)
+	if err != nil {
+		return nil, err
+	}
+	if options.Default.Tag != "" {
+		if err = adapter.BindOutboundReference(ctx, options.Default, nil); err != nil {
+			return nil, E.Cause(err, "default")
+		}
+	}
 	interval := time.Duration(options.Interval)
 	if interval == 0 {
 		interval = C.DefaultURLTestInterval
@@ -334,7 +343,7 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
 		link = urltestPkg.DefaultCFURL
 	}
 	lb := &LoadBalance{
-		Adapter:                      outbound.NewAdapter(TypeLoadBalance, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.Outbounds),
+		Adapter:                      outbound.NewAdapter(TypeLoadBalance, tag, []string{N.NetworkTCP, N.NetworkUDP}, tags),
 		ctx:                          ctx,
 		router:                       router,
 		outbound:                     service.FromContext[adapter.OutboundManager](ctx),
@@ -342,7 +351,7 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
 		history:                      service.PtrFromContext[urltest.HistoryStorage](ctx),
 		pause:                        service.FromContext[pause.Manager](ctx),
 		logger:                       logger,
-		tags:                         options.Outbounds,
+		tags:                         tags,
 		strategy:                     options.Strategy,
 		stickyByApp:                  options.StickyByApp,
 		persistStickyByApp:           options.PersistStickyByApp,
@@ -366,9 +375,6 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Conte
 	}
 	lb.stickyStore = stickyStore
 	lb.lastSelectedIdx.Store(-1)
-	if len(lb.tags) == 0 {
-		return nil, E.New("missing tags")
-	}
 	return lb, nil
 }
 

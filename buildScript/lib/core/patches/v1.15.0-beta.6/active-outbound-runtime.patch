@@ -1,5 +1,5 @@
 diff --git a/adapter/inbound.go b/adapter/inbound.go
-index 3027f1e..02340e1 100644
+index 236afe0..de830a0 100644
 --- a/adapter/inbound.go
 +++ b/adapter/inbound.go
 @@ -4,6 +4,7 @@ import (
@@ -24,7 +24,7 @@ index 3027f1e..02340e1 100644
  
  	// sniffer
  
-@@ -213,6 +215,44 @@ func ContextFrom(ctx context.Context) *InboundContext {
+@@ -211,6 +213,44 @@ func ContextFrom(ctx context.Context) *InboundContext {
  	return metadata.(*InboundContext)
  }
  
@@ -94,10 +94,10 @@ index 3da9dc6..d069f0d 100644
  }
  
 diff --git a/route/route.go b/route/route.go
-index d5d06e7..8ce5aa8 100644
+index 754e350..572725b 100644
 --- a/route/route.go
 +++ b/route/route.go
-@@ -160,6 +160,7 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
+@@ -162,6 +162,7 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
  	}
  	metadata.RouteOutbound = selectedOutbound.Tag()
  	metadata.OutboundChain = chain
@@ -105,7 +105,7 @@ index d5d06e7..8ce5aa8 100644
  	for _, tracker := range r.trackers {
  		conn = tracker.RoutedConnection(ctx, conn, metadata, selectedRule, selectedOutbound)
  	}
-@@ -326,6 +340,7 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+@@ -335,6 +336,7 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
  	}
  	metadata.RouteOutbound = selectedOutbound.Tag()
  	metadata.OutboundChain = chain
@@ -113,7 +113,7 @@ index d5d06e7..8ce5aa8 100644
  	for _, tracker := range r.trackers {
  		conn = tracker.RoutedPacketConnection(ctx, conn, metadata, selectedRule, selectedOutbound)
  	}
-@@ -545,6 +560,7 @@ func (r *Router) preMatchFlow(ctx context.Context, metadata *adapter.InboundCont
+@@ -549,6 +551,7 @@ func (r *Router) preMatchFlow(ctx context.Context, metadata *adapter.InboundCont
  		result.Destination = metadata.Destination.AddrPort()
  	}
  	metadata.OutboundChain = chain
