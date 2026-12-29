@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.fmt
 
+import io.nekohasekai.sagernet.IPv6Mode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -265,5 +266,36 @@ class ConfigBuilderRouteIssuesTest {
         assertTrue("Expected ECH domain extraction after predefined rule so add(0, ...) prepends before it", echExtractIdx > predefinedIdx)
         assertTrue("Expected ECH exemption rule referencing domain = echQueryDomains", echRuleIdx > echExtractIdx)
         assertTrue("Expected ECH exemption rule routed explicitly via server = \"dns-direct\"", echDirectIdx > echRuleIdx)
+    }
+
+    @Test
+    fun dnsDirectUsesBuiltinAndCustomDnsHostsBeforeLocalFallback() {
+        val hosts = mapOf(
+            "dns.alidns.com" to listOf("223.5.5.5", "2400:3200::1"),
+            "doh.pub" to listOf("1.12.12.12", "120.53.53.53"),
+            "my.doh.example" to listOf("1.2.3.4"),
+            "onlyv6.doh.example" to listOf("2001:db8::53"),
+        )
+
+        assertEquals(TAG_DNS_HOSTS, resolveDnsServerDomainResolver("quic://dns.alidns.com", hosts, IPv6Mode.ENABLE, "dns-local"))
+        assertEquals(TAG_DNS_HOSTS, resolveDnsServerDomainResolver("quic://dns.alidns.com", hosts, IPv6Mode.DISABLE, "dns-local"))
+        assertEquals(TAG_DNS_HOSTS, resolveDnsServerDomainResolver("quic://dns.alidns.com", hosts, IPv6Mode.ONLY, "dns-local"))
+
+        assertEquals(TAG_DNS_HOSTS, resolveDnsServerDomainResolver("https://doh.pub/dns-query", hosts, IPv6Mode.ENABLE, "dns-local"))
+        assertEquals("dns-local", resolveDnsServerDomainResolver("https://doh.pub/dns-query", hosts, IPv6Mode.ONLY, "dns-local"))
+
+        assertEquals(TAG_DNS_HOSTS, resolveDnsServerDomainResolver("https://MY.DOH.EXAMPLE/dns-query", hosts, IPv6Mode.DISABLE, "dns-local"))
+        assertEquals("dns-local", resolveDnsServerDomainResolver("https://my.doh.example/dns-query", hosts, IPv6Mode.ONLY, "dns-local"))
+        assertEquals("dns-local", resolveDnsServerDomainResolver("https://onlyv6.doh.example/dns-query", hosts, IPv6Mode.DISABLE, "dns-local"))
+        assertEquals(TAG_DNS_HOSTS, resolveDnsServerDomainResolver("https://onlyv6.doh.example/dns-query", hosts, IPv6Mode.ONLY, "dns-local"))
+
+        assertEquals("dns-local", resolveDnsServerDomainResolver("https://unmapped.doh.example/dns-query", hosts, IPv6Mode.ENABLE, "dns-local"))
+        assertEquals("dns-local", resolveDnsServerDomainResolver("https://223.5.5.5/dns-query", hosts, IPv6Mode.ENABLE, "dns-local"))
+        assertEquals("dns-local", resolveDnsServerDomainResolver("local", hosts, IPv6Mode.ENABLE, "dns-local"))
+
+        val text = resolveSourceFile("src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt").readText()
+        assertTrue(text.contains("val directDomainResolver = resolveDnsServerDomainResolver("))
+        assertTrue(text.contains("val remoteDomainResolver = resolveDnsServerDomainResolver("))
+        assertTrue(text.contains("val subDomainResolver = resolveDnsServerDomainResolver("))
     }
 }

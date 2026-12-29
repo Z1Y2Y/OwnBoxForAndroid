@@ -1412,6 +1412,30 @@ private fun sanitizeDnsEntry(value: String): String {
     return value.filterNot { it.isISOControl() }.trim()
 }
 
+internal fun resolveDnsServerDomainResolver(
+    address: String,
+    dnsHosts: Map<String, List<String>>,
+    ipv6Mode: Int,
+    fallbackResolver: String,
+): String {
+    val trimmed = address.trim()
+    if (trimmed.isBlank() || trimmed == "local" || trimmed == "hosts" || trimmed == "fakeip" ||
+        trimmed.startsWith("dhcp://", ignoreCase = true)
+    ) return fallbackResolver
+    val withScheme = if (trimmed.contains("://")) trimmed else "udp://$trimmed"
+    val host = runCatching { java.net.URI(withScheme).host }.getOrNull()
+        ?.removePrefix("[")?.removeSuffix("]")?.lowercase()
+        ?: trimmed.substringAfter("://").substringBefore("/").substringBefore(":").lowercase()
+    if (host.isBlank() || host.isIpAddress()) return fallbackResolver
+    val candidates = dnsHosts[host] ?: return fallbackResolver
+    val hasCompatibleIp = when (ipv6Mode) {
+        IPv6Mode.DISABLE -> candidates.any { !it.contains(':') }
+        IPv6Mode.ONLY -> candidates.any { it.contains(':') }
+        else -> candidates.isNotEmpty()
+    }
+    return if (hasCompatibleIp) TAG_DNS_HOSTS else fallbackResolver
+}
+
 private fun parseDnsHosts(value: String): Map<String, List<String>> {
     val hosts = linkedMapOf<String, MutableList<String>>()
     value.lineSequence().forEach { line ->
@@ -1419,7 +1443,7 @@ private fun parseDnsHosts(value: String): Map<String, List<String>> {
         if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEach
         val tokens = trimmed.split("\\s+".toRegex())
         if (tokens.size < 2) return@forEach
-        val domain = tokens.first()
+        val domain = tokens.first().lowercase()
         val addresses = tokens.drop(1).filter { it.isIpAddress() }
         if (addresses.isEmpty()) return@forEach
         hosts.getOrPut(domain) { mutableListOf() }.addAll(addresses)
@@ -2497,7 +2521,7 @@ fun buildConfig(
                 address = address.substringAfter("://")
             }
             "https://$address".toHttpUrlOrNull()?.apply {
-                if (!host.isIpAddress() && !dnsHosts.containsKey(host)) {
+                if (!host.isIpAddress() && !dnsHosts.containsKey(host.lowercase())) {
                     domainListDNSDirectForce.add("full:$host")
                 }
             }
@@ -2521,21 +2545,30 @@ fun buildConfig(
             rawDirectAddress
         }
         val normalizedDirect = normalizeDnsAddress(directAddress)
+        val directDomainResolver = resolveDnsServerDomainResolver(
+            address = normalizedDirect,
+            dnsHosts = dnsHosts,
+            ipv6Mode = ipv6Mode,
+            fallbackResolver = "dns-local",
+        )
         dns.servers.add(
             buildDnsServer(
                 address = normalizedDirect,
                 tag = "dns-direct",
                 detour = TAG_DIRECT,
-                domainResolver = "dns-local",
+                domainResolver = directDomainResolver,
                 domainStrategy = autoDnsDomainStrategy(SingBoxOptionsUtil.domainStrategy("dns-direct"))
             )
         )
 
         val remoteAddress = remoteDns.firstOrNull()?.takeIf { it.isNotBlank() } ?: "https://dns.google/dns-query"
         val normalizedRemote = normalizeRemoteDnsAddress(remoteAddress)
-        val remoteUri = runCatching { java.net.URI(normalizedRemote) }.getOrNull()
-        val remoteHost = remoteUri?.host ?: normalizedRemote.substringAfter("://").substringBefore("/").substringBefore(":")
-        val remoteDomainResolver = if (dnsHosts.containsKey(remoteHost)) TAG_DNS_HOSTS else "dns-direct"
+        val remoteDomainResolver = resolveDnsServerDomainResolver(
+            address = normalizedRemote,
+            dnsHosts = dnsHosts,
+            ipv6Mode = ipv6Mode,
+            fallbackResolver = "dns-direct",
+        )
         dns.servers.add(
             buildDnsServer(
                 address = normalizedRemote,
@@ -2575,12 +2608,18 @@ fun buildConfig(
         perGroupResolver.forEach { (gid, resolver) ->
             val serverTag = "dns-sub-$gid"
             val address = normalizeDnsAddress(resolver)
+            val subDomainResolver = resolveDnsServerDomainResolver(
+                address = address,
+                dnsHosts = dnsHosts,
+                ipv6Mode = ipv6Mode,
+                fallbackResolver = "dns-direct",
+            )
             dns.servers.add(
                 buildDnsServer(
                     address = address,
                     tag = serverTag,
                     detour = TAG_DIRECT,
-                    domainResolver = "dns-direct",
+                    domainResolver = subDomainResolver,
                     domainStrategy = autoDnsDomainStrategy(SingBoxOptionsUtil.domainStrategy("server"))
                 )
             )
