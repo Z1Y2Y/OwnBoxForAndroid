@@ -114,6 +114,9 @@ internal fun syncRuleSetDownloadDetours(
     if (mainProxyTag.isBlank()) return
     ruleSets.orEmpty().forEach { rs ->
         if (rs.type == "remote" && !rs.download_detour.isNullOrBlank() && rs.download_detour !in availableOutboundTags) {
+            require(rs.download_detour == TAG_PROXY && mainProxyTag in availableOutboundTags) {
+                "route.rule_set.download_detour: missing outbound"
+            }
             rs.download_detour = mainProxyTag
         }
     }
@@ -184,7 +187,7 @@ const val LOCALHOST = "127.0.0.1"
 // Only types backed by the target sing-box endpoint registry belong here. Keeping this
 // whitelist explicit prevents a user-supplied legacy/custom outbound from being silently
 // reinterpreted as an endpoint.
-private val ENDPOINT_TYPES = setOf("wireguard")
+private val ENDPOINT_TYPES = setOf("wireguard", MASQUE_CLIENT)
 
 private fun SingBoxOption.isGeneratedEndpoint(): Boolean {
     return this is Endpoint && type in ENDPOINT_TYPES
@@ -567,6 +570,29 @@ internal fun assembleChainGraphForTest(
     )
 }
 
+// Only the current path participates in cycle detection. Reusing the same
+// subchain in another part of the graph must not drop its hops.
+internal fun resolveChainMembers(
+    entity: ProxyEntity,
+    lookup: (List<Long>) -> List<ProxyEntity>,
+    path: MutableSet<Long> = hashSetOf(),
+): MutableList<ProxyEntity> {
+    val chain = entity.requireBean() as? ChainBean ?: return mutableListOf(entity)
+    require(path.size < 64 && path.add(entity.id)) { "Chain cycle or excessive nesting at profile "+entity.id }
+    try {
+        require(!chain.proxies.isNullOrEmpty()) { "Empty chain "+entity.id }
+        val byId = lookup(chain.proxies).associateBy { it.id }
+        val members = ArrayList<ProxyEntity>()
+        for ((position, id) in chain.proxies.withIndex()) {
+            val child = requireNotNull(byId[id]) { "Missing chain hop "+(position+1)+" in profile "+entity.id }
+            members.addAll(resolveChainMembers(child, lookup, path))
+        }
+        return members.asReversed()
+    } finally {
+        path.remove(entity.id)
+    }
+}
+
 internal class ChainGraphContext(
     private val forTest: Boolean,
     private val ipv6Mode: Int,
@@ -619,26 +645,8 @@ internal class ChainGraphContext(
         return name
     }
 
-    private fun resolveChainInternal(
-        entity: ProxyEntity,
-        visitedChainIds: MutableSet<Long> = HashSet(),
-    ): MutableList<ProxyEntity> {
-        val bean = entity.requireBean()
-        if (bean is ChainBean) {
-            if (entity.id > 0L && !visitedChainIds.add(entity.id)) {
-                return mutableListOf()
-            }
-            val beans = getEntities(bean.proxies)
-            val beansMap = beans.associateBy { it.id }
-            val beanList = ArrayList<ProxyEntity>()
-            for (proxyId in bean.proxies) {
-                val item = beansMap[proxyId] ?: continue
-                beanList.addAll(resolveChainInternal(item, visitedChainIds))
-            }
-            return beanList.asReversed()
-        }
-        return mutableListOf(entity)
-    }
+    private fun resolveChainInternal(entity: ProxyEntity): MutableList<ProxyEntity> =
+        resolveChainMembers(entity, getEntities)
 
     fun resolveChain(
         entity: ProxyEntity,
@@ -646,8 +654,8 @@ internal class ChainGraphContext(
         useGroupLanding: Boolean = true,
     ): MutableList<ProxyEntity> {
         val thisGroup = getGroup(entity.groupId)
-        val frontProxy = if (useGroupFront) thisGroup?.frontProxy?.takeIf { it > 0L }?.let { getById(it) } else null
-        val landingProxy = if (useGroupLanding) thisGroup?.landingProxy?.takeIf { it > 0L }?.let { getById(it) } else null
+        val frontProxy = if (useGroupFront) thisGroup?.frontProxy?.takeIf { it > 0L }?.let { requireNotNull(getById(it)) { "Missing group front proxy" } } else null
+        val landingProxy = if (useGroupLanding) thisGroup?.landingProxy?.takeIf { it > 0L }?.let { requireNotNull(getById(it)) { "Missing group landing proxy" } } else null
         val list = resolveChainInternal(entity)
         return appendGroupFrontAndLandingHops(list, frontProxy, landingProxy)
     }
@@ -1077,7 +1085,7 @@ internal class ChainGraphContext(
                 }
             } else {
                 currentOutbound = when (bean) {
-                    is ConfigBean -> CustomSingBoxOption(sanitizeSingBoxConfig(bean.config)) as SingBoxOption
+                    is ConfigBean -> bean.singleNodeOption(forTest)
                     is ShadowTLSBean -> buildSingBoxOutboundShadowTLSBean(bean)
                     is StandardV2RayBean -> buildSingBoxOutboundStandardV2RayBean(bean)
                     is HysteriaBean -> buildSingBoxOutboundHysteriaBean(bean)
@@ -1154,6 +1162,18 @@ internal class ChainGraphContext(
                     if (defaultServerDomainStrategy != "" && !serverAddress.isIpAddress()) {
                         domainListDNSDirectForce.add("full:$serverAddress")
                     }
+                }
+                if (this is Endpoint && type == MASQUE_CLIENT) {
+                    // Do not replace imported transport settings with outbound defaults.
+                    if ("detour" !in _hack_config_map) {
+                        val resolver = if (perGroupResolver.containsKey(proxyEntity.groupId)) {
+                            "dns-sub-${proxyEntity.groupId}"
+                        } else "dns-direct"
+                        _hack_config_map.putIfAbsent("domain_resolver", resolver)
+                    }
+                    _hack_config_map["tag"] = tagOut
+                    _hack_custom_config = bean.customOutboundJson
+                    return@apply
                 }
                 _hack_config_map["domain_strategy"] = defaultServerDomainStrategy
                 _hack_config_map["fallback_delay"] = "100ms"
