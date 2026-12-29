@@ -445,5 +445,10 @@
     <string name="custom_icon_error_not_png">%s geçerli bir PNG resmi değil</string>
     <string name="custom_icon_error_security">Güvenlik doğrulaması başarısız: %s</string>
     <string name="custom_icon_requirement_tip">Simge paketi 512x512 icon.png ve tile.png içeren bir ZIP arşivi olmalıdır.</string>
+    <string name="settings_search_hint">Ayarlarda ara</string>
+    <string name="settings_search_clear">Aramayı temizle</string>
+    <string name="settings_search_results">Sonuçlar (%1$d)</string>
+    <string name="settings_search_empty">Eşleşen ayar yok</string>
+    <string name="settings_search_retry">Başka bir anahtar kelime deneyin</string>
 </resources>
 

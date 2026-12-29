@@ -631,5 +631,10 @@
     <string name="custom_icon_error_not_png">%s 은(는) 유효한 PNG 이미지 파일이 아닙니다</string>
     <string name="custom_icon_error_security">보안 검증 실패: %s</string>
     <string name="custom_icon_requirement_tip">아이콘 팩은 512x512의 icon.png 및 tile.png를 포함하는 ZIP 파일이어야 합니다.</string>
+    <string name="settings_search_hint">설정 검색</string>
+    <string name="settings_search_clear">검색 지우기</string>
+    <string name="settings_search_results">검색 결과 (%1$d)</string>
+    <string name="settings_search_empty">일치하는 설정이 없습니다</string>
+    <string name="settings_search_retry">다른 키워드를 입력해 보세요</string>
 </resources>
 

@@ -576,5 +576,10 @@
     <string name="custom_icon_error_not_png">%s не є коректним зображенням PNG</string>
     <string name="custom_icon_error_security">Помилка перевірки безпеки: %s</string>
     <string name="custom_icon_requirement_tip">Набір іконок має бути ZIP-архівом, що містить icon.png та tile.png розміром 512x512.</string>
+    <string name="settings_search_hint">Пошук налаштувань</string>
+    <string name="settings_search_clear">Очистити пошук</string>
+    <string name="settings_search_results">Результати (%1$d)</string>
+    <string name="settings_search_empty">Відповідних налаштувань немає</string>
+    <string name="settings_search_retry">Спробуйте інше слово</string>
 </resources>
 

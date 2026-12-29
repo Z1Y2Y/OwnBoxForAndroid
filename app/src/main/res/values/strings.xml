@@ -2470,4 +2470,9 @@
     <string name="connection_test_retry_fail_percent_hint">When more than 5 nodes fail and their share is above this value, the network is treated as down and nothing is retried; 0 or 100 = no cap</string>
     <string name="connection_test_retry_scope_note">Only occasional errors such as timeouts and dropped connections are retried; certificate, authentication and similar errors are not</string>
     <string name="ua_preset_custom">Custom</string>
+    <string name="settings_search_hint">Search settings</string>
+    <string name="settings_search_clear">Clear search</string>
+    <string name="settings_search_results">Results (%1$d)</string>
+    <string name="settings_search_empty">No matching settings</string>
+    <string name="settings_search_retry">Try another keyword</string>
 </resources>

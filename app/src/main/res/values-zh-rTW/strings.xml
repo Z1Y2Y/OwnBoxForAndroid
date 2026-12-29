@@ -1117,4 +1117,9 @@
     <string name="connection_test_retry_fail_percent_hint">失敗超過 5 個且佔比超過此值時視為網路異常，不重試；0 或 100 = 不限</string>
     <string name="connection_test_retry_scope_note">只重試逾時、斷流等偶發錯誤，憑證/認證等錯誤不重試</string>
     <string name="ua_preset_custom">自訂</string>
+    <string name="settings_search_hint">搜尋設定</string>
+    <string name="settings_search_clear">清除搜尋</string>
+    <string name="settings_search_results">搜尋結果（%1$d）</string>
+    <string name="settings_search_empty">找不到相關設定</string>
+    <string name="settings_search_retry">試試其他關鍵字</string>
 </resources>

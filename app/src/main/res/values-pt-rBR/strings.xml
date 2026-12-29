@@ -77,5 +77,10 @@
     <string name="custom_icon_error_not_png">%s não é uma imagem PNG válida</string>
     <string name="custom_icon_error_security">Falha na verificação de segurança: %s</string>
     <string name="custom_icon_requirement_tip">O pacote deve ser um arquivo ZIP contendo icon.png e tile.png de 512x512.</string>
+    <string name="settings_search_hint">Pesquisar configurações</string>
+    <string name="settings_search_clear">Limpar pesquisa</string>
+    <string name="settings_search_results">Resultados (%1$d)</string>
+    <string name="settings_search_empty">Nenhuma configuração encontrada</string>
+    <string name="settings_search_retry">Tente outra palavra-chave</string>
 </resources>
 

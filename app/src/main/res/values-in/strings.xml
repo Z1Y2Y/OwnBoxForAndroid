@@ -258,5 +258,10 @@
     <string name="custom_icon_error_not_png">%s is not a valid PNG image</string>
     <string name="custom_icon_error_security">Security verification failed: %s</string>
     <string name="custom_icon_requirement_tip">Icon pack must be a ZIP archive containing 512x512 icon.png and tile.png.</string>
+    <string name="settings_search_hint">Cari pengaturan</string>
+    <string name="settings_search_clear">Hapus pencarian</string>
+    <string name="settings_search_results">Hasil (%1$d)</string>
+    <string name="settings_search_empty">Tidak ada pengaturan yang cocok</string>
+    <string name="settings_search_retry">Coba kata kunci lain</string>
 </resources>
 

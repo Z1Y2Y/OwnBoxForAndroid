@@ -637,5 +637,10 @@
     <string name="custom_icon_error_not_png">%s は有効な PNG 画像ファイルではありません</string>
     <string name="custom_icon_error_security">セキュリティ検証に失敗しました：%s</string>
     <string name="custom_icon_requirement_tip">アイコンパックは 512x512 の icon.png と tile.png を含む ZIP アーカイブである必要があります。</string>
+    <string name="settings_search_hint">設定を検索</string>
+    <string name="settings_search_clear">検索をクリア</string>
+    <string name="settings_search_results">検索結果（%1$d）</string>
+    <string name="settings_search_empty">一致する設定がありません</string>
+    <string name="settings_search_retry">別のキーワードをお試しください</string>
 </resources>
 

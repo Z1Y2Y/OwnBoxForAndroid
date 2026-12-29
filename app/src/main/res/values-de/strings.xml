@@ -92,5 +92,10 @@
     <string name="custom_icon_error_not_png">%s ist keine gültige PNG-Datei</string>
     <string name="custom_icon_error_security">Sicherheitsprüfung fehlgeschlagen: %s</string>
     <string name="custom_icon_requirement_tip">Das Symbolpaket muss ein ZIP-Archiv sein, das icon.png und tile.png in 512x512 enthält.</string>
+    <string name="settings_search_hint">Einstellungen durchsuchen</string>
+    <string name="settings_search_clear">Suche löschen</string>
+    <string name="settings_search_results">Ergebnisse (%1$d)</string>
+    <string name="settings_search_empty">Keine passenden Einstellungen</string>
+    <string name="settings_search_retry">Anderen Suchbegriff versuchen</string>
 </resources>
 

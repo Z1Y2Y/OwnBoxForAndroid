@@ -427,5 +427,10 @@
     <string name="custom_icon_error_not_png">%s is not a valid PNG image</string>
     <string name="custom_icon_error_security">Security verification failed: %s</string>
     <string name="custom_icon_requirement_tip">Icon pack must be a ZIP archive containing 512x512 icon.png and tile.png.</string>
+    <string name="settings_search_hint">Søk i innstillinger</string>
+    <string name="settings_search_clear">Tøm søk</string>
+    <string name="settings_search_results">Resultater (%1$d)</string>
+    <string name="settings_search_empty">Ingen samsvarende innstillinger</string>
+    <string name="settings_search_retry">Prøv et annet søkeord</string>
 </resources>
 

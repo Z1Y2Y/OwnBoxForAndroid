@@ -2391,4 +2391,9 @@
     <string name="connection_test_retry_fail_percent_hint">失败超过 5 个且占比超过此值时视为网络异常，不重试；0 或 100 = 不限</string>
     <string name="connection_test_retry_scope_note">只重试超时、断流等偶发错误，证书/认证等错误不重试</string>
     <string name="ua_preset_custom">自定义</string>
+    <string name="settings_search_hint">搜索设置</string>
+    <string name="settings_search_clear">清空搜索</string>
+    <string name="settings_search_results">搜索结果（%1$d）</string>
+    <string name="settings_search_empty">没有找到相关设置</string>
+    <string name="settings_search_retry">试试其他关键词</string>
 </resources>
