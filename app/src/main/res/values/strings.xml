@@ -2451,6 +2451,10 @@
     <string name="route_node_failed_notification_title">Route node connection failed</string>
     <string name="route_node_failed_notification_text">%1$d route rule(s) point at an unreachable node. Tap to review.</string>
     <string name="route_node_error_timeout">Connection timed out</string>
+    <string name="main_node_failed_notification_title">Current node %1$s is unavailable</string>
+    <string name="main_node_failed_notification_text">3 checks in a row failed while the direct network works. Tap to open the app and switch nodes.</string>
+    <string name="route_node_flap_notification_title">Node %1$s is unstable (dropped %2$d times in 30 minutes)</string>
+    <string name="route_node_flap_notification_text">Informational only: nodes and rules are not changed automatically. Tap to open the app and decide.</string>
     <string name="route_node_health_toggle">Route node alerts</string>
     <string name="route_node_health_label">Alerts</string>
     <string name="route_node_health_turned_on">Route node alerts turned on</string>

@@ -2372,6 +2372,10 @@
     <string name="route_node_failed_notification_title">路由节点连接失败</string>
     <string name="route_node_failed_notification_text">%1$d 条路由规则的节点无法连接，点击查看</string>
     <string name="route_node_error_timeout">连接超时</string>
+    <string name="main_node_failed_notification_title">当前节点 %1$s 不可用</string>
+    <string name="main_node_failed_notification_text">连续 3 次检测失败，直连网络正常。点按打开 App 切换节点。</string>
+    <string name="route_node_flap_notification_title">节点 %1$s 不稳定（30 分钟内反复中断 %2$d 次）</string>
+    <string name="route_node_flap_notification_text">仅提示：不会自动切换节点或修改规则，点按打开 App 自行处理。</string>
     <string name="route_node_health_toggle">路由节点提醒</string>
     <string name="route_node_health_label">提醒</string>
     <string name="route_node_health_turned_on">已开启路由节点提醒</string>

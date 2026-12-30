@@ -26,13 +26,19 @@ import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import io.nekohasekai.sagernet.ui.MainActivity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -341,7 +347,7 @@ internal class RouteNodeTrafficWatch(
     fun isStalled(id: Long, now: Long): Boolean = isStalled(id, now, stallMs)
 
     /**
-     * 按档位传入卡顿窗口（路由节点亮屏快档 15 秒）。
+     * 按档位传入卡顿窗口（路由节点亮屏快档 15 秒；补丁 56 主节点亮屏快档 10 秒）。
      * “最近还在发”的窗口取 [routeNodeStallRecentTxMs]，避免流量循环 6~15 秒一 tick 时漏判。
      */
     @Synchronized
@@ -351,6 +357,21 @@ internal class RouteNodeTrafficWatch(
             now - e.stallStartAt >= windowMs &&
             e.txSinceRx >= stallTxBytes &&
             now - e.lastTxAt <= routeNodeStallRecentTxMs(windowMs)
+    }
+
+    /** 补丁 56：[since] 之后是否有过回包（探测/观望期间真实流量回来 = 节点是好的）。 */
+    @Synchronized
+    fun hadRxSince(id: Long, since: Long): Boolean {
+        val e = entries[id] ?: return false
+        return e.lastRxAt > 0L && e.lastRxAt >= since
+    }
+
+    /** 补丁 56：只清某一个节点的卡顿账（测通 / 切到该节点时）。 */
+    @Synchronized
+    fun resetStall(id: Long) {
+        val e = entries[id] ?: return
+        e.stallStartAt = 0L
+        e.txSinceRx = 0L
     }
 
     @Synchronized
@@ -523,6 +544,235 @@ internal fun routeRuleNodeTier(interactive: Boolean, hadTrafficWithinActiveWindo
         notifyGraceMs = ROUTE_NODE_NOTIFY_GRACE_MS,
     )
 
+// ---------------------------------------------------------------------------------------------
+// 补丁 56：当前主节点失效提醒 + 路由节点亮屏快档
+//
+// 以前只盯“被启用路由规则引用的单节点”；当前正在用的主节点（DataStore.selectedProxy，
+// 策略组则是组里实际承载流量的叶子节点）只当“对照”，它挂了被当成本机网络问题，用户收不到
+// 任何提醒。现在主节点也在流量循环里记账：
+//  - 亮屏快档：有 tx 没 rx（≥8KB）持续 10 秒 → 立即测，+5 秒、+10 秒复测，三次都失败且
+//    直连检测通过才提醒（约 25 秒）；切换节点 / 换网络后 15 秒内不判；
+//  - 熄屏：沿用 30 秒卡顿、15 秒 + 45 秒复测；
+//  - 网络闸门不依赖主节点本身：底层网络 VALIDATED 且直连（绕过代理的受保护 socket）可达；
+//    直连不通 = 本机网络问题，不提醒；
+//  - 时好时坏的节点：任何一次测通都清零“连续 3 次失败”的确认；测通后冷却（亮屏 2 分钟、
+//    熄屏 10 分钟）才允许再次因卡顿探测；提醒后沿用 10/20/40 分钟退避，提醒仍挂着时不重复响。
+// 路由节点：亮屏且该节点 60 秒内有过流量 → 15 秒卡顿窗口、+5 秒/+10 秒复测（约 30 秒）；
+// 否则沿用 30 秒、15 秒 + 45 秒。
+// 没有任何新的定时轮询：只在已有流量循环里判断，异常时才探测。
+// ---------------------------------------------------------------------------------------------
+
+/** 补丁 56：主节点亮屏快档的卡顿窗口。 */
+internal const val MAIN_NODE_FAST_STALL_MS = 10_000L
+
+/** 补丁 56：主节点亮屏时测通后的冷却。 */
+internal const val MAIN_NODE_FAST_OK_COOLDOWN_MS = 2 * 60_000L
+
+/** 补丁 56：主节点快档确认失败后的观望期（三次探测 + 直连检测已经确认过，不再等 30 秒）。 */
+internal const val MAIN_NODE_FAST_NOTIFY_GRACE_MS = 5_000L
+
+/** 补丁 56：直连检测每个目标的超时。 */
+internal const val MAIN_NODE_DIRECT_TIMEOUT_MS = 3_000
+
+/**
+ * 补丁 56：主节点用哪一档。亮屏 → 10 秒卡顿、+5/+10 秒复测、测通后冷却 2 分钟、观望 5 秒；
+ * 熄屏 → 30 秒、15 + 45 秒、冷却 10 分钟、观望 30 秒。纯函数，便于单元测试。
+ */
+internal fun mainNodeTier(interactive: Boolean): RouteNodeProbeTier =
+    if (interactive) RouteNodeProbeTier(
+        fast = true,
+        stallMs = MAIN_NODE_FAST_STALL_MS,
+        confirmDelaysMs = ROUTE_NODE_FAST_CONFIRM_DELAYS_MS,
+        okCooldownMs = MAIN_NODE_FAST_OK_COOLDOWN_MS,
+        notifyGraceMs = MAIN_NODE_FAST_NOTIFY_GRACE_MS,
+    ) else RouteNodeProbeTier(
+        fast = false,
+        stallMs = ROUTE_NODE_STALL_MS,
+        confirmDelaysMs = ROUTE_NODE_SLOW_CONFIRM_DELAYS_MS,
+        okCooldownMs = ROUTE_NODE_AFTER_OK_COOLDOWN_MS,
+        notifyGraceMs = ROUTE_NODE_NOTIFY_GRACE_MS,
+    )
+
+/**
+ * 补丁 56：当前主节点实际承载流量的叶子节点。
+ *  - 普通节点：就是选中的节点；
+ *  - 策略组：组里实际承载流量的节点（[io.nekohasekai.sagernet.bg.ActiveOutboundTracker.activeLeafProfileId]）；
+ *    还没上报 → null（不猜组员，免得盯错节点）。
+ * 纯函数，便于单元测试。
+ */
+internal fun mainNodeLeafProfileId(
+    selectedProfileId: Long,
+    selectedIsGroup: Boolean,
+    activeLeafProfileId: Long,
+): Long? {
+    if (selectedProfileId <= 0L) return null
+    if (!selectedIsGroup) return selectedProfileId
+    return activeLeafProfileId.takeIf { it > 0L && it != selectedProfileId }
+}
+
+/**
+ * 补丁 56：主节点的网络闸门，不依赖主节点本身：底层网络被系统验证 且 直连检测通过才算网络正常。
+ * @return true = 本机网络问题，不算节点失败、不提醒。纯函数，便于单元测试。
+ */
+internal fun isMainNodeNetworkIssue(underlyingValidated: Boolean, directOk: Boolean): Boolean =
+    !(underlyingValidated && directOk)
+
+/** 补丁 56：切换节点 / 换网络后的稳定期内不判。纯函数，便于单元测试。 */
+internal fun isMainNodeSettling(now: Long, epochBeganAt: Long, leafChangedAt: Long): Boolean =
+    (epochBeganAt > 0L && now - epochBeganAt in 0 until ROUTE_NODE_EPOCH_SETTLE_MS) ||
+        (leafChangedAt > 0L && now - leafChangedAt in 0 until ROUTE_NODE_EPOCH_SETTLE_MS)
+
+/**
+ * 补丁 56：主节点这一次 tick 该不该发起探测。纯函数，便于单元测试。
+ * @param nextAllowedAt 冷却（测通后）/ 退避（确认失败后）/ 网络问题后 1 分钟 到期时间
+ */
+internal fun shouldProbeMainNode(
+    stalled: Boolean,
+    settling: Boolean,
+    now: Long,
+    nextAllowedAt: Long,
+    probeRunning: Boolean,
+): Boolean = stalled && !settling && !probeRunning && now >= nextAllowedAt
+
+/**
+ * 补丁 56：一串确认探测的结论：只有全部失败才算失败。任何一次测通 = 连续失败计数清零、
+ * 本轮判可用（时好时坏的节点通过一次就不提醒）。空列表按“没测”处理，返回 false。
+ * 纯函数，便于单元测试。
+ */
+internal fun isRouteNodeConfirmedFailure(attemptsOk: List<Boolean>): Boolean =
+    attemptsOk.isNotEmpty() && attemptsOk.none { it }
+
+/**
+ * 补丁 56：探测结束后下一次允许探测的时间。
+ *  - 测通：+ 档位冷却（主节点亮屏 2 分钟 / 其余 10 分钟），连续失败计数清零；
+ *  - 确认失败：+ 退避 10/20/40 分钟（按连续失败次数）；
+ *  - 网络问题：+ 1 分钟。
+ * @return Pair(下次允许时间, 新的连续失败次数)。纯函数，便于单元测试。
+ */
+internal fun routeNodeNextProbeAfter(
+    doneAt: Long,
+    ok: Boolean,
+    networkIssue: Boolean,
+    previousConsecutiveFailures: Int,
+    tier: RouteNodeProbeTier,
+): Pair<Long, Int> = when {
+    ok -> (doneAt + tier.okCooldownMs) to 0
+    networkIssue -> (doneAt + 60_000L) to previousConsecutiveFailures
+    else -> {
+        val n = previousConsecutiveFailures + 1
+        (doneAt + routeNodeBackoffMs(n)) to n
+    }
+}
+
+/**
+ * 补丁 56：主节点确认失败后要不要发通知：提醒还挂在通知栏上就不重复响；
+ * 再次提醒只会发生在退避到期后的重新确认失败（探测本身被退避挡住）。纯函数，便于单元测试。
+ */
+internal fun shouldNotifyMainNode(alertStillShown: Boolean, sameNodeStillFailing: Boolean): Boolean =
+    sameNodeStillFailing && !alertStillShown
+
+
+/**
+ * 补丁 56：节点“反复中断”（flapping）提示。
+ *
+ * 同一个节点（主节点或路由节点）30 分钟内 3 次以上“确认失败 → 恢复”，就不再一次次发失败提醒，
+ * 而是发**一条**纯提示“节点 X 不稳定（30 分钟内反复中断 N 次）”，每个节点 2 小时最多一次。
+ * 只提示，不自动换节点、不改规则，由用户自己决定。2 小时窗口内该节点的普通失败提醒一律压下，
+ * 除非它持续失败满 10 分钟（窗口内只再提醒这一次）。
+ */
+internal const val ROUTE_NODE_FLAP_WINDOW_MS = 30 * 60_000L
+internal const val ROUTE_NODE_FLAP_MIN_RECOVERIES = 3
+internal const val ROUTE_NODE_FLAP_NOTICE_INTERVAL_MS = 2 * 60 * 60_000L
+internal const val ROUTE_NODE_FLAP_CONTINUOUS_FAIL_MS = 10 * 60_000L
+
+internal sealed class RouteNodeAlertDecision {
+    /** 正常发失败提醒。 */
+    object Normal : RouteNodeAlertDecision()
+
+    /** 改发一条“不稳定”提示（count = 30 分钟内的中断次数）。 */
+    data class FlapNotice(val count: Int) : RouteNodeAlertDecision()
+
+    /** 2 小时提示窗口内，压下普通失败提醒。 */
+    object Suppress : RouteNodeAlertDecision()
+}
+
+/** 补丁 56：按节点记“确认失败 / 恢复”的纯内存账（只在 :bg 里用）。纯逻辑，便于单元测试。 */
+internal class RouteNodeFlapTracker {
+    private val recoveries = HashMap<Long, ArrayDeque<Long>>()
+    private val failedSince = HashMap<Long, Long>()
+    private val noticeAt = HashMap<Long, Long>()
+    private val continuousAlerted = HashSet<Long>()
+
+    /** 确认失败（不论是否真的发了提醒）。持续失败从第一次确认算起。 */
+    @Synchronized
+    fun onConfirmedFailure(id: Long, now: Long) {
+        if (id > 0L && id !in failedSince) failedSince[id] = now
+    }
+
+    /** 确认失败过的节点恢复了：记一次“中断”。没确认失败过的恢复不算。 */
+    @Synchronized
+    fun onRecovered(id: Long, now: Long) {
+        if (failedSince.remove(id) == null) return
+        val list = recoveries.getOrPut(id) { ArrayDeque() }
+        list.addLast(now)
+        prune(list, now)
+    }
+
+    /** 换节点 / 停服务 / 换网络：持续失败的计时作废，但不算一次恢复。 */
+    @Synchronized
+    fun forgetFailure(id: Long) {
+        failedSince.remove(id)
+    }
+
+    @Synchronized
+    fun forgetAllFailures() = failedSince.clear()
+
+    @Synchronized
+    fun recoveriesWithin(id: Long, now: Long): Int {
+        val list = recoveries[id] ?: return 0
+        prune(list, now)
+        return list.size
+    }
+
+    /** 该节点确认失败、准备提醒时调用一次，决定发什么。 */
+    @Synchronized
+    fun decide(id: Long, now: Long): RouteNodeAlertDecision {
+        val notice = noticeAt[id]
+        if (notice != null && now - notice in 0 until ROUTE_NODE_FLAP_NOTICE_INTERVAL_MS) {
+            val since = failedSince[id]
+            if (since != null && now - since >= ROUTE_NODE_FLAP_CONTINUOUS_FAIL_MS && id !in continuousAlerted) {
+                continuousAlerted.add(id)
+                return RouteNodeAlertDecision.Normal
+            }
+            return RouteNodeAlertDecision.Suppress
+        }
+        if (notice != null) {
+            noticeAt.remove(id)
+            continuousAlerted.remove(id)
+        }
+        val n = recoveriesWithin(id, now)
+        if (n >= ROUTE_NODE_FLAP_MIN_RECOVERIES) {
+            noticeAt[id] = now
+            continuousAlerted.remove(id)
+            return RouteNodeAlertDecision.FlapNotice(n)
+        }
+        return RouteNodeAlertDecision.Normal
+    }
+
+    @Synchronized
+    fun clear() {
+        recoveries.clear()
+        failedSince.clear()
+        noticeAt.clear()
+        continuousAlerted.clear()
+    }
+
+    private fun prune(list: ArrayDeque<Long>, now: Long) {
+        while (list.isNotEmpty() && now - list.first() > ROUTE_NODE_FLAP_WINDOW_MS) list.removeFirst()
+    }
+}
+
+
 object RouteNodeHealth {
 
     /**
@@ -543,6 +793,22 @@ object RouteNodeHealth {
     const val SCREEN_ON_MIN_INTERVAL_MS = 10 * 60_000L
 
     private const val NOTIFICATION_ID = 0x524F5554 // "ROUT"
+
+    /** 补丁 56：主节点失效提醒（与路由节点提醒分开，互不覆盖）。 */
+    private const val MAIN_NOTIFICATION_ID = 0x4D41494E // "MAIN"
+
+    /** 补丁 56：“节点不稳定”提示（按节点 tag 区分）。 */
+    private const val FLAP_NOTIFICATION_ID = 0x464C4150 // "FLAP"
+    private const val LAST_MAIN_NOTIFY_KEY = "route_node_health_last_main_notify"
+
+    /** 补丁 56：直连检测目标（国内可直连的 204 页面 + 公共 DNS 的 TCP 53）。 */
+    private val DIRECT_204_URLS = listOf(
+        "http://connect.rom.miui.com/generate_204",
+        "http://connectivitycheck.platform.hicloud.com/generate_204",
+        "http://wifi.vivo.com.cn/generate_204",
+        "http://www.google.cn/generate_204",
+    )
+    private val DIRECT_TCP_TARGETS = listOf("223.5.5.5" to 53, "119.29.29.29" to 53)
     private const val PROBE_CONCURRENCY = 2
     private const val MAX_PROBE_TARGETS = 10
     private const val RESULT_KEY_PREFIX = "route_node_health_"
@@ -592,6 +858,9 @@ object RouteNodeHealth {
 
     /** 补丁 34：只在 :bg 里有数据的收发字节账。 */
     private val trafficWatch = RouteNodeTrafficWatch()
+
+    /** 补丁 56：反复中断（flapping）账，主节点与路由节点共用（按节点 id）。 */
+    private val flapTracker = RouteNodeFlapTracker()
 
     /** 各节点下次允许后台再测的时间（退避 / 正常后的冷却）。 */
     private val nextProbeAllowedAt = ConcurrentHashMap<Long, Long>()
@@ -901,6 +1170,15 @@ object RouteNodeHealth {
                         }
                         results[id] = outcome
                         persist(outcome)
+                        // 补丁 56：反复中断账
+                        val prevState = previous[id]
+                        if (outcome.state == RouteNodeState.FAILED) {
+                            flapTracker.onConfirmedFailure(id, System.currentTimeMillis())
+                        } else if (outcome.state == RouteNodeState.AVAILABLE &&
+                            prevState?.state == RouteNodeState.FAILED
+                        ) {
+                            flapTracker.onRecovered(id, System.currentTimeMillis())
+                        }
                         // 补丁 34：后台探测的退避 / 冷却
                         if (notifyWhenFailing) {
                             val doneAt = System.currentTimeMillis()
@@ -992,7 +1270,10 @@ object RouteNodeHealth {
         trafficWatch.update(now, trafficTotals)
         if (now - lastLoopDecisionAt < LOOP_DECISION_MIN_MS) return
         lastLoopDecisionAt = now
-        if (!isEnabled()) return
+        if (!isEnabled()) {
+            if (mainFailedId > 0L) clearMainAlert("disabled")
+            return
+        }
 
         val refreshEvery = if (interactive) TARGETS_REFRESH_SCREEN_ON_MS else TARGETS_REFRESH_SCREEN_OFF_MS
         // 没有路由规则时 targetIds 恒为空，以前每 5 秒都读一次库；改成按刷新间隔读
@@ -1001,6 +1282,11 @@ object RouteNodeHealth {
             refreshTargets()
             return
         }
+
+        // 补丁 56：当前主节点（与路由节点互不影响）
+        runCatching { onMainNodeTick(now, interactive) }
+            .onFailure { Logs.w("RouteNodeHealth: main node tick failed", it) }
+
         val monitored = targetIds.toSet()
         if (monitored.isEmpty()) return
 
@@ -1051,6 +1337,337 @@ object RouteNodeHealth {
         )
     }
 
+    // ------------------------------------------------------------------ 补丁 56：当前主节点
+
+    /** 选中的出站（DataStore.selectedProxy）及它是否策略组；refreshTargets 时读库更新。 */
+    @Volatile
+    private var mainSelectedId = 0L
+
+    @Volatile
+    private var mainSelectedIsGroup = false
+
+    /** 当前被盯的主节点叶子 id，以及它变化的时间（切换节点后 15 秒内不判）。 */
+    @Volatile
+    private var mainLeafId = 0L
+
+    @Volatile
+    private var mainLeafChangedAt = 0L
+
+    /** 已确认失败（已经或即将提醒）的主节点 id；0 = 没有。 */
+    @Volatile
+    private var mainFailedId = 0L
+
+    @Volatile
+    private var mainNextProbeAllowedAt = 0L
+
+    @Volatile
+    private var mainConsecutiveFailures = 0
+
+    private val mainProbeRunning = AtomicBoolean(false)
+
+    /** 切换节点 / 换网络 / 停服务时前进，作废进行中的探测和待发通知。 */
+    private val mainToken = AtomicLong(0L)
+
+    private fun onMainNodeTick(now: Long, interactive: Boolean) {
+        val selected = runCatching { DataStore.selectedProxy }.getOrDefault(0L)
+        if (selected != mainSelectedId) {
+            // 选中的出站换了：组/非组未知前先按普通节点处理，下一次 refreshTargets 读库纠正
+            mainSelectedId = selected
+            mainSelectedIsGroup = false
+            lastTargetsRefreshAt = 0L
+        }
+        val leaf = mainNodeLeafProfileId(
+            selectedProfileId = selected,
+            selectedIsGroup = mainSelectedIsGroup,
+            activeLeafProfileId = io.nekohasekai.sagernet.bg.ActiveOutboundTracker.activeLeafProfileId,
+        ) ?: 0L
+        if (leaf != mainLeafId) {
+            Logs.d("RouteNodeHealth: main node $mainLeafId -> $leaf")
+            mainLeafId = leaf
+            mainLeafChangedAt = now
+            mainToken.incrementAndGet()
+            mainNextProbeAllowedAt = 0L
+            mainConsecutiveFailures = 0
+            if (leaf > 0L) trafficWatch.resetStall(leaf)
+            // 用户换了节点：旧节点的提醒撤掉
+            if (mainFailedId > 0L) clearMainAlert("switched")
+        }
+        if (leaf <= 0L) return
+
+        // 失败过的主节点又有正常回包：判恢复、撤通知
+        if (mainFailedId == leaf && trafficWatch.hadRxWithin(leaf, now, LOOP_DECISION_MIN_MS * 2)) {
+            mainConsecutiveFailures = 0
+            mainNextProbeAllowedAt = 0L
+            clearMainAlert("recovered", recovered = true)
+        }
+
+        val tier = mainNodeTier(interactive)
+        val go = shouldProbeMainNode(
+            stalled = trafficWatch.isStalled(leaf, now, tier.stallMs),
+            settling = isMainNodeSettling(now, epochBeganAt, mainLeafChangedAt),
+            now = now,
+            nextAllowedAt = mainNextProbeAllowedAt,
+            probeRunning = mainProbeRunning.get(),
+        )
+        if (!go || isOffline()) return
+        Logs.d("RouteNodeHealth: main node $leaf stalled (tier fast=${tier.fast}), probe")
+        probeMainNode(leaf, tier, mainToken.get())
+    }
+
+    private fun probeMainNode(leafId: Long, tier: RouteNodeProbeTier, token: Long) {
+        if (!mainProbeRunning.compareAndSet(false, true)) return
+        runOnDefaultDispatcher {
+            try {
+                val profile = runCatching { ProfileManager.getProfile(leafId) }.getOrNull()
+                    ?: return@runOnDefaultDispatcher
+                if (profile.type == ProxyEntity.TYPE_BALANCER) return@runOnDefaultDispatcher
+                fun current() = token == mainToken.get() &&
+                    DataStore.serviceState == BaseService.State.Connected && isEnabled()
+                val timeout = routeNodeProbeTimeoutMs(DataStore.connectionTestTimeout, background = true)
+                val startedAt = System.currentTimeMillis()
+                val attempts = ArrayList<Boolean>(3)
+                attempts.add(probeOne(profile, timeout).state == RouteNodeState.AVAILABLE)
+                var aborted = false
+                for (wait in tier.confirmDelaysMs) {
+                    // 任何一次测通都清零确认（时好时坏的节点通过一次就不提醒）
+                    if (attempts.last()) break
+                    if (!current()) { aborted = true; break }
+                    delay(wait)
+                    if (!current() || isOffline()) { aborted = true; break }
+                    // 真实流量回来了 = 节点是好的
+                    if (trafficWatch.hadRxSince(leafId, startedAt)) { attempts.add(true); break }
+                    attempts.add(probeOne(profile, timeout).state == RouteNodeState.AVAILABLE)
+                }
+                if (aborted || !current()) return@runOnDefaultDispatcher
+                val failed = isRouteNodeConfirmedFailure(attempts) &&
+                    attempts.size == tier.confirmDelaysMs.size + 1
+                var networkIssue = false
+                var validated = true
+                var direct = true
+                if (failed) {
+                    validated = underlyingNetworkValidated()
+                    direct = if (validated) directReachable() else false
+                    networkIssue = isMainNodeNetworkIssue(validated, direct)
+                }
+                if (!current()) return@runOnDefaultDispatcher
+                val doneAt = System.currentTimeMillis()
+                val ok = !failed
+                val (next, n) = routeNodeNextProbeAfter(
+                    doneAt = doneAt,
+                    ok = ok,
+                    networkIssue = networkIssue,
+                    previousConsecutiveFailures = mainConsecutiveFailures,
+                    tier = tier,
+                )
+                mainNextProbeAllowedAt = next
+                mainConsecutiveFailures = n
+                trafficWatch.resetStall(leafId)
+                Logs.d(
+                    "RouteNodeHealth: main node $leafId (${profile.displayName()}) attempts=$attempts " +
+                        "validated=$validated direct=$direct networkIssue=$networkIssue " +
+                        "nextIn=${next - doneAt}ms failures=$n"
+                )
+                when {
+                    ok -> if (mainFailedId == leafId) clearMainAlert("probe ok", recovered = true)
+                    networkIssue -> Unit
+                    else -> {
+                        mainFailedId = leafId
+                        flapTracker.onConfirmedFailure(leafId, doneAt)
+                        val ctx = runCatching { SagerNet.application }.getOrNull()
+                        if (ctx != null) {
+                            scheduleMainNotification(ctx, leafId, profile.displayName(), tier.notifyGraceMs, token)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logs.w("RouteNodeHealth: main node probe failed", e)
+            } finally {
+                mainProbeRunning.set(false)
+            }
+        }
+    }
+
+    private fun scheduleMainNotification(
+        context: Context,
+        leafId: Long,
+        name: String,
+        graceMs: Long,
+        token: Long,
+    ) {
+        val armedAt = System.currentTimeMillis()
+        runOnDefaultDispatcher {
+            if (graceMs > 0L) delay(graceMs)
+            runCatching {
+                if (token != mainToken.get() || mainFailedId != leafId) return@runCatching
+                if (DataStore.serviceState != BaseService.State.Connected || !isEnabled()) return@runCatching
+                // 观望期里真实流量回来了：假死，不打扰
+                if (trafficWatch.hadRxSince(leafId, armedAt)) {
+                    clearMainAlert("traffic during grace", recovered = true)
+                    return@runCatching
+                }
+                if (!canPostNotifications(context)) {
+                    Logs.w("RouteNodeHealth: POST_NOTIFICATIONS not granted, main node alert kept silent")
+                    return@runCatching
+                }
+                // 提醒还挂着就不重复响；再次提醒只在退避到期后的重新确认失败
+                if (!shouldNotifyMainNode(isMainAlertShown(context), mainFailedId == leafId)) return@runCatching
+                // 补丁 56：反复中断的节点改发一条“不稳定”提示；提示窗口内压下普通提醒
+                when (val d = flapTracker.decide(leafId, System.currentTimeMillis())) {
+                    RouteNodeAlertDecision.Suppress -> {
+                        Logs.d("RouteNodeHealth: main node $leafId flapping, normal alert suppressed")
+                        return@runCatching
+                    }
+                    is RouteNodeAlertDecision.FlapNotice -> {
+                        postFlapNotice(context, leafId, d.count)
+                        return@runCatching
+                    }
+                    RouteNodeAlertDecision.Normal -> Unit
+                }
+                runCatching { DataStore.configurationStore.putString(LAST_MAIN_NOTIFY_KEY, "main:$leafId|$armedAt") }
+                notifyMainFailure(context, name)
+            }.onFailure { Logs.w("RouteNodeHealth: main node notify failed", it) }
+        }
+    }
+
+    private fun isMainAlertShown(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val manager = ContextCompat.getSystemService(context, NotificationManager::class.java)
+            if (manager != null) {
+                return runCatching {
+                    manager.activeNotifications.any { it.id == MAIN_NOTIFICATION_ID }
+                }.getOrDefault(false)
+            }
+        }
+        // 低版本拿不到通知栏状态：按“已发过同一节点”去重
+        val raw = runCatching { DataStore.configurationStore.getString(LAST_MAIN_NOTIFY_KEY) }.getOrNull()
+        return raw?.startsWith("main:$mainFailedId|") == true
+    }
+
+    private fun notifyMainFailure(context: Context, name: String) {
+        ensureChannel(context)
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_baseline_warning_24)
+            .setContentTitle(context.getString(R.string.main_node_failed_notification_title, name))
+            .setContentText(context.getString(R.string.main_node_failed_notification_text))
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText(context.getString(R.string.main_node_failed_notification_text))
+            )
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(mainPendingIntent(context))
+            .build()
+        NotificationManagerCompat.from(context).notify(MAIN_NOTIFICATION_ID, notification)
+    }
+
+    private fun mainPendingIntent(context: Context): PendingIntent {
+        // 点进去打开 App 主界面（节点列表），方便直接换节点
+        val intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+        }
+        val immutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        return PendingIntent.getActivity(
+            context,
+            MAIN_NOTIFICATION_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or immutable
+        )
+    }
+
+    /** 撤掉主节点提醒（恢复 / 换节点 / 关闭功能 / 停服务）。 */
+    private fun clearMainAlert(reason: String, recovered: Boolean = false) {
+        val had = mainFailedId
+        mainFailedId = 0L
+        if (had > 0L) {
+            // 补丁 56：真恢复记一次“中断”；换节点/关闭/停服务只作废持续失败计时
+            if (recovered) flapTracker.onRecovered(had, System.currentTimeMillis())
+            else flapTracker.forgetFailure(had)
+        }
+        if (had > 0L) Logs.d("RouteNodeHealth: main node $had alert cleared ($reason)")
+        cancelMainNotification(null)
+    }
+
+    private fun cancelMainNotification(context: Context?) {
+        val ctx = context?.applicationContext
+            ?: runCatching { SagerNet.application }.getOrNull()
+            ?: return
+        runCatching { NotificationManagerCompat.from(ctx).cancel(MAIN_NOTIFICATION_ID) }
+        runCatching { DataStore.configurationStore.remove(LAST_MAIN_NOTIFY_KEY) }
+    }
+
+    /** 补丁 56：代理服务停止：主节点状态清空、撤提醒（服务不在跑就不再盯）。 */
+    fun onServiceStopped() {
+        mainToken.incrementAndGet()
+        mainLeafId = 0L
+        mainLeafChangedAt = 0L
+        mainNextProbeAllowedAt = 0L
+        mainConsecutiveFailures = 0
+        if (mainFailedId > 0L) clearMainAlert("service stopped")
+    }
+
+    /**
+     * 补丁 56：直连可达检测（不经过代理、不依赖主节点）：受保护、绑定物理网络的 socket，
+     * 并发请求几个国内可直连的 generate_204，或直连公共 DNS 的 TCP 53 端口，任一成功即通。
+     */
+    private suspend fun directReachable(): Boolean = withContext(Dispatchers.IO) {
+        val result = withTimeoutOrNull(MAIN_NODE_DIRECT_TIMEOUT_MS * 2L + 1_000L) {
+            coroutineScope {
+                val http = DIRECT_204_URLS.map { url -> async { runCatching { directHttp204(url) }.getOrDefault(false) } }
+                val tcp = DIRECT_TCP_TARGETS.map { (ip, port) ->
+                    async { runCatching { directTcp(ip, port) }.getOrDefault(false) }
+                }
+                (http + tcp).awaitAll().any { it }
+            }
+        }
+        result == true
+    }
+
+    private fun directSocket(): Socket {
+        val socket = Socket()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching { SagerNet.resolveActivePhysicalNetwork()?.bindSocket(socket) }
+        }
+        runCatching { DataStore.vpnService?.protect(socket) }
+        return socket
+    }
+
+    private fun directTcp(ip: String, port: Int): Boolean {
+        directSocket().use { socket ->
+            socket.connect(InetSocketAddress(InetAddress.getByName(ip), port), MAIN_NODE_DIRECT_TIMEOUT_MS)
+            return true
+        }
+    }
+
+    private fun directHttp204(url: String): Boolean {
+        val u = URL(url)
+        val host = u.host
+        val port = if (u.port > 0) u.port else 80
+        val path = u.file.ifEmpty { "/" }
+        val network = SagerNet.resolveActivePhysicalNetwork()
+        val address = runCatching { network?.getAllByName(host)?.firstOrNull() }.getOrNull()
+            ?: InetAddress.getByName(host)
+        directSocket().use { socket ->
+            socket.soTimeout = MAIN_NODE_DIRECT_TIMEOUT_MS
+            socket.connect(InetSocketAddress(address, port), MAIN_NODE_DIRECT_TIMEOUT_MS)
+            val request = "GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: Mozilla/5.0\r\n" +
+                "Connection: close\r\n\r\n"
+            socket.getOutputStream().apply {
+                write(request.toByteArray(Charsets.US_ASCII))
+                flush()
+            }
+            val statusLine = socket.getInputStream().bufferedReader(Charsets.US_ASCII).readLine() ?: return false
+            return statusLine.split(' ').getOrNull(1) == "204"
+        }
+    }
+
     /**
      * 补丁 34：换了网络 / 重新连上 VPN（epoch 前进后调用）。不全量扫：
      * 15 秒后只测 30 分钟内真用过的路由节点，卡住的账清零。
@@ -1065,6 +1682,12 @@ object RouteNodeHealth {
         epochPending.clear()
         epochPending.addAll(targetIds.filter { trafficWatch.recentlyUsed(it, now, IN_USE_WINDOW_MS) })
         lastTargetsRefreshAt = 0L
+        // 补丁 56：新网络 / 新连接：主节点的冷却、退避清零，进行中的探测作废（旧网络的结论不算）
+        mainToken.incrementAndGet()
+        mainNextProbeAllowedAt = 0L
+        mainConsecutiveFailures = 0
+        // 换网络后“持续失败”从头算（中断次数保留）
+        flapTracker.forgetAllFailures()
     }
 
     /** 读一次库更新目标节点列表（不探测）。 */
@@ -1077,6 +1700,11 @@ object RouteNodeHealth {
                 targetIds.retainAll(ids)
                 targetIds.addAll(ids)
                 syncStored(ids.mapNotNull { ProfileManager.getProfile(it) })
+                // 补丁 56：主节点是不是策略组（决定盯选中的节点还是组里实际出站的节点）
+                val selected = runCatching { DataStore.selectedProxy }.getOrDefault(0L)
+                mainSelectedId = selected
+                mainSelectedIsGroup = selected > 0L &&
+                    ProfileManager.getProfile(selected)?.type == ProxyEntity.TYPE_BALANCER
             }.onFailure { Logs.w("RouteNodeHealth: refresh targets failed", it) }
         }
     }
@@ -1091,6 +1719,7 @@ object RouteNodeHealth {
             )
             results[id] = ok
             persist(ok)
+            flapTracker.onRecovered(id, now)
             consecutiveFailures.remove(id)
             nextProbeAllowedAt[id] = now + AFTER_OK_COOLDOWN_MS
             Logs.d("RouteNodeHealth: profileId=$id recovered (traffic flowing again)")
@@ -1137,6 +1766,9 @@ object RouteNodeHealth {
             DataStore.configurationStore.remove(LAST_NOTIFY_KEY)
             DataStore.configurationStore.remove(LAST_ALERTED_KEY)
         }
+        // 补丁 56：关闭总开关同时撤掉主节点提醒（可能在另一进程，按通知 id 撤）
+        mainFailedId = 0L
+        cancelMainNotification(null)
         notifyListeners()
     }
 
@@ -1357,15 +1989,57 @@ object RouteNodeHealth {
                 }
                 if (recovered.isNotEmpty()) markRecoveredByTraffic(recovered, now)
                 if (DataStore.isRouteNodeQuiet()) return@runCatching
-                val failing = currentFailures(ProfileManager.getRules())
+                val failingAll = currentFailures(ProfileManager.getRules())
                     .filter { it.outbound in ids }
-                if (failing.isEmpty()) {
+                // 补丁 56：反复中断的节点改发一条“不稳定”提示；提示窗口内压下普通提醒
+                val failing = applyFlapDecisions(context, failingAll, now)
+                if (failingAll.isEmpty()) {
                     cancelNotification(context)
-                } else {
+                } else if (failing.isNotEmpty()) {
                     maybeNotify(context, failing)
                 }
             }.onFailure { Logs.w("RouteNodeHealth: delayed notify failed", it) }
         }
+    }
+
+    /**
+     * 补丁 56：按节点过一遍反复中断判断，返回仍应发普通失败提醒的规则。
+     * 判成“不稳定”的节点发一条纯提示通知（不自动切换、不改规则）。
+     */
+    private fun applyFlapDecisions(context: Context, failing: List<RuleEntity>, now: Long): List<RuleEntity> {
+        if (failing.isEmpty()) return failing
+        val keep = HashSet<Long>()
+        for (id in failing.map { it.outbound }.distinct()) {
+            when (val d = flapTracker.decide(id, now)) {
+                RouteNodeAlertDecision.Normal -> keep.add(id)
+                RouteNodeAlertDecision.Suppress ->
+                    Logs.d("RouteNodeHealth: node $id flapping, normal alert suppressed")
+                is RouteNodeAlertDecision.FlapNotice -> postFlapNotice(context, id, d.count)
+            }
+        }
+        return failing.filter { it.outbound in keep }
+    }
+
+    /** 补丁 56：“节点 X 不稳定（30 分钟内反复中断 N 次）”。点按打开 App，由用户自己处理。 */
+    private fun postFlapNotice(context: Context, id: Long, count: Int) {
+        if (!canPostNotifications(context)) return
+        val name = runCatching { ProfileManager.getProfile(id)?.displayName() }.getOrNull() ?: id.toString()
+        Logs.d("RouteNodeHealth: node $id ($name) flapping $count times in 30 min, post notice")
+        runCatching {
+            ensureChannel(context)
+            val text = context.getString(R.string.route_node_flap_notification_text)
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_baseline_warning_24)
+                .setContentTitle(context.getString(R.string.route_node_flap_notification_title, name, count))
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setAutoCancel(true)
+                .setContentIntent(mainPendingIntent(context))
+                .build()
+            NotificationManagerCompat.from(context).notify("flap:$id", FLAP_NOTIFICATION_ID, notification)
+        }.onFailure { Logs.w("RouteNodeHealth: flap notice failed", it) }
     }
 
     private fun maybeNotify(context: Context, failures: List<RuleEntity>, force: Boolean = false) {

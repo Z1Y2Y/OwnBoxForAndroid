@@ -1098,6 +1098,10 @@
     <string name="route_node_failed_notification_title">路由節點連線失敗</string>
     <string name="route_node_failed_notification_text">%1$d 條路由規則的節點無法連線，點擊查看</string>
     <string name="route_node_error_timeout">連線逾時</string>
+    <string name="main_node_failed_notification_title">目前節點 %1$s 無法使用</string>
+    <string name="main_node_failed_notification_text">連續 3 次檢測失敗，直連網路正常。點按開啟 App 切換節點。</string>
+    <string name="route_node_flap_notification_title">節點 %1$s 不穩定（30 分鐘內反覆中斷 %2$d 次）</string>
+    <string name="route_node_flap_notification_text">僅提示：不會自動切換節點或修改規則，點按開啟 App 自行處理。</string>
     <string name="route_node_health_toggle">路由節點提醒</string>
     <string name="route_node_health_label">提醒</string>
     <string name="route_node_health_turned_on">已開啟路由節點提醒</string>

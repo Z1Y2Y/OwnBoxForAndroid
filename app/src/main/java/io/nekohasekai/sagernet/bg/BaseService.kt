@@ -207,6 +207,8 @@ class BaseService {
             stoppingSinceElapsedMs = if (s == State.Stopping) SystemClock.elapsedRealtime() else 0L
             DataStore.serviceState = s
             runCatching { DataStore.serviceConnectedPersisted = (s == State.Connected) }
+            // 补丁 56：服务停了就不再盯主节点，撤掉主节点提醒
+            if (s == State.Stopped) runCatching { RouteNodeHealth.onServiceStopped() }
             if (s == State.Connected) {
                 // 补丁 36：路由规则变更（RouteFragment / RouteSettingsActivity 保存规则）也会
                 // reloadService() 回到 Connected。连接号和网络其实没变，旧的探测结论仍然有效：
