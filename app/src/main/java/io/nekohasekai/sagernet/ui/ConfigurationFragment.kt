@@ -4404,10 +4404,25 @@ class ConfigurationFragment @JvmOverloads constructor(
                 scheduleSort()
                 val detail = context?.getString(R.string.connection_test_retry_progress, 0, retryN)
                     ?: "0 / $retryN"
-                notification?.updateNotification(0, retryN, false, detail)
+                // Say right away that the retry phase began, instead of leaving the last
+                // round-one node on screen while round-one instances drain.
+                val preparing = context?.getString(R.string.connection_test_retry_preparing, retryN)
+                    ?: "Preparing to retry $retryN node(s)…"
+                notification?.updateNotification(0, retryN, false, "$preparing\n$detail")
                 if (dialogStatus.get() >= 1) return@runOnMainDispatcher
                 if (!isAdded) return@runOnMainDispatcher
+                binding.nowTesting.text = preparing
                 binding.progress.text = detail
+            }
+        }
+
+        // A retry test just started: show that node (as testing) before its result lands.
+        fun retryStarted(profile: ProxyEntity) {
+            runOnMainDispatcher {
+                if (dialogStatus.get() != 0) return@runOnMainDispatcher
+                if (!isAdded) return@runOnMainDispatcher
+                val context = context ?: return@runOnMainDispatcher
+                binding.nowTesting.text = profileLine(profile, context)
             }
         }
 
@@ -4727,6 +4742,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                         val urlTest = UrlTest(targetUrl, service, retryTimeout)
                         while (isActive) {
                             val profile = retryQueue.poll() ?: break
+                            profile.status = 0
+                            test.retryStarted(profile)
                             if (!runBatchUrlTest(
                                     urlTest, profile, workerId, "retry",
                                     maxAttempts = UrlTestRetryDefaults.MAX_ATTEMPTS_PER_NODE,

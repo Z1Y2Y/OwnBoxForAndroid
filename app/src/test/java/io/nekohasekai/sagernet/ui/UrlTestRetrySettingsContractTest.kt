@@ -13,7 +13,7 @@ class UrlTestRetrySettingsContractTest {
     fun retryDefaultsMatchTheSettledSpecification() {
         val defaults = stringResources("src/main/res/values/test_settings_defaults.xml")
         assertEquals("true", defaults["default_connection_test_retry_enabled"])
-        assertEquals("1", defaults["default_connection_test_retry_concurrent"])
+        assertEquals("2", defaults["default_connection_test_retry_concurrent"])
         assertEquals("10", defaults["default_connection_test_retry_max_count"])
         assertEquals("30", defaults["default_connection_test_retry_fail_percent"])
     }
@@ -191,6 +191,7 @@ class UrlTestRetrySettingsContractTest {
             "connection_test_retry_max_count",
             "connection_test_retry_fail_percent",
             "connection_test_retry_progress",
+            "connection_test_retry_preparing",
             "connection_test_retry_max_count_hint",
             "connection_test_retry_fail_percent_hint",
             "connection_test_retry_scope_note",

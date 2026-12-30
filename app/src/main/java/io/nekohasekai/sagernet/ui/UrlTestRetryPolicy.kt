@@ -1,9 +1,10 @@
 package io.nekohasekai.sagernet.ui
 
 internal object UrlTestRetryDefaults {
-    // Retry runs serially by default: a node that timed out in a busy round one usually
-    // passes when tested alone, like a single-node test.
-    const val CONCURRENT = 1
+    // Retry runs two at a time by default: TestInstance frees a concurrency slot only after its
+    // isolated box has closed, so two retry workers no longer pile up half-closed instances.
+    // A stored user value is kept as-is.
+    const val CONCURRENT = 2
     const val MAX_COUNT = 10
     const val FAIL_PERCENT = 30
 
@@ -12,7 +13,7 @@ internal object UrlTestRetryDefaults {
 
     // Pause between round one and the retry pass so a short network blip can settle.
     // Applied after round-one test instances have finished closing.
-    const val RETRY_DELAY_MS = 2000L
+    const val RETRY_DELAY_MS = 500L
 
     // Before the retry pass, wait for round-one isolated test boxes to finish tearing down
     // (sockets, plugins, resolver), polling at this interval up to this cap.
@@ -25,7 +26,7 @@ internal object UrlTestRetryDefaults {
     // Each retried node gets at most this many attempts in the retry pass; a transient failure
     // on the first attempt is tried once more after SECOND_ATTEMPT_DELAY_MS.
     const val MAX_ATTEMPTS_PER_NODE = 2
-    const val SECOND_ATTEMPT_DELAY_MS = 800L
+    const val SECOND_ATTEMPT_DELAY_MS = 300L
 }
 
 /**

@@ -2470,6 +2470,7 @@
     <string name="connection_test_retry_max_count">Max retries (0 = unlimited)</string>
     <string name="connection_test_retry_fail_percent">Failure limit % (0/100 = no cap)</string>
     <string name="connection_test_retry_progress">Retry %1$d / %2$d</string>
+    <string name="connection_test_retry_preparing">Preparing to retry %1$d node(s)…</string>
     <string name="connection_test_retry_max_count_hint">0 = unlimited; when there are more failures, only the first N are retried</string>
     <string name="connection_test_retry_fail_percent_hint">When more than 5 nodes fail and their share is above this value, the network is treated as down and nothing is retried; 0 or 100 = no cap</string>
     <string name="connection_test_retry_scope_note">Only occasional errors such as timeouts and dropped connections are retried; certificate, authentication and similar errors are not</string>

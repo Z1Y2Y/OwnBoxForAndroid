@@ -4,7 +4,7 @@
     <string name="default_connection_test_url" translatable="false">https://cp.cloudflare.com/generate_204</string>
     <string name="default_connection_test_concurrent" translatable="false">10</string>
     <string name="default_connection_test_retry_enabled" translatable="false">true</string>
-    <string name="default_connection_test_retry_concurrent" translatable="false">1</string>
+    <string name="default_connection_test_retry_concurrent" translatable="false">2</string>
     <string name="default_connection_test_retry_max_count" translatable="false">10</string>
     <string name="default_connection_test_retry_fail_percent" translatable="false">30</string>
     <string name="default_speed_test_mode" translatable="false">simple_download</string>
