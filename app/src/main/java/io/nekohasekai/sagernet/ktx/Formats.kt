@@ -175,8 +175,12 @@ suspend fun parseProxies(text: String, strict: Boolean = false): List<AbstractBe
             }
         } else if (matches("(http|https)://.*".toRegex())) {
             val parsedHttpUrl = runCatching { this.toHttpUrlOrNull() }.getOrNull()
+            // Patch 55 (upstream 4e2c061d): an http/https proxy link whose only query is ?sni=
+            // is a proxy, not a subscription URL, so it is no longer skipped in multi-line lists.
+            val hasOnlyProxyQuery = parsedHttpUrl != null &&
+                parsedHttpUrl.queryParameterNames.let { it.isEmpty() || it == setOf("sni") }
             val isLikelySubscriptionUrl = parsedHttpUrl != null &&
-                (parsedHttpUrl.encodedPath != "/" || parsedHttpUrl.querySize > 0) &&
+                (parsedHttpUrl.encodedPath != "/" || !hasOnlyProxyQuery) &&
                 parsedHttpUrl.username.isEmpty() &&
                 parsedHttpUrl.password.isEmpty()
 

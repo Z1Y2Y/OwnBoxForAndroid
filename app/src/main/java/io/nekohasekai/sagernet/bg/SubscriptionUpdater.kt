@@ -115,11 +115,17 @@ object SubscriptionUpdater {
                 runCatching {
                     val connected = isServiceConnectedAcrossProcesses()
                     val connMode = DataStore.subscriptionUpdateConnectionMode
-                    if (connMode == 1 && !connected) return@runCatching
+                    // Patch 55: proxy-only mode still lets loopback subscriptions update.
+                    val proxyOnlyOffline = connMode == 1 && !connected
 
                     val now = System.currentTimeMillis() / 1000L
                     var subscriptions = SagerDatabase.groupDao.subscriptions()
                         .filter { it.subscription?.autoUpdate == true && !it.subscription?.link.isNullOrBlank() }
+                    if (proxyOnlyOffline) {
+                        subscriptions = subscriptions.filter {
+                            io.nekohasekai.sagernet.group.isLoopbackSubscriptionUrl(it.subscription?.link)
+                        }
+                    }
 
                     if (onlyIfConnected) {
                         subscriptions = subscriptions.filter { it.subscription?.updateWhenConnectedOnly == true }
@@ -154,10 +160,8 @@ object SubscriptionUpdater {
             Logs.d("SubscriptionUpdater: UpdateTask started, serviceState=${DataStore.serviceState}")
             return autoUpdateMutex.withLock {
                 val connected = isServiceConnectedAcrossProcesses()
-                if (DataStore.subscriptionUpdateConnectionMode == 1 && !connected) {
-                    Logs.d("SubscriptionUpdater: proxy-only mode and not connected, skipping worker run")
-                    return@withLock Result.success()
-                }
+                // Patch 55: proxy-only mode still lets loopback subscriptions update.
+                val proxyOnlyOffline = DataStore.subscriptionUpdateConnectionMode == 1 && !connected
                 val now = System.currentTimeMillis() / 1000L
                 var subscriptions = try {
                     SagerDatabase.groupDao.subscriptions()
@@ -165,6 +169,12 @@ object SubscriptionUpdater {
                 } catch (e: Throwable) {
                     Logs.w("SubscriptionUpdater: failed to query subscriptions in worker", e)
                     return@withLock Result.failure()
+                }
+                if (proxyOnlyOffline) {
+                    Logs.d("SubscriptionUpdater: proxy-only mode and not connected, only loopback subscriptions")
+                    subscriptions = subscriptions.filter {
+                        io.nekohasekai.sagernet.group.isLoopbackSubscriptionUrl(it.subscription?.link)
+                    }
                 }
 
                 if (!connected) {

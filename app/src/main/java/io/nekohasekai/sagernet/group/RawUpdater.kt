@@ -300,7 +300,10 @@ object RawUpdater : GroupUpdater() {
                 return false
             }
 
-            val connMode = DataStore.subscriptionUpdateConnectionMode
+            // Patch 55: a loopback subscription (127.0.0.0/8, localhost, ::1) is always fetched
+            // locally and directly; every other link keeps its update mode and never falls back.
+            val loopback = isLoopbackSubscriptionUrl(subscription.link)
+            val connMode = if (loopback) 2 else DataStore.subscriptionUpdateConnectionMode
             val proxyConnected = io.nekohasekai.sagernet.bg.SubscriptionUpdater.isServiceConnectedAcrossProcesses()
             if (connMode == 1 && !proxyConnected) {
                 throw IllegalStateException(app.getString(R.string.subscription_proxy_only_not_connected))

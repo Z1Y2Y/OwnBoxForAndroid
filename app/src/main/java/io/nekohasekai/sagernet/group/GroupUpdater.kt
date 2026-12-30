@@ -208,8 +208,10 @@ abstract class GroupUpdater {
                         val connected = io.nekohasekai.sagernet.bg.SubscriptionUpdater.isServiceConnectedAcrossProcesses()
                         val connMode = DataStore.subscriptionUpdateConnectionMode
                         val userInterface = GroupManager.userInterface
+                        // Patch 55: loopback subscriptions are fetched locally and directly.
+                        val loopback = isLoopbackSubscriptionUrl(subscription.link)
 
-                        if (connMode == 1 && !connected) {
+                        if (!loopback && connMode == 1 && !connected) {
                             if (byUser) {
                                 userInterface?.onUpdateFailure(
                                     proxyGroup,
@@ -219,7 +221,7 @@ abstract class GroupUpdater {
                             return@launch
                         }
 
-                        if (byUser && ((connMode != 2 && subscription.link?.startsWith("http://") == true) || subscription.updateWhenConnectedOnly) && !connected) {
+                        if (byUser && ((!loopback && connMode != 2 && subscription.link?.startsWith("http://") == true) || subscription.updateWhenConnectedOnly) && !connected) {
                             if (userInterface == null || !userInterface.confirm(app.getString(R.string.update_subscription_warning))) {
                                 return@launch
                             }
