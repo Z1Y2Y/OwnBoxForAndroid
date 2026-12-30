@@ -262,8 +262,14 @@ internal fun routeNodeResultFromConfigTest(
  *  - 本轮已确认失败的节点再次失败：不再复测（已经是失败，省电）。
  * 纯函数，便于单元测试。
  */
-internal fun routeNodeConfirmRetryDelays(background: Boolean, previouslyFailed: Boolean): List<Long> = when {
+internal fun routeNodeConfirmRetryDelays(
+    background: Boolean,
+    previouslyFailed: Boolean,
+    fast: Boolean = false,
+): List<Long> = when {
     previouslyFailed -> emptyList()
+    // 补丁 36（26.12.12.6）：亮屏且该节点 60 秒内有流量（用户正在用）→ 快档 +5s、+10s（连同 15 秒卡顿窗口约 30 秒）
+    background && fast -> ROUTE_NODE_FAST_CONFIRM_DELAYS_MS
     // 补丁 34：8s/20s 只跨 28 秒，切基站、服务端重连慢一点就误报；拉到 15s + 45s（约 1 分钟）
     background -> listOf(15_000L, 45_000L)
     else -> listOf(3_000L)
@@ -332,12 +338,19 @@ internal class RouteNodeTrafficWatch(
 
     /** 有 tx 没 rx：持续 ≥30 秒、发出 ≥8KB，且最近 30 秒还在发（说明还在被用、还在等回包）。 */
     @Synchronized
-    fun isStalled(id: Long, now: Long): Boolean {
+    fun isStalled(id: Long, now: Long): Boolean = isStalled(id, now, stallMs)
+
+    /**
+     * 按档位传入卡顿窗口（路由节点亮屏快档 15 秒）。
+     * “最近还在发”的窗口取 [routeNodeStallRecentTxMs]，避免流量循环 6~15 秒一 tick 时漏判。
+     */
+    @Synchronized
+    fun isStalled(id: Long, now: Long, windowMs: Long): Boolean {
         val e = entries[id] ?: return false
         return e.stallStartAt > 0L &&
-            now - e.stallStartAt >= stallMs &&
+            now - e.stallStartAt >= windowMs &&
             e.txSinceRx >= stallTxBytes &&
-            now - e.lastTxAt <= stallMs
+            now - e.lastTxAt <= routeNodeStallRecentTxMs(windowMs)
     }
 
     @Synchronized
@@ -455,6 +468,61 @@ internal fun routeNodeControlProfileId(
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// 路由节点亮屏快档（26.12.12.6 并入补丁 36）：亮屏且该节点 60 秒内有过流量（rx 或 tx）→
+// 15 秒卡顿窗口、失败后 +5 秒 / +10 秒复测（约 30 秒）；熄屏或节点闲置沿用 30 秒、15 秒 + 45 秒、
+// 退避 10/20/40 分钟、测通后冷却 10 分钟。没有新的定时轮询：只在已有流量循环里判断。
+// ---------------------------------------------------------------------------------------------
+
+/** 切换节点 / 换网络 / 重连后这么久内不判故障（网络、握手还没稳）。 */
+internal const val ROUTE_NODE_EPOCH_SETTLE_MS = 15_000L
+
+/** 路由节点“正在用”的窗口：60 秒内有过 rx 或 tx。 */
+internal const val ROUTE_NODE_FAST_ACTIVE_WINDOW_MS = 60_000L
+
+/** 路由节点亮屏快档的卡顿窗口。 */
+internal const val ROUTE_NODE_FAST_STALL_MS = 15_000L
+
+/** 快档复测间隔：失败后 +5 秒、再 +10 秒。 */
+internal val ROUTE_NODE_FAST_CONFIRM_DELAYS_MS: List<Long> = listOf(5_000L, 10_000L)
+
+/** 熄屏/慢档复测间隔（沿用补丁 34）。 */
+internal val ROUTE_NODE_SLOW_CONFIRM_DELAYS_MS: List<Long> = listOf(15_000L, 45_000L)
+
+/** 测得正常后，同一节点至少隔这么久才会被流量异常再次触发（补丁 34）。 */
+internal const val ROUTE_NODE_AFTER_OK_COOLDOWN_MS = 10 * 60_000L
+
+/** 卡顿判定里“最近还在发”的窗口：至少 20 秒（流量循环亮屏时 6~15 秒一 tick）。 */
+internal fun routeNodeStallRecentTxMs(stallMs: Long): Long = maxOf(stallMs, 20_000L)
+
+/** 一档探测参数（冷却、观望期字段供以后的档位复用）。 */
+internal data class RouteNodeProbeTier(
+    val fast: Boolean,
+    val stallMs: Long,
+    val confirmDelaysMs: List<Long>,
+    val okCooldownMs: Long,
+    val notifyGraceMs: Long,
+)
+
+/**
+ * 路由节点用哪一档。亮屏且该节点 60 秒内有流量 → 快档（15 秒、+5/+10 秒）；
+ * 否则沿用旧值（30 秒、15 + 45 秒）。冷却、观望期不变。纯函数，便于单元测试。
+ */
+internal fun routeRuleNodeTier(interactive: Boolean, hadTrafficWithinActiveWindow: Boolean): RouteNodeProbeTier =
+    if (interactive && hadTrafficWithinActiveWindow) RouteNodeProbeTier(
+        fast = true,
+        stallMs = ROUTE_NODE_FAST_STALL_MS,
+        confirmDelaysMs = ROUTE_NODE_FAST_CONFIRM_DELAYS_MS,
+        okCooldownMs = ROUTE_NODE_AFTER_OK_COOLDOWN_MS,
+        notifyGraceMs = ROUTE_NODE_NOTIFY_GRACE_MS,
+    ) else RouteNodeProbeTier(
+        fast = false,
+        stallMs = ROUTE_NODE_STALL_MS,
+        confirmDelaysMs = ROUTE_NODE_SLOW_CONFIRM_DELAYS_MS,
+        okCooldownMs = ROUTE_NODE_AFTER_OK_COOLDOWN_MS,
+        notifyGraceMs = ROUTE_NODE_NOTIFY_GRACE_MS,
+    )
+
 object RouteNodeHealth {
 
     /**
@@ -499,10 +567,10 @@ object RouteNodeHealth {
     private const val OTHER_RX_WINDOW_MS = 60_000L
 
     /** 切网络/重连后等网络稳定再测。 */
-    private const val EPOCH_SETTLE_MS = 15_000L
+    private const val EPOCH_SETTLE_MS = ROUTE_NODE_EPOCH_SETTLE_MS
 
     /** 测得正常后，同一节点至少隔这么久才会被流量异常再次触发（避免大上传之类反复触发）。 */
-    private const val AFTER_OK_COOLDOWN_MS = 10 * 60_000L
+    private const val AFTER_OK_COOLDOWN_MS = ROUTE_NODE_AFTER_OK_COOLDOWN_MS
 
     interface Listener {
         /** 任意线程回调；监听方自行切到主线程。 */
@@ -663,6 +731,7 @@ object RouteNodeHealth {
      *   新出现的失败都要能提醒；同一批失败由已提醒签名去重，不会重复响）。
      * @param minIntervalMs > 0 时，距上次探测不足这个间隔就只同步已有结果、不重测。
      * @param onlyProfileIds 只关心这些节点（改完某条规则回来只重测它涉及的那一个）。
+     * @param fastIds 走快档复测（+5 秒、+10 秒）的节点；其余沿用 15 秒 + 45 秒。
      */
     fun check(
         context: Context? = null,
@@ -671,6 +740,7 @@ object RouteNodeHealth {
         minIntervalMs: Long = 0L,
         onlyProfileIds: Set<Long>? = null,
         notifyOnlyIds: Set<Long>? = null,
+        fastIds: Set<Long> = emptySet(),
     ) {
         if (!running.compareAndSet(false, true)) return
         val appContext = context?.applicationContext
@@ -768,6 +838,8 @@ object RouteNodeHealth {
                                 val retryDelays = routeNodeConfirmRetryDelays(
                                     background = notifyWhenFailing,
                                     previouslyFailed = previouslyFailed,
+                                    // 亮屏且 60 秒内在用的路由节点走快档（+5s、+10s）
+                                    fast = target.id in fastIds,
                                 )
                                 var outcome = semaphore.withPermit { probeOne(target, timeout) }
                                 // 补丁 33：第一次失败只算疑似，界面保持“检测中”，按间隔复测
@@ -923,7 +995,8 @@ object RouteNodeHealth {
         if (!isEnabled()) return
 
         val refreshEvery = if (interactive) TARGETS_REFRESH_SCREEN_ON_MS else TARGETS_REFRESH_SCREEN_OFF_MS
-        if (targetIds.isEmpty() || now - lastTargetsRefreshAt >= refreshEvery) {
+        // 没有路由规则时 targetIds 恒为空，以前每 5 秒都读一次库；改成按刷新间隔读
+        if (lastTargetsRefreshAt == 0L || now - lastTargetsRefreshAt >= refreshEvery) {
             lastTargetsRefreshAt = now
             refreshTargets()
             return
@@ -942,11 +1015,18 @@ object RouteNodeHealth {
 
         // 2) 选出要测的“在用且异常”的节点
         val epochReady = epochBeganAt > 0L && now - epochBeganAt >= EPOCH_SETTLE_MS
+        val fast = HashSet<Long>()
         val toProbe = monitored.filter { id ->
             if (now < (nextProbeAllowedAt[id] ?: 0L)) return@filter false
             if (trafficWatch.hadRxWithin(id, now, OTHER_RX_WINDOW_MS)) return@filter false
-            when {
-                trafficWatch.isStalled(id, now) -> true
+            // 亮屏且 60 秒内有过流量 → 15 秒卡顿窗口 + 快档复测
+            val tier = routeRuleNodeTier(
+                interactive = interactive,
+                hadTrafficWithinActiveWindow =
+                    trafficWatch.recentlyUsed(id, now, ROUTE_NODE_FAST_ACTIVE_WINDOW_MS),
+            )
+            val pick = when {
+                trafficWatch.isStalled(id, now, tier.stallMs) -> true
                 epochReady && id in epochPending -> true
                 interactive && trafficWatch.recentlyUsed(id, now, IN_USE_WINDOW_MS) -> {
                     val silent = trafficWatch.silentForMs(id, now) ?: return@filter false
@@ -955,16 +1035,19 @@ object RouteNodeHealth {
                 }
                 else -> false
             }
+            if (pick && tier.fast) fast.add(id)
+            pick
         }.toSet()
         if (epochReady) epochPending.clear()
         if (toProbe.isEmpty()) return
-        Logs.d("RouteNodeHealth: in-use anomaly, probe $toProbe")
+        Logs.d("RouteNodeHealth: in-use anomaly, probe $toProbe fast=$fast")
         check(
             context = runCatching { SagerNet.application }.getOrNull(),
             force = true,
             notifyWhenFailing = true,
             onlyProfileIds = toProbe,
             notifyOnlyIds = toProbe,
+            fastIds = fast,
         )
     }
 
