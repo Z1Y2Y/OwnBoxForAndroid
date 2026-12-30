@@ -176,7 +176,11 @@ class UrlTestRetrySettingsContractTest {
             .substringAfter("fun beginRetry(")
             .substringBefore("private fun profileLine(")
         assertTrue(dialog.contains("order.record(it, 0, 0)"))
-        assertTrue(dialog.contains("updateNotification(0, retryN, false, detail)"))
+        // The retry phase announces itself at once, and each retry shows its node when it starts.
+        assertTrue(dialog.contains("R.string.connection_test_retry_preparing"))
+        assertTrue(dialog.contains("updateNotification(0, retryN, false, \"\$preparing\\n\$detail\")"))
+        assertTrue(dialog.contains("fun retryStarted(profile: ProxyEntity)"))
+        assertTrue(fragment.contains("test.retryStarted(profile)"))
         assertFalse("retry progress must not jump to proxyN + retryN", dialog.contains("proxyN + retryN"))
         val order = sourceFile("src/main/java/io/nekohasekai/sagernet/ui/LiveLatencyOrder.kt").readText()
         assertTrue(order.contains("if (status == 0)"))

@@ -4535,6 +4535,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 )
             }
 
+            val attemptStarted = SystemClock.elapsedRealtime()
             try {
                 val result = kotlinx.coroutines.withTimeoutOrNull(urlTest.totalTimeoutMillis(profile)) {
                     urlTest.doTest(profile)
@@ -4557,7 +4558,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                 )
             }
 
-            if (attempt >= maxAttempts || !shouldRetryAttemptAgain(attempt, profile.status, profile.error)) break
+            // Patch 40: only a fast transient failure gets a second attempt; a timeout (by message or
+            // by having used at least half of the longer retry timeout) is final.
+            val attemptElapsed = SystemClock.elapsedRealtime() - attemptStarted
+            if (attempt >= maxAttempts ||
+                !shouldRetryAttemptAgain(attempt, profile.status, profile.error, attemptElapsed, urlTest.timeout)
+            ) break
             if (!currentCoroutineContext().isActive) return false
             // Cancellable: cancelling the dialog ends this wait.
             delay(UrlTestRetryDefaults.SECOND_ATTEMPT_DELAY_MS)

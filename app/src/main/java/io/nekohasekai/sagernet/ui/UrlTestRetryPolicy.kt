@@ -23,8 +23,9 @@ internal object UrlTestRetryDefaults {
     // Floor for the longer per-request timeout used by the retry pass.
     const val RETRY_TIMEOUT_MIN_MS = 5000
 
-    // Each retried node gets at most this many attempts in the retry pass; a transient failure
-    // on the first attempt is tried once more after SECOND_ATTEMPT_DELAY_MS.
+    // Each retried node gets at most this many attempts in the retry pass. Only a fast transient
+    // failure (reset / EOF / refused / TLS handshake abort) on the first attempt is tried once more
+    // after SECOND_ATTEMPT_DELAY_MS; a timeout already had the longer retry timeout and is not.
     const val MAX_ATTEMPTS_PER_NODE = 2
     const val SECOND_ATTEMPT_DELAY_MS = 300L
 }
@@ -42,10 +43,47 @@ internal fun urlTestRetryTimeoutMillis(timeout: Int): Int {
 
 /**
  * Whether a retry-pass attempt that just failed should be tried once more right away.
- * [attempt] is 1-based. Only status-3 failures with a transient error qualify.
+ * [attempt] is 1-based. Only a status-3 failure that was a fast transient error qualifies:
+ * not a timeout (by message, or by taking at least half of [timeoutMs]), and either a
+ * transient error or an explicit refusal. A timed-out node already had the longer retry
+ * timeout and is almost certainly dead, so a second attempt would only double the wait.
  */
-internal fun shouldRetryAttemptAgain(attempt: Int, status: Int, error: String?): Boolean =
-    attempt < UrlTestRetryDefaults.MAX_ATTEMPTS_PER_NODE && status == 3 && isTransientUrlTestError(error)
+internal fun shouldRetryAttemptAgain(
+    attempt: Int,
+    status: Int,
+    error: String?,
+    elapsedMs: Long = 0L,
+    timeoutMs: Int = Int.MAX_VALUE,
+): Boolean =
+    attempt < UrlTestRetryDefaults.MAX_ATTEMPTS_PER_NODE && status == 3 &&
+        isFastTransientUrlTestFailure(error, elapsedMs, timeoutMs)
+
+// Markers of a failure that ran into a deadline (the attempt waited the whole timeout).
+private val TIMEOUT_URL_TEST_ERROR_MARKERS = listOf(
+    "timeout",
+    "timed out",
+    "deadline exceeded",
+    "context deadline",
+)
+
+/** The error says the attempt hit a deadline (URL test timeout, i/o timeout, TLS handshake timeout…). */
+internal fun isUrlTestTimeoutError(error: String?): Boolean {
+    val text = error?.lowercase()?.trim().orEmpty()
+    return TIMEOUT_URL_TEST_ERROR_MARKERS.any { text.contains(it) }
+}
+
+/**
+ * A failure that came back quickly and is worth one more immediate attempt: connection reset,
+ * EOF, broken pipe, refused, TLS handshake abort, or an unrecognised error that did not time out.
+ * Timeouts (by message or by duration ≥ half the timeout) and permanent errors other than an
+ * explicit refusal are not.
+ */
+internal fun isFastTransientUrlTestFailure(error: String?, elapsedMs: Long, timeoutMs: Int): Boolean {
+    if (isUrlTestTimeoutError(error)) return false
+    if (timeoutMs > 0 && elapsedMs * 2 >= timeoutMs.toLong()) return false
+    val text = error?.lowercase().orEmpty()
+    return isTransientUrlTestError(error) || text.contains("refused")
+}
 
 internal data class UrlTestRetryPlan(
     val shouldRetry: Boolean,

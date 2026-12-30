@@ -186,15 +186,59 @@ class UrlTestRetryPolicyTest {
     }
 
     @Test
-    fun secondAttemptOnlyForTransientFailureOnFirstAttempt() {
+    fun secondAttemptOnlyForFastTransientFailureOnFirstAttempt() {
         assertEquals(2, UrlTestRetryDefaults.MAX_ATTEMPTS_PER_NODE)
         assertEquals(300L, UrlTestRetryDefaults.SECOND_ATTEMPT_DELAY_MS)
-        assertTrue(shouldRetryAttemptAgain(1, 3, "context deadline exceeded"))
-        assertTrue(shouldRetryAttemptAgain(1, 3, null))
-        assertFalse(shouldRetryAttemptAgain(2, 3, "timeout"))
-        assertFalse(shouldRetryAttemptAgain(1, 1, null))
-        assertFalse(shouldRetryAttemptAgain(1, 2, "plugin not found"))
-        assertFalse(shouldRetryAttemptAgain(1, 3, "x509: certificate signed by unknown authority"))
+        // Fast transient failures get one more attempt.
+        assertTrue(shouldRetryAttemptAgain(1, 3, "read: connection reset by peer", 120L, 6000))
+        assertTrue(shouldRetryAttemptAgain(1, 3, "unexpected EOF", 300L, 6000))
+        assertTrue(shouldRetryAttemptAgain(1, 3, "dial tcp 1.2.3.4:443: connect: connection refused", 50L, 6000))
+        assertTrue(shouldRetryAttemptAgain(1, 3, "remote error: tls: handshake failure", 400L, 6000))
+        assertTrue(shouldRetryAttemptAgain(1, 3, "write: broken pipe", 10L, 6000))
+        // Timeouts are final: by message...
+        assertFalse(shouldRetryAttemptAgain(1, 3, "URL test timeout", 6100L, 6000))
+        assertFalse(shouldRetryAttemptAgain(1, 3, "context deadline exceeded", 100L, 6000))
+        assertFalse(shouldRetryAttemptAgain(1, 3, "net/http: TLS handshake timeout", 100L, 6000))
+        assertFalse(shouldRetryAttemptAgain(1, 3, "dial tcp: i/o timeout", 100L, 6000))
+        // ...or by duration (used at least half of the retry timeout).
+        assertFalse(shouldRetryAttemptAgain(1, 3, "connection reset by peer", 3000L, 6000))
+        assertFalse(shouldRetryAttemptAgain(1, 3, null, 5900L, 6000))
+        // A fast blank/unknown error is treated as transient.
+        assertTrue(shouldRetryAttemptAgain(1, 3, null, 200L, 6000))
+        // Never a third attempt, never for success/plugin/permanent errors.
+        assertFalse(shouldRetryAttemptAgain(2, 3, "connection reset by peer", 100L, 6000))
+        assertFalse(shouldRetryAttemptAgain(1, 1, null, 100L, 6000))
+        assertFalse(shouldRetryAttemptAgain(1, 2, "plugin not found", 100L, 6000))
+        assertFalse(shouldRetryAttemptAgain(1, 3, "x509: certificate signed by unknown authority", 100L, 6000))
+    }
+
+    @Test
+    fun timeoutErrorsAreRecognised() {
+        listOf(
+            "URL test timeout",
+            "java.util.concurrent.TimeoutException: URL test timeout",
+            "context deadline exceeded",
+            "net/http: TLS handshake timeout",
+            "dial tcp 1.2.3.4:443: i/o timeout",
+            "operation timed out",
+            "timeout: no recent network activity",
+        ).forEach { assertTrue("timeout: $it", isUrlTestTimeoutError(it)) }
+        listOf("EOF", "connection reset by peer", "connection refused", "tls: handshake failure", null, "")
+            .forEach { assertFalse("not timeout: $it", isUrlTestTimeoutError(it)) }
+    }
+
+    @Test
+    fun fourTimedOutNodesFinishInAboutTwoRetryTimeoutsAtConcurrencyTwo() {
+        // Each timed-out node now costs one attempt (no second attempt, no 300 ms pause), so with
+        // two workers four nodes take two rounds of one retry timeout each.
+        val retryTimeout = urlTestRetryTimeoutMillis(3000).toLong()
+        val perNode = if (shouldRetryAttemptAgain(1, 3, "URL test timeout", retryTimeout, retryTimeout.toInt())) {
+            2 * retryTimeout + UrlTestRetryDefaults.SECOND_ATTEMPT_DELAY_MS
+        } else {
+            retryTimeout
+        }
+        val rounds = (4 + UrlTestRetryDefaults.CONCURRENT - 1) / UrlTestRetryDefaults.CONCURRENT
+        assertEquals(2 * retryTimeout, rounds * perNode)
     }
 
     @Test
