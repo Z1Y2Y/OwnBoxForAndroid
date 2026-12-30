@@ -553,8 +553,9 @@ internal fun routeRuleNodeTier(interactive: Boolean, hadTrafficWithinActiveWindo
 //  - 亮屏快档：有 tx 没 rx（≥8KB）持续 10 秒 → 立即测，+5 秒、+10 秒复测，三次都失败且
 //    直连检测通过才提醒（约 25 秒）；切换节点 / 换网络后 15 秒内不判；
 //  - 熄屏：沿用 30 秒卡顿、15 秒 + 45 秒复测；
-//  - 网络闸门不依赖主节点本身：底层网络 VALIDATED 且直连（绕过代理的受保护 socket）可达；
-//    直连不通 = 本机网络问题，不提醒；
+//  - 网络闸门不依赖主节点本身，也不看系统 VALIDATED（国内很多机型常年不置位）：只看直连
+//    （绕过代理、绑定物理网络的受保护 socket）是否可达；直连不通 = 本机网络问题，不提醒，
+//    1 分钟后再试；
 //  - 时好时坏的节点：任何一次测通都清零“连续 3 次失败”的确认；测通后冷却（亮屏 2 分钟、
 //    熄屏 10 分钟）才允许再次因卡顿探测；提醒后沿用 10/20/40 分钟退避，提醒仍挂着时不重复响。
 // 路由节点：亮屏且该节点 60 秒内有过流量 → 15 秒卡顿窗口、+5 秒/+10 秒复测（约 30 秒）；
@@ -611,11 +612,13 @@ internal fun mainNodeLeafProfileId(
 }
 
 /**
- * 补丁 56：主节点的网络闸门，不依赖主节点本身：底层网络被系统验证 且 直连检测通过才算网络正常。
+ * 补丁 56：主节点的网络闸门，不依赖主节点本身，也不要求系统 VALIDATED（国内很多机型/ROM
+ * 从不置位，要求它会让主节点提醒永远不响）。只看直连检测：受保护、绑定物理网络的 socket
+ * 请求国内 generate_204（miui / hicloud / vivo / google.cn）或 TCP 连 223.5.5.5:53 /
+ * 119.29.29.29:53，任一成功 = 网络正常，可以提醒；全部失败 = 本机网络问题，不提醒，1 分钟后再试。
  * @return true = 本机网络问题，不算节点失败、不提醒。纯函数，便于单元测试。
  */
-internal fun isMainNodeNetworkIssue(underlyingValidated: Boolean, directOk: Boolean): Boolean =
-    !(underlyingValidated && directOk)
+internal fun isMainNodeNetworkIssue(directOk: Boolean): Boolean = !directOk
 
 /** 补丁 56：切换节点 / 换网络后的稳定期内不判。纯函数，便于单元测试。 */
 internal fun isMainNodeSettling(now: Long, epochBeganAt: Long, leafChangedAt: Long): Boolean =
@@ -1442,12 +1445,11 @@ object RouteNodeHealth {
                 val failed = isRouteNodeConfirmedFailure(attempts) &&
                     attempts.size == tier.confirmDelaysMs.size + 1
                 var networkIssue = false
-                var validated = true
                 var direct = true
                 if (failed) {
-                    validated = underlyingNetworkValidated()
-                    direct = if (validated) directReachable() else false
-                    networkIssue = isMainNodeNetworkIssue(validated, direct)
+                    // 不看 VALIDATED：直连检测单独决定（国内很多 ROM 从不置 VALIDATED）
+                    direct = directReachable()
+                    networkIssue = isMainNodeNetworkIssue(direct)
                 }
                 if (!current()) return@runOnDefaultDispatcher
                 val doneAt = System.currentTimeMillis()
@@ -1464,7 +1466,7 @@ object RouteNodeHealth {
                 trafficWatch.resetStall(leafId)
                 Logs.d(
                     "RouteNodeHealth: main node $leafId (${profile.displayName()}) attempts=$attempts " +
-                        "validated=$validated direct=$direct networkIssue=$networkIssue " +
+                        "direct=$direct networkIssue=$networkIssue " +
                         "nextIn=${next - doneAt}ms failures=$n"
                 )
                 when {

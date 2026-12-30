@@ -59,11 +59,22 @@ class RouteNodeMainHealthTest {
     // ---------------------------------------------------------------- 网络闸门 / 稳定期 / 是否探测
 
     @Test
-    fun gate_requiresValidatedAndDirect() {
-        assertFalse(isMainNodeNetworkIssue(underlyingValidated = true, directOk = true))
-        assertTrue(isMainNodeNetworkIssue(underlyingValidated = true, directOk = false))
-        assertTrue(isMainNodeNetworkIssue(underlyingValidated = false, directOk = true))
-        assertTrue(isMainNodeNetworkIssue(underlyingValidated = false, directOk = false))
+    fun gate_directCheckAloneDecides_noValidatedRequired() {
+        // 直连通 → 网络正常，可以提醒（哪怕系统 VALIDATED 从不置位，国内 ROM 常见）
+        assertFalse(isMainNodeNetworkIssue(directOk = true))
+        // 直连不通 → 本机网络问题，不提醒
+        assertTrue(isMainNodeNetworkIssue(directOk = false))
+    }
+
+    @Test
+    fun gate_networkIssueRetriesAfterOneMinute() {
+        val tier = mainNodeTier(interactive = true)
+        val (next, n) = routeNodeNextProbeAfter(
+            doneAt = 1_000L, ok = false, networkIssue = isMainNodeNetworkIssue(directOk = false),
+            previousConsecutiveFailures = 2, tier = tier,
+        )
+        assertEquals(61_000L, next)
+        assertEquals(2, n)
     }
 
     @Test
