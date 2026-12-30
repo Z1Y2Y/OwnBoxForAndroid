@@ -12,7 +12,7 @@ index 09885dc7..c9a5042d 100644
                  // 补丁 36：路由规则变更（RouteFragment / RouteSettingsActivity 保存规则）也会
                  // reloadService() 回到 Connected。连接号和网络其实没变，旧的探测结论仍然有效：
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt b/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt
-index 5e3df67a..c6156090 100644
+index 5e3df67a..d5a6a683 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt
 @@ -26,13 +26,19 @@ import io.nekohasekai.sagernet.ktx.readableMessage
@@ -66,7 +66,7 @@ index 5e3df67a..c6156090 100644
      @Synchronized
      fun hadRxWithin(id: Long, now: Long, windowMs: Long): Boolean {
          val e = entries[id] ?: return false
-@@ -523,6 +544,235 @@ internal fun routeRuleNodeTier(interactive: Boolean, hadTrafficWithinActiveWindo
+@@ -523,6 +544,238 @@ internal fun routeRuleNodeTier(interactive: Boolean, hadTrafficWithinActiveWindo
          notifyGraceMs = ROUTE_NODE_NOTIFY_GRACE_MS,
      )
  
@@ -79,8 +79,9 @@ index 5e3df67a..c6156090 100644
 +//  - 亮屏快档：有 tx 没 rx（≥8KB）持续 10 秒 → 立即测，+5 秒、+10 秒复测，三次都失败且
 +//    直连检测通过才提醒（约 25 秒）；切换节点 / 换网络后 15 秒内不判；
 +//  - 熄屏：沿用 30 秒卡顿、15 秒 + 45 秒复测；
-+//  - 网络闸门不依赖主节点本身：底层网络 VALIDATED 且直连（绕过代理的受保护 socket）可达；
-+//    直连不通 = 本机网络问题，不提醒；
++//  - 网络闸门不依赖主节点本身，也不看系统 VALIDATED（国内很多机型常年不置位）：只看直连
++//    （绕过代理、绑定物理网络的受保护 socket）是否可达；直连不通 = 本机网络问题，不提醒，
++//    1 分钟后再试；
 +//  - 时好时坏的节点：任何一次测通都清零“连续 3 次失败”的确认；测通后冷却（亮屏 2 分钟、
 +//    熄屏 10 分钟）才允许再次因卡顿探测；提醒后沿用 10/20/40 分钟退避，提醒仍挂着时不重复响。
 +// 路由节点：亮屏且该节点 60 秒内有过流量 → 15 秒卡顿窗口、+5 秒/+10 秒复测（约 30 秒）；
@@ -137,11 +138,13 @@ index 5e3df67a..c6156090 100644
 +}
 +
 +/**
-+ * 补丁 56：主节点的网络闸门，不依赖主节点本身：底层网络被系统验证 且 直连检测通过才算网络正常。
++ * 补丁 56：主节点的网络闸门，不依赖主节点本身，也不要求系统 VALIDATED（国内很多机型/ROM
++ * 从不置位，要求它会让主节点提醒永远不响）。只看直连检测：受保护、绑定物理网络的 socket
++ * 请求国内 generate_204（miui / hicloud / vivo / google.cn）或 TCP 连 223.5.5.5:53 /
++ * 119.29.29.29:53，任一成功 = 网络正常，可以提醒；全部失败 = 本机网络问题，不提醒，1 分钟后再试。
 + * @return true = 本机网络问题，不算节点失败、不提醒。纯函数，便于单元测试。
 + */
-+internal fun isMainNodeNetworkIssue(underlyingValidated: Boolean, directOk: Boolean): Boolean =
-+    !(underlyingValidated && directOk)
++internal fun isMainNodeNetworkIssue(directOk: Boolean): Boolean = !directOk
 +
 +/** 补丁 56：切换节点 / 换网络后的稳定期内不判。纯函数，便于单元测试。 */
 +internal fun isMainNodeSettling(now: Long, epochBeganAt: Long, leafChangedAt: Long): Boolean =
@@ -302,7 +305,7 @@ index 5e3df67a..c6156090 100644
  object RouteNodeHealth {
  
      /**
-@@ -543,6 +793,22 @@ object RouteNodeHealth {
+@@ -543,6 +796,22 @@ object RouteNodeHealth {
      const val SCREEN_ON_MIN_INTERVAL_MS = 10 * 60_000L
  
      private const val NOTIFICATION_ID = 0x524F5554 // "ROUT"
@@ -325,7 +328,7 @@ index 5e3df67a..c6156090 100644
      private const val PROBE_CONCURRENCY = 2
      private const val MAX_PROBE_TARGETS = 10
      private const val RESULT_KEY_PREFIX = "route_node_health_"
-@@ -593,6 +859,9 @@ object RouteNodeHealth {
+@@ -593,6 +862,9 @@ object RouteNodeHealth {
      /** 补丁 34：只在 :bg 里有数据的收发字节账。 */
      private val trafficWatch = RouteNodeTrafficWatch()
  
@@ -335,7 +338,7 @@ index 5e3df67a..c6156090 100644
      /** 各节点下次允许后台再测的时间（退避 / 正常后的冷却）。 */
      private val nextProbeAllowedAt = ConcurrentHashMap<Long, Long>()
  
-@@ -901,6 +1170,15 @@ object RouteNodeHealth {
+@@ -901,6 +1173,15 @@ object RouteNodeHealth {
                          }
                          results[id] = outcome
                          persist(outcome)
@@ -351,7 +354,7 @@ index 5e3df67a..c6156090 100644
                          // 补丁 34：后台探测的退避 / 冷却
                          if (notifyWhenFailing) {
                              val doneAt = System.currentTimeMillis()
-@@ -992,7 +1270,10 @@ object RouteNodeHealth {
+@@ -992,7 +1273,10 @@ object RouteNodeHealth {
          trafficWatch.update(now, trafficTotals)
          if (now - lastLoopDecisionAt < LOOP_DECISION_MIN_MS) return
          lastLoopDecisionAt = now
@@ -363,7 +366,7 @@ index 5e3df67a..c6156090 100644
  
          val refreshEvery = if (interactive) TARGETS_REFRESH_SCREEN_ON_MS else TARGETS_REFRESH_SCREEN_OFF_MS
          // 没有路由规则时 targetIds 恒为空，以前每 5 秒都读一次库；改成按刷新间隔读
-@@ -1001,6 +1282,11 @@ object RouteNodeHealth {
+@@ -1001,6 +1285,11 @@ object RouteNodeHealth {
              refreshTargets()
              return
          }
@@ -375,7 +378,7 @@ index 5e3df67a..c6156090 100644
          val monitored = targetIds.toSet()
          if (monitored.isEmpty()) return
  
-@@ -1051,6 +1337,337 @@ object RouteNodeHealth {
+@@ -1051,6 +1340,336 @@ object RouteNodeHealth {
          )
      }
  
@@ -484,12 +487,11 @@ index 5e3df67a..c6156090 100644
 +                val failed = isRouteNodeConfirmedFailure(attempts) &&
 +                    attempts.size == tier.confirmDelaysMs.size + 1
 +                var networkIssue = false
-+                var validated = true
 +                var direct = true
 +                if (failed) {
-+                    validated = underlyingNetworkValidated()
-+                    direct = if (validated) directReachable() else false
-+                    networkIssue = isMainNodeNetworkIssue(validated, direct)
++                    // 不看 VALIDATED：直连检测单独决定（国内很多 ROM 从不置 VALIDATED）
++                    direct = directReachable()
++                    networkIssue = isMainNodeNetworkIssue(direct)
 +                }
 +                if (!current()) return@runOnDefaultDispatcher
 +                val doneAt = System.currentTimeMillis()
@@ -506,7 +508,7 @@ index 5e3df67a..c6156090 100644
 +                trafficWatch.resetStall(leafId)
 +                Logs.d(
 +                    "RouteNodeHealth: main node $leafId (${profile.displayName()}) attempts=$attempts " +
-+                        "validated=$validated direct=$direct networkIssue=$networkIssue " +
++                        "direct=$direct networkIssue=$networkIssue " +
 +                        "nextIn=${next - doneAt}ms failures=$n"
 +                )
 +                when {
@@ -713,7 +715,7 @@ index 5e3df67a..c6156090 100644
      /**
       * 补丁 34：换了网络 / 重新连上 VPN（epoch 前进后调用）。不全量扫：
       * 15 秒后只测 30 分钟内真用过的路由节点，卡住的账清零。
-@@ -1065,6 +1682,12 @@ object RouteNodeHealth {
+@@ -1065,6 +1684,12 @@ object RouteNodeHealth {
          epochPending.clear()
          epochPending.addAll(targetIds.filter { trafficWatch.recentlyUsed(it, now, IN_USE_WINDOW_MS) })
          lastTargetsRefreshAt = 0L
@@ -726,7 +728,7 @@ index 5e3df67a..c6156090 100644
      }
  
      /** 读一次库更新目标节点列表（不探测）。 */
-@@ -1077,6 +1700,11 @@ object RouteNodeHealth {
+@@ -1077,6 +1702,11 @@ object RouteNodeHealth {
                  targetIds.retainAll(ids)
                  targetIds.addAll(ids)
                  syncStored(ids.mapNotNull { ProfileManager.getProfile(it) })
@@ -738,7 +740,7 @@ index 5e3df67a..c6156090 100644
              }.onFailure { Logs.w("RouteNodeHealth: refresh targets failed", it) }
          }
      }
-@@ -1091,6 +1719,7 @@ object RouteNodeHealth {
+@@ -1091,6 +1721,7 @@ object RouteNodeHealth {
              )
              results[id] = ok
              persist(ok)
@@ -746,7 +748,7 @@ index 5e3df67a..c6156090 100644
              consecutiveFailures.remove(id)
              nextProbeAllowedAt[id] = now + AFTER_OK_COOLDOWN_MS
              Logs.d("RouteNodeHealth: profileId=$id recovered (traffic flowing again)")
-@@ -1137,6 +1766,9 @@ object RouteNodeHealth {
+@@ -1137,6 +1768,9 @@ object RouteNodeHealth {
              DataStore.configurationStore.remove(LAST_NOTIFY_KEY)
              DataStore.configurationStore.remove(LAST_ALERTED_KEY)
          }
@@ -756,7 +758,7 @@ index 5e3df67a..c6156090 100644
          notifyListeners()
      }
  
-@@ -1357,17 +1989,59 @@ object RouteNodeHealth {
+@@ -1357,17 +1991,59 @@ object RouteNodeHealth {
                  }
                  if (recovered.isNotEmpty()) markRecoveredByTraffic(recovered, now)
                  if (DataStore.isRouteNodeQuiet()) return@runCatching
@@ -881,10 +883,10 @@ index 8b95fa4a..28709bb1 100644
      <string name="route_node_health_turned_on">Route node alerts turned on</string>
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeMainHealthTest.kt b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeMainHealthTest.kt
 new file mode 100644
-index 00000000..db02c8f6
+index 00000000..ff8fc003
 --- /dev/null
 +++ b/app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeMainHealthTest.kt
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,259 @@
 +package io.nekohasekai.sagernet.route
 +
 +import org.junit.Assert.assertEquals
@@ -946,11 +948,22 @@ index 00000000..db02c8f6
 +    // ---------------------------------------------------------------- 网络闸门 / 稳定期 / 是否探测
 +
 +    @Test
-+    fun gate_requiresValidatedAndDirect() {
-+        assertFalse(isMainNodeNetworkIssue(underlyingValidated = true, directOk = true))
-+        assertTrue(isMainNodeNetworkIssue(underlyingValidated = true, directOk = false))
-+        assertTrue(isMainNodeNetworkIssue(underlyingValidated = false, directOk = true))
-+        assertTrue(isMainNodeNetworkIssue(underlyingValidated = false, directOk = false))
++    fun gate_directCheckAloneDecides_noValidatedRequired() {
++        // 直连通 → 网络正常，可以提醒（哪怕系统 VALIDATED 从不置位，国内 ROM 常见）
++        assertFalse(isMainNodeNetworkIssue(directOk = true))
++        // 直连不通 → 本机网络问题，不提醒
++        assertTrue(isMainNodeNetworkIssue(directOk = false))
++    }
++
++    @Test
++    fun gate_networkIssueRetriesAfterOneMinute() {
++        val tier = mainNodeTier(interactive = true)
++        val (next, n) = routeNodeNextProbeAfter(
++            doneAt = 1_000L, ok = false, networkIssue = isMainNodeNetworkIssue(directOk = false),
++            previousConsecutiveFailures = 2, tier = tier,
++        )
++        assertEquals(61_000L, next)
++        assertEquals(2, n)
 +    }
 +
 +    @Test

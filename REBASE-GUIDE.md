@@ -9,17 +9,18 @@
 - .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
   commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
-- 正式版当前状态：**26.12.12.6 / 2703**（nb4a VERSION_NAME 26.12.12.6、VERSION_CODE 640，靠
-  `-PoverrideVersionCode=2703`；SINGBOX_VERSION v1.15.0-beta.6 不变），formal 分支 HEAD `2b367fcd`，CI run
-  52756554481 成功，APK `MyBox-26.12.12.6-arm64-v8a`（26,575,846 字节，sha256 79de442c…，未真机测试）。
-  本轮无上游内容：新建补丁 56（当前主节点失效提醒、反复中断提示），路由节点亮屏快档并入补丁 36，URL 测试复测提速并入补丁 40，
+- 正式版当前状态：**26.12.12.6 / 2704**（nb4a VERSION_NAME 26.12.12.6、VERSION_CODE 641，靠
+  `-PoverrideVersionCode=2704`；SINGBOX_VERSION v1.15.0-beta.6 不变），formal 分支 HEAD `324cbf23`，CI run
+  52758802323 成功，APK `MyBox-26.12.12.6-arm64-v8a`（26,575,843 字节，sha256 107d02e9…，未真机测试）。
+  2704 只改补丁 56：主节点提醒网络闸门不再要求 VALIDATED，直连检测单独决定（`e376cc92`，workflow `324cbf23`）。
+  2703 为 `2b367fcd`（run 52756554481）：  无上游内容：新建补丁 56（当前主节点失效提醒、反复中断提示），路由节点亮屏快档并入补丁 36，URL 测试复测提速并入补丁 40，
   补丁 48 仅上下文重生成（zh-rTW 整文件 hunk 带上补丁 40 新增的一行）。
   上游已评估到 **v26.12.12.84-preview**（.77 `b18f9c97`、.80、.81、.83 跳过；.82 `4e2c061d` 部分 → 补丁 55；.84 `f3df457e` 部分 → 并入补丁 40），
   **选择性 backport 模式**：补丁 41–55 每块对应上游 SHA（见下表与 README），补丁 56 为自有新功能，树 = v26.12.12 + 57 块补丁 + 正式版身份。
-  上一状态 26.12.12.5 / 2702 为 `b5ed8d2a`（run 52731401135）；26.12.12.4 / 2701 为 `1ca898a6`（run 52519626534）；26.12.12.3 / 2700 为 `214f001d`（run 52479473254）；
+  26.12.12.5 / 2702 为 `b5ed8d2a`（run 52731401135）；26.12.12.4 / 2701 为 `1ca898a6`（run 52519626534）；26.12.12.3 / 2700 为 `214f001d`（run 52479473254）；
   26.12.12.2 / 2699 为 `d7f03a3a`（run 51572063949）；
   formal 历史不改写：换底包提交（26.12.12 / 2695，`41fc21cb`）叠在 26.12.1.16（`c2302af2`）之上，其后 .1 四轮、
-  .2 两轮、.3 一轮（补丁 41–52 + workflow，及补丁 40 修订）、.4 一轮（补丁 53 + workflow）、.5 一轮（补丁 54、补丁 40 修订、补丁 55 + workflow）、.6 一轮（补丁 36 快档、补丁 56、补丁 40 修订 + workflow、补丁 40 追加修订）依次叠加
+  .2 两轮、.3 一轮（补丁 41–52 + workflow，及补丁 40 修订）、.4 一轮（补丁 53 + workflow）、.5 一轮（补丁 54、补丁 40 修订、补丁 55 + workflow）、.6 一轮（补丁 36 快档、补丁 56、补丁 40 修订 + workflow、补丁 40 追加修订）、2704 一轮（补丁 56 闸门修订 + workflow）依次叠加
 - 正式版修复后状态：26.12.1.16 / 2694，formal 分支 HEAD `c2302af2`（代码 `8bdd2c8f`
   + workflow 期望单独提交；26.12.1.15 为 `2670024c`，.14 为 `40aad30b`，.13 为 `27c8e94c`，
   .12 为 `0daaf0d6`，.9 为 `4e9e342b`），CI run（见 README 校验结果），APK
@@ -95,7 +96,7 @@
 | 55 | 53-background-power-wakelock-tiers.patch | 上游选择性跟进 26.12.12.4（2701），上游 a70b7ed6 | 34 文件：后台功耗/CPU 优化与唤醒锁分级节能（回调按 IBinder 记、选择器更新只发前台、主进程网络监听随可见性、后台暂停出口 IP/静默测速、通知与小部件不变不重发、PackageCache 按需重载、订阅定时更新需联网、网络事件过滤、关唤醒锁时放慢后台刷新/落库并放宽 TCP keepalive；libcore autoselect 持久化缓存与跳写、urltest 取消后不拨备用并复用 TLS 会话、日志少 Stat）。未移植：TrafficCadence/ChartSampling（依赖未移植的 .34 通知节奏重构）、LiveUpdateCard 封装、landingIpMode、ProbePinnedMemberAsync |
 | 56 | 54-upstream-79-core-ui-protocol-fixes.patch | 上游选择性跟进 26.12.12.5（2702），上游 b7248c14（.79） | 27 文件：autoselect/urltest/loadbalance 关闭清理、定时器重排、取消不记失败；主界面选择器/小部件同步（selectedProxy 对齐、PROFILE_ID 时先刷小部件）、BaseService 回调注册/关闭加锁；后台订阅更新/TCP 测试/网卡监视改用 `resolveActivePhysicalNetwork()`（不用陈旧 Network）；libcore 共享日志截断修复；去掉跨节点共享的 urltest TLS 会话缓存（撤销补丁 53 中该项）；VLESS XHTTP；仅 geoip:private 的规则不再判空；Trojan/ShadowTLS 去重含密码；Clash TUIC 带 ip 保留 SNI；域名改写 SNI 覆盖 TUIC/AnyTLS/Juicity；分应用反选用快照；TrafficStatsDb PRAGMA moveToFirst。未移植：图表采样/GAP（ChartSampling，依赖未移植的 .34）、小米焦点岛 onFocusReady（依赖未移植的 LiveUpdateNotification，我们的焦点参数无异步权限门，不存在该问题）、默认规则 rulesFirstCreate（补丁 15 已删 getRules() 默认规则创建）、CHANGELOG/RELEASE_NOTES/nb4a |
 | 57 | 55-loopback-subscription-http-sni-link.patch | 上游选择性跟进 26.12.12.5（2702），上游 4e2c061d（.82）部分 | 9 文件：回环订阅（127.0.0.0/8、localhost、::1）固定本地直连——跳过仅代理模式限制与明文/未连接警告（“仅在连接时更新”的确认与定时过滤保留），libcore ForceDirect 对回环主机不走外部 DNS、不 protect；只带 `?sni=` 的 http/https 代理链接在多行订阅中不再被当成订阅 URL 跳过（HttpLinkParseTest）。非回环订阅的补丁 51 规则不变（从不回退直连）。上游 SubscriptionDownload 类不存在，判定函数放在新文件 SubscriptionLoopback.kt。未移植：单 URL 探测、超时菜单、实时排序、批量测速提速 |
-| 58 | 56-route-node-main-node-alert-and-flapping.patch | 正式版新增 26.12.12.6（2703） | 7 文件：当前主节点失效提醒——监控 selectedProxy（策略组取实际出站叶子），亮屏 10 秒卡顿 + 立即/+5s/+10s 三次探测全失败、熄屏 30 秒 + 15s/45s；网络闸门 = 底层 VALIDATED 且直连 204/TCP53 检测通过（受保护 socket，不经主节点）；切换节点/换网 15 秒内不判；任一次测通清零确认，主节点测通冷却亮屏 2 分钟/熄屏 10 分钟，失败退避 10/20/40 分钟，提醒仍在不重复；「当前节点 X 不可用」独立通知，恢复/换节点/关开关/停服务撤掉；反复中断提示（30 分钟内 ≥3 次失败→恢复发一条「不稳定」提示，每节点 2 小时一次，窗口内压普通提醒、持续失败 10 分钟仍提醒一次，主节点与路由节点共用）；RouteNodeMainHealthTest 20 用例 |
+| 58 | 56-route-node-main-node-alert-and-flapping.patch | 正式版新增 26.12.12.6（2703）；2704 闸门不再要求 VALIDATED | 7 文件：当前主节点失效提醒——监控 selectedProxy（策略组取实际出站叶子），亮屏 10 秒卡顿 + 立即/+5s/+10s 三次探测全失败、熄屏 30 秒 + 15s/45s；网络闸门 = 直连 204/TCP53 检测单独决定（受保护 socket，不经主节点；2704 起不再要求 VALIDATED，国内很多 ROM 不置位），不通则不提醒、1 分钟后再试；切换节点/换网 15 秒内不判；任一次测通清零确认，主节点测通冷却亮屏 2 分钟/熄屏 10 分钟，失败退避 10/20/40 分钟，提醒仍在不重复；「当前节点 X 不可用」独立通知，恢复/换节点/关开关/停服务撤掉；反复中断提示（30 分钟内 ≥3 次失败→恢复发一条「不稳定」提示，每节点 2 小时一次，窗口内压普通提醒、持续失败 10 分钟仍提醒一次，主节点与路由节点共用）；RouteNodeMainHealthTest 21 用例 |
 
 无 32 号补丁：26.12.1.14 的 formal 提交直接标注 patch 33，编号照此走。
 无 12 号补丁：要求 12（连接时间）底包→test6 净 diff 为 0（.24 自带，test6 恢复），

@@ -267,6 +267,28 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
   正常；更新正常完成时取消按钮消失。
 
+## v26.12.12.6 / 2704（2026-12-30）：主节点提醒的网络闸门不再要求 VALIDATED，直连检测单独决定（补丁 56 重新生成）
+
+**versionName 26.12.12.6 不变 / versionCode 2704**（nb4a VERSION_CODE 640→641；workflow `-PoverrideVersionCode=2704`，
+名称仍 26.12.12.6；SINGBOX_VERSION v1.15.0-beta.6 不变）。上游仍评估到 **v26.12.12.84-preview**（本轮没有上游内容）。补丁数不变（57 块，00a–56）。
+
+| 补丁 | 文件 | formal 提交 | 情况 |
+|---|---|---|---|
+| 56（重新生成） | `56-route-node-main-node-alert-and-flapping.patch` | `e376cc92`（含 nb4a 版本号） | 主节点提醒的网络闸门去掉“底层网络 VALIDATED”前提：国内很多 ROM 从不置 VALIDATED，2703 的闸门会让主节点提醒永远不响。现在只看直连检测（受保护、绑定物理网络的 socket：miui/hicloud/vivo/google.cn generate_204 或 TCP 223.5.5.5:53 / 119.29.29.29:53）：通 → 网络正常，可提醒；不通 → 本机网络问题，不提醒，1 分钟后再试。`isMainNodeNetworkIssue(directOk)` 单参数；RouteNodeMainHealthTest 21 用例（闸门用例改为“直连单独决定”，新增“网络问题 1 分钟后再试”） |
+
+workflow 期望由 `324cbf23` 另提交。路由规则节点的闸门（补丁 33/34/36 的 `isRouteNodeNetworkIssue`）**未改**：它对照优先（别的节点 60 秒内有回包，
+或主节点/组内选中节点测通），只有拿不到对照（`controlProbe` 返回 null：没有选中节点、选中的普通节点本身就是被测节点、策略组里没有可用的对照成员、对照是嵌套策略组、读不到配置）时才看
+VALIDATED——这种情况下在不置 VALIDATED 的机型上路由节点失败会被当成网络问题压下（与主节点闸门是不同函数，不共享）。仅记录，未改动。
+
+## 校验结果（26.12.12.6 / 2704，2026-12-30）
+
+- formal HEAD `324cbf23`（`2b367fcd` 之上补丁 56 修订 `e376cc92`（含 nb4a 版本号）+ workflow 期望 `324cbf23`，快进推送，非强推）。
+- **重放校验**：全新 v26.12.12（`2febdba1`）按 00a → … → 55 → 56（重新生成）顺序（不含 00）逐块 `git apply --check` + `git apply`，
+  **57 块全部干净贴上、零 .rej**；重放树的 RouteNodeHealth.kt / RouteNodeMainHealthTest.kt 与 formal `324cbf23` 逐字节一致。
+- **CI**：Formal Artifact Only run **52758802323**（head `324cbf23`）通过（含 `app:testPreviewDebugUnitTest`、签名/身份 versionName 26.12.12.6、versionCode 2704/ABI 自检）。
+- **APK**：artifact `MyBox-26.12.12.6-arm64-v8a`（id `18245615493`），26,575,843 字节，SHA256 `107d02e996e11c1ce9272b0bda4caa40c6e2ac4e777431f8b50d02800706e3ee`（与 CI sha256sums.txt 一致）。
+- 未真机测试。重点：在不置 VALIDATED 的国内机型上，当前节点断流约 25 秒（亮屏）后应弹「当前节点 X 不可用」；本机断网/飞行模式仍不弹。
+
 ## v26.12.12.6 / 2703（2026-12-30）：当前主节点失效提醒、反复中断提示、路由节点亮屏快档、URL 测试复测提速（补丁 56 新增，补丁 36、40 重新生成，补丁 48 仅上下文重生成）
 
 **versionName 26.12.12.6 / versionCode 2703**（nb4a VERSION_NAME 26.12.12.6、VERSION_CODE 640；workflow
@@ -2740,9 +2762,11 @@ dns-direct / dns-remote / dns-sub-* 的 domain_resolver 优先复用内置与自
 | libcore/http.go | 38/1 |
 | libcore/subscription_network_test.go | 78/0 |
 
-## 56-route-node-main-node-alert-and-flapping.patch（26.12.12.6 / 2703，新建：当前主节点失效提醒、时好时坏节点、反复中断提示）
+## 56-route-node-main-node-alert-and-flapping.patch（26.12.12.6 / 2703，新建：当前主节点失效提醒、时好时坏节点、反复中断提示；2704 闸门不再要求 VALIDATED）
 
-7 个文件，+945 / -5。来源：formal 提交 `bb4d5ba7`（版本号与路由快档在 `07bb092e` / 补丁 36）。用户痛点：正在用的主节点挂了没有任何提醒——
+**26.12.12.6 / 2704 修订（formal `e376cc92`）**：网络闸门去掉“底层网络 VALIDATED”前提（国内很多 ROM 从不置位，提醒会永远不响），只看直连检测，见第 3 条。
+
+7 个文件，+958 / -5。来源：formal 提交 `bb4d5ba7`（版本号与路由快档在 `07bb092e` / 补丁 36）。用户痛点：正在用的主节点挂了没有任何提醒——
 原先只盯“启用路由规则引用的单节点”，主节点只当对照，它不通被当成本机网络问题吞掉。
 
 1. **监控当前主节点**（只在代理服务运行时，复用 TrafficLooper 已有采样，不新增轮询）：普通节点 = `DataStore.selectedProxy`；
@@ -2751,7 +2775,7 @@ dns-direct / dns-remote / dns-sub-* 的 domain_resolver 优先复用内置与自
    撤掉旧节点提醒，15 秒内不判（`isMainNodeSettling`，与换网/重连的 `ROUTE_NODE_EPOCH_SETTLE_MS` 同值）。
 2. **档位**（`mainNodeTier`）：亮屏 = 有 tx 没 rx（≥8KB）持续 **10 秒** → 立即探测，失败后 **+5 秒**、再 **+10 秒** 复测，三次都失败
    才算失败（约 25 秒，不含单次探测耗时；单次超时仍 ≥8 秒）；熄屏 = 30 秒卡顿、15 秒 + 45 秒复测。期间真实 rx 回来即判好。
-3. **网络闸门不依赖主节点**（`isMainNodeNetworkIssue`）：底层非 VPN 网络 VALIDATED **且** 直连检测通过才算网络正常。直连检测用
+3. **网络闸门不依赖主节点**（`isMainNodeNetworkIssue(directOk)`）：只看直连检测，**不要求**系统 VALIDATED（2703 曾要求 VALIDATED 且直连通，2704 去掉）。直连检测用
    绑定物理网络并 `VpnService.protect()` 的 socket，并发请求 `connect.rom.miui.com` / `connectivitycheck.platform.hicloud.com` /
    `wifi.vivo.com.cn` / `www.google.cn` 的 `/generate_204`（要求 HTTP 204）或 TCP 连 `223.5.5.5:53` / `119.29.29.29:53`，任一成功即通，
    单目标 3 秒。直连不通 = 本机网络问题，不提醒，1 分钟后才允许再测。
@@ -2771,10 +2795,10 @@ dns-direct / dns-remote / dns-sub-* 的 domain_resolver 优先复用内置与自
 
 | 文件 | + / - | 说明 |
 |---|---|---|
-| app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt | +679 / -5 | 主节点档位/叶子解析/网络闸门/稳定期/探测与冷却/通知判断纯函数；`RouteNodeFlapTracker` + `RouteNodeAlertDecision`；`RouteNodeTrafficWatch.hadRxSince` / `resetStall`；`onMainNodeTick` / `probeMainNode` / `scheduleMainNotification` / 直连检测 / 主节点与“不稳定”通知；`check()` 与 `markRecoveredByTraffic` 记中断账；`onNetworkEpoch` / `reset` / `refreshTargets` 接线 |
+| app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt | +681 / -5 | 主节点档位/叶子解析/网络闸门/稳定期/探测与冷却/通知判断纯函数；`RouteNodeFlapTracker` + `RouteNodeAlertDecision`；`RouteNodeTrafficWatch.hadRxSince` / `resetStall`；`onMainNodeTick` / `probeMainNode` / `scheduleMainNotification` / 直连检测 / 主节点与“不稳定”通知；`check()` 与 `markRecoveredByTraffic` 记中断账；`onNetworkEpoch` / `reset` / `refreshTargets` 接线 |
 | app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt | +2 / -0 | 进入 Stopped 时 `RouteNodeHealth.onServiceStopped()` |
 | app/src/main/res/values/strings.xml | +4 / -0 | `main_node_failed_notification_{title,text}`、`route_node_flap_notification_{title,text}` 英文 |
 | app/src/main/res/values-zh-rCN/strings.xml | +4 / -0 | 同上简体中文 |
 | app/src/main/res/values-zh-rHK/strings.xml | +4 / -0 | 同上繁体中文 |
 | app/src/main/res/values-zh-rTW/strings.xml | +4 / -0 | 同上繁体中文 |
-| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeMainHealthTest.kt | +248 / -0 | 20 用例：档位与时序、叶子解析、网络闸门、稳定期、是否探测、测通清零确认、冷却 2/10 分钟、退避 10/20/40、提醒仍在不重复、反复中断（3 次/30 分钟、2 小时一次、持续 10 分钟提醒一次、窗口外不计、未确认失败的恢复不计）、`hadRxSince`/`resetStall` |
+| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeMainHealthTest.kt | +259 / -0 | 21 用例：档位与时序、叶子解析、网络闸门（直连单独决定、网络问题 1 分钟后再试）、稳定期、是否探测、测通清零确认、冷却 2/10 分钟、退避 10/20/40、提醒仍在不重复、反复中断（3 次/30 分钟、2 小时一次、持续 10 分钟提醒一次、窗口外不计、未确认失败的恢复不计）、`hadRxSince`/`resetStall` |
