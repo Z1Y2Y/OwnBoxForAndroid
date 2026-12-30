@@ -295,7 +295,8 @@ type LoadBalance struct {
 	ring                         *consistentHashRing
 	ticker                       *time.Ticker
 	close                        chan struct{}
-	started                      bool
+	started                      atomic.Bool
+	closed                       atomic.Bool
 	lastActive                   common.TypedValue[time.Time]
 	checking                     atomic.Bool
 	access                       sync.Mutex
@@ -669,7 +670,7 @@ func (s *LoadBalance) resetFailedOutbound(idx int) {
 func (s *LoadBalance) triggerUrgentCheck() bool {
 	now := s.now()
 	s.access.Lock()
-	if !s.started || s.isClosed() {
+	if !s.started.Load() || s.isClosed() {
 		s.access.Unlock()
 		return false
 	}
@@ -716,7 +717,7 @@ func (s *LoadBalance) onNodePassiveStall(idx int) {
 func (s *LoadBalance) InterfaceUpdated(ctx context.Context) {
 	now := s.now()
 	s.access.Lock()
-	if !s.started || s.isClosed() {
+	if !s.started.Load() || s.isClosed() {
 		s.access.Unlock()
 		return
 	}
@@ -731,7 +732,7 @@ func (s *LoadBalance) InterfaceUpdated(ctx context.Context) {
 			if s.pendingInterfaceTimer == nil {
 				s.pendingInterfaceTimer = time.AfterFunc(remaining, func() {
 					s.access.Lock()
-					if !s.started || s.isClosed() {
+					if !s.started.Load() || s.isClosed() {
 						s.pendingInterfaceTimer = nil
 						s.pendingInterfaceCtx = nil
 						s.access.Unlock()
@@ -772,7 +773,7 @@ func (s *LoadBalance) OnDeviceWake() bool {
 	now := s.now()
 	lastCheck := s.LastCheckTime()
 	s.access.Lock()
-	if !s.started || s.isClosed() {
+	if !s.started.Load() || s.isClosed() {
 		s.access.Unlock()
 		return false
 	}
@@ -795,11 +796,14 @@ func (s *LoadBalance) PerformUpdateCheck() {
 }
 
 func (s *LoadBalance) Touch() {
-	if !s.started || !s.isLeastPing() {
+	if !s.started.Load() || s.closed.Load() || !s.isLeastPing() {
 		return
 	}
 	s.access.Lock()
 	defer s.access.Unlock()
+	if s.closed.Load() {
+		return
+	}
 	if s.ticker != nil {
 		s.lastActive.Store(time.Now())
 		return
@@ -863,7 +867,11 @@ func (s *LoadBalance) Start(stage adapter.StartStage, scope *adapter.Scope) erro
 		s.restorePersistedAppSticky()
 	case adapter.StartStateStarted:
 		s.access.Lock()
-		s.started = true
+		if s.closed.Load() {
+			s.access.Unlock()
+			return nil
+		}
+		s.started.Store(true)
 		s.lastActive.Store(s.now())
 		s.lastInterfaceAt = s.now()
 		if s.pause != nil && s.wakePauseCallback == nil {
@@ -877,7 +885,9 @@ func (s *LoadBalance) Start(stage adapter.StartStage, scope *adapter.Scope) erro
 			go s.CheckOutbounds()
 		}
 		s.access.Unlock()
-		scope.Add(s.Close)
+		if scope != nil {
+			scope.Add(s.Close)
+		}
 	}
 	return nil
 }
@@ -885,6 +895,8 @@ func (s *LoadBalance) Start(stage adapter.StartStage, scope *adapter.Scope) erro
 func (s *LoadBalance) Close() error {
 	var pauseCb, wakeCb *list.Element[pause.Callback]
 	s.access.Lock()
+	s.closed.Store(true)
+	s.started.Store(false)
 	if s.pendingInterfaceTimer != nil {
 		s.pendingInterfaceTimer.Stop()
 		s.pendingInterfaceTimer = nil
@@ -1633,6 +1645,9 @@ func (s *LoadBalance) DialContext(ctx context.Context, network string, destinati
 	}
 	var lastErr error
 	for i, idx := range indices {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		candidate := s.outbounds[idx]
 		var (
 			conn net.Conn
@@ -1713,6 +1728,9 @@ func (s *LoadBalance) DialContext(ctx context.Context, network string, destinati
 			})
 			conn = pc
 			return s.interruptGroup.NewConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
+		}
+		if ctx.Err() != nil {
+			return nil, err
 		}
 		s.recordDialOutcomeFailure(idx)
 		lastErr = err
@@ -1795,6 +1813,9 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
 	}
 	var lastErr error
 	for i, idx := range indices {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		candidate := s.outbounds[idx]
 		var (
 			conn net.PacketConn
@@ -1879,6 +1900,9 @@ func (s *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
 			})
 			conn = ppc
 			return s.interruptGroup.NewPacketConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
+		}
+		if ctx.Err() != nil {
+			return nil, err
 		}
 		s.recordDialOutcomeFailure(idx)
 		lastErr = err

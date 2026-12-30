@@ -1749,7 +1749,13 @@ class MainActivity : ThemedActivity(),
         val prevLeaf = lastKnownLeafOnStop
         val curProfile = DataStore.currentProfile
         val curLeaf = DataStore.activeLeafProfileId
-        val changed = (prevProfile > 0L && prevProfile != curProfile) ||
+        val selectedMismatch = DataStore.serviceState.connected &&
+            curProfile > 0L && DataStore.selectedProxy != curProfile
+        if (selectedMismatch) {
+            DataStore.selectedProxy = curProfile
+        }
+        val changed = selectedMismatch ||
+            (prevProfile > 0L && prevProfile != curProfile) ||
             (prevLeaf != curLeaf && (prevLeaf > 0L || curLeaf > 0L))
         if (!pendingBackgroundProfileSync && !changed) return
         pendingBackgroundProfileSync = false
@@ -1798,14 +1804,14 @@ class MainActivity : ThemedActivity(),
                     refreshNavMenu(DataStore.enableClashAPI)
                 }
                 Key.PROFILE_ID -> {
+                    runOnDefaultDispatcher {
+                        io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(applicationContext)
+                    }
                     if (!isUiStarted()) {
                         pendingBackgroundProfileSync = true
                         return@runOnMainDispatcher
                     }
                     refreshConfigurationProfileState()
-                    runOnDefaultDispatcher {
-                        io.nekohasekai.sagernet.widget.OwnBoxWidgetProvider.updateWidgets(applicationContext)
-                    }
                     LandingIpManager.clearCache(resetBackoff = true)
                     binding.stats.resetAutoTestBackoff()
                     if (DataStore.serviceState.connected) {

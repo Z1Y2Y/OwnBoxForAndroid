@@ -53,7 +53,7 @@ class TcpPing(service: ISagerNetService? = null) {
         val socket = Socket()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                runCatching { SagerNet.underlyingNetwork?.bindSocket(socket) }
+                runCatching { SagerNet.resolveActivePhysicalNetwork()?.bindSocket(socket) }
             }
             runCatching { DataStore.vpnService?.protect(socket) }
 

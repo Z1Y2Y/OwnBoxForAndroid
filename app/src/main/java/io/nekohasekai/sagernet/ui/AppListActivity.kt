@@ -258,8 +258,11 @@ class AppListActivity : ThemedActivity() {
         when (item.itemId) {
             R.id.action_invert_selections -> {
                 runOnDefaultDispatcher {
+                    // Patch 54 (upstream b7248c14): invert against a snapshot so apps
+                    // sharing one UID are not toggled back by the second visit.
+                    val proxiedUidsOld = proxiedUids.clone()
                     for (app in apps) {
-                        if (proxiedUids.contains(app.uid)) {
+                        if (proxiedUidsOld.contains(app.uid)) {
                             proxiedUids.delete(app.uid)
                         } else {
                             proxiedUids[app.uid] = true
