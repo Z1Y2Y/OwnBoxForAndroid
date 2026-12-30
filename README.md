@@ -267,6 +267,39 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
   正常；更新正常完成时取消按钮消失。
 
+## v26.12.12.6 / 2703（2026-12-30）：当前主节点失效提醒、反复中断提示、路由节点亮屏快档、URL 测试复测提速（补丁 56 新增，补丁 36、40 重新生成，补丁 48 仅上下文重生成）
+
+**versionName 26.12.12.6 / versionCode 2703**（nb4a VERSION_NAME 26.12.12.6、VERSION_CODE 640；workflow
+`-PoverrideVersionCode=2703`；SINGBOX_VERSION v1.15.0-beta.6 不变）。上游仍评估到 **v26.12.12.84-preview**（本轮没有上游内容）；
+选择性 backport 模式不变。补丁集增至 **57 块**（00a–56，无 12、32；00 为测试版身份不计）。
+
+按“归到所属补丁、已有的更新、只有真正新的才新建”的规则：
+
+| 补丁 | 文件 | formal 提交 | 情况 |
+|---|---|---|---|
+| 36（重新生成） | `36-route-node-quiet-and-grace.patch` | `07bb092e`（含 nb4a 版本号） | 路由节点亮屏快档属于既有路由节点健康功能的时序（流量门槛/复测由 36 最后定型），并入 36 |
+| 56（新建） | `56-route-node-main-node-alert-and-flapping.patch` | `bb4d5ba7` | 当前主节点监控 + 直连网络闸门 + 时好时坏节点冷却 + 反复中断提示，全新功能 |
+| 40（重新生成） | `40-url-test-auto-retry.patch` | `9cd2624e` + `2b367fcd` | 复测阶段立即显示“准备重试 N 个节点…”、开测即显示节点名、延迟 500/300 ms、默认复测并发 2；超时失败不再做第二次尝试（只对快速偶发失败） |
+| 48（仅上下文重生成） | `48-subscription-ua-reset.patch` | 无（formal 不变） | 48 把 zh-rTW strings.xml 整文件 CRLF→LF；补丁 40 在该文件新增一行后，48 的整文件 hunk 必须带上这一行才能贴上，内容改动不变 |
+
+workflow 期望由 `e47eeefe` 另提交；`2b367fcd` 为补丁 40 的追加修订（复测超时不再二次尝试 + 契约测试跟随新进度文案；第一次 CI run 52754637840 只挂在该契约测试上）。
+
+## 校验结果（26.12.12.6，2026-12-30）
+
+- formal HEAD `2b367fcd`（`b5ed8d2a` 之上补丁 36 快档 `07bb092e`（含 nb4a 版本号）+ 补丁 56 `bb4d5ba7` + 补丁 40 修订 `9cd2624e`
+  + workflow 期望 `e47eeefe` + 补丁 40 追加修订 `2b367fcd`，快进推送，非强推）。
+- **重放校验**：全新 v26.12.12（`2febdba1`）按 00a → … → 35 → 36（重新生成）→ 37 → 38 → 39 → 40（重新生成）→ 41 → … → 47 →
+  48（上下文重生成）→ 49 → … → 55 → 56 顺序（不含 00）逐块 `git apply --check` + `git apply`，**57 块全部干净贴上、零 .rej**；
+  重放树与 formal `2b367fcd` 仅差已知 10 个非代码文件（preview.yml、release.yml、test1-artifact-only.yml、6 个身份文件、nb4a.properties）。
+- **CI**：Formal Artifact Only run **52756554481**（head `2b367fcd`）通过：版本化 sing-box 补丁回归、libcore Go 测试、
+  `app:testPreviewDebugUnitTest`（含新增 RouteNodeFastTierTest 4 用例、RouteNodeMainHealthTest 20 用例、改过的 UrlTestRetry 用例）、
+  签名/身份（versionName 26.12.12.6、versionCode 2703）/ABI 自检。
+- **APK**：artifact `MyBox-26.12.12.6-arm64-v8a`（id `18243528906`），26,575,846 字节，SHA256
+  `79de442c8256f7ad185906e97e44e1ce6704f8273e1ca8dc9933e69dc07a4308`（与 CI sha256sums.txt 一致）。
+- 未真机测试。重点：① 当前节点断流约 25 秒（亮屏）后弹「当前节点 X 不可用」，切换节点/节点恢复后通知自动撤掉；
+  ② 本机断网/飞行模式不弹；③ 时好时坏的节点 30 分钟内断 3 次以上只弹一条「不稳定」提示；④ 组内测速后复测阶段立即显示
+  「准备重试 N 个节点…」，每个复测节点开测即显示名字；超时的节点不再二次尝试，4 个超时节点在默认 2 路并发下约 2 × 复测超时结束。
+
 ## v26.12.12.5 / 2702（2026-12-30）：上游 .79 修复、测速盒先关后放槽、回环订阅与 ?sni= 链接（补丁 54、55，补丁 40 修订）
 
 **versionName 26.12.12.5 / versionCode 2702**（nb4a VERSION_NAME 26.12.12.5、VERSION_CODE 639；workflow
@@ -1616,9 +1649,18 @@ URL 测速却恒「不可用」。
 
 ---
 
-## 36-route-node-quiet-and-grace.patch（正式版修复 26.12.12.1：改规则不作废结果、编辑时静默、30 秒观望、策略组对照）
+## 36-route-node-quiet-and-grace.patch（正式版修复 26.12.12.1：改规则不作废结果、编辑时静默、30 秒观望、策略组对照；26.12.12.6/2703 并入亮屏快档）
 
-8 个文件，+497 / -98（另有 `nb4a.properties` 版本升 26.12.12.1 / 633、workflow
+**26.12.12.6 / 2703 并入（formal `07bb092e`）**：路由节点亮屏快档。亮屏且该节点 60 秒内有过流量（rx 或 tx）时，卡顿窗口
+30 秒 → **15 秒**（仍要求有 tx 没 rx 且 ≥8KB），确认复测 15 秒 + 45 秒 → **+5 秒、+10 秒**（连同卡顿约 30 秒）；熄屏或节点闲置
+沿用 30 秒、15 秒 + 45 秒、退避 10/20/40 分钟、测通后冷却 10 分钟。纯函数 `routeRuleNodeTier(interactive, hadTrafficWithinActiveWindow)`
+返回 `RouteNodeProbeTier`；`routeNodeConfirmRetryDelays` 增 `fast` 参数；`RouteNodeTrafficWatch.isStalled(id, now, windowMs)` 按档位
+窗口判断，“最近还在发”窗口 `routeNodeStallRecentTxMs = max(窗口, 20 秒)`（流量循环亮屏 6~15 秒一 tick 不漏判）；`check()` 增
+`fastIds`；流量循环按节点选档；常量 `ROUTE_NODE_EPOCH_SETTLE_MS` / `ROUTE_NODE_AFTER_OK_COOLDOWN_MS` 提到顶层（值不变）；顺手修
+没有路由规则时 `targetIds` 恒空导致每 5 秒读一次库（改按刷新间隔读）。没有新的定时轮询，`PROBE_CONCURRENCY` 与退避不变。
+新增 `RouteNodeFastTierTest`（4 用例）。本补丁现为 9 个文件，+652 / -108。
+
+8 个文件，+497 / -98（26.12.12.1 原始版本；另有 `nb4a.properties` 版本升 26.12.12.1 / 633、workflow
 期望升 26.12.12.1 / 2696 两个身份文件不进补丁）。来源：formal 提交 `a62bb361`
 + `09484c01` + `20438821`（workflow 期望由 `184a840a` 另提交；`09484c01` 把静默窗口并进
 `RouteSettingsActivity` 已有的 `onResume` 覆写，修掉重复覆写；`20438821` 修正契约测试的守卫匹配）。用户这轮的痛点：改完一条失效规则返回，
@@ -1657,14 +1699,15 @@ URL 测速却恒「不可用」。
 
 | 文件 | + / - | 说明 |
 |---|---|---|
-| app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt | +182 / -15 | 规则重载窗口/静默窗口/8 秒超时/流量门槛常量与纯函数；`scheduleFailureNotification` 30 秒观望；`maybeNotify` 静默判断；`controlProbe` 支持策略组；`RouteNodeTrafficWatch` 默认 30s/8KB |
+| app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt | +275 / -25 | 规则重载窗口/静默窗口/8 秒超时/流量门槛常量与纯函数；`scheduleFailureNotification` 30 秒观望；`maybeNotify` 静默判断；`controlProbe` 支持策略组；`RouteNodeTrafficWatch` 默认 30s/8KB；2703 亮屏快档（`routeRuleNodeTier`、`isStalled` 窗口参数、`fastIds`） |
 | app/src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt | +23 / -65 | 删除模态详情框与抑制标记；onResume/onPause 续静默窗口；规则变更重载打标记；返回时 `clearAlerted(includeNotify = false)` |
 | app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | +42 / -0 | 跨进程 `routeNodeRuleReloadAtMs` / `routeNodeQuietUntilMs` 及读写函数 |
 | app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt | +17 / -6 | Connected 时按规则重载标记跳过作废/清提醒/换 epoch；真断开与真换网时清标记 |
 | app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | +4 / -1 | 规则重载后不再调度“连接后补测” |
 | app/src/main/java/io/nekohasekai/sagernet/ui/RouteSettingsActivity.kt | +11 / -0 | 保存/删除规则打重载标记；onResume/onPause 续静默窗口 |
 | app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeHealthTest.kt | +100 / -11 | 新门槛用例（30s/16s、大上传、8KB 边界）、规则重载窗口/静默窗口/8 秒保底/策略组对照纯函数用例 |
-| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeQuietWiringTest.kt | +118 / -0 | 新增源码契约测试：服务 Connected 分支、路由页无弹框与静默、MainActivity 不补测、通知观望与 8 秒保底接线 |
+| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeQuietWiringTest.kt | +120 / -0 | 新增源码契约测试：服务 Connected 分支、路由页无弹框与静默、MainActivity 不补测、通知观望与 8 秒保底接线 |
+| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeFastTierTest.kt | +60 / -0 | 2703：快档/慢档选择与总时长、`fast` 复测间隔、自定义卡顿窗口、“最近还在发”窗口下限 |
 
 ---
 
@@ -1704,7 +1747,18 @@ URL 测速却恒「不可用」。
 
 ---
 
-## 40-url-test-auto-retry.patch（正式版新增 26.12.12.2，最终版 2699，26.12.12.3/2700 修订，26.12.12.5/2702 并入上游 f3df457e：URL 测试失败自动复测与设置项）
+## 40-url-test-auto-retry.patch（正式版新增 26.12.12.2，最终版 2699，26.12.12.3/2700 修订，26.12.12.5/2702 并入上游 f3df457e，26.12.12.6/2703 复测提速：URL 测试失败自动复测与设置项）
+
+**26.12.12.6 / 2703 修订（formal `9cd2624e`）**：复测阶段一开始（等第一轮实例关闭之前）对话框与通知就显示「准备重试 N 个节点…」
+（新字符串 `connection_test_retry_preparing`，en / zh-rCN / zh-rHK / zh-rTW 四份），不再停留在第一轮最后一个节点；每个复测节点
+**开测时**就在对话框显示其名字（`TestDialog.retryStarted`，状态“测试中”），结果落地后再由 `updateRetry` 刷新。`RETRY_DELAY_MS`
+2000 → **500**，`SECOND_ATTEMPT_DELAY_MS` 800 → **300**；默认复测并发 `CONCURRENT` 1 → **2**（`test_settings_defaults.xml` 同步；
+TestInstance 已在 close() 之后才放槽，2 路不会叠出半关闭实例），用户已保存的值不变。等实例关闭（100 ms 轮询、8 s 上限）与复测超时
+公式不变。**复测超时不再二次尝试**（`2b367fcd`）：复测第一次失败若是超时——按报错（`isUrlTestTimeoutError`：timeout / timed out /
+deadline exceeded / context deadline）或按耗时（≥ 复测超时的一半）——直接定论，不再等 300 ms 再测一次；只有快速偶发失败（连接重置、EOF、
+broken pipe、refused、TLS 握手中断、未识别且未超时的错误）才做第二次尝试（`isFastTransientUrlTestFailure`，`shouldRetryAttemptAgain`
+增 `elapsedMs` / `timeoutMs` 参数，`runBatchUrlTest` 记录每次尝试耗时）。默认 2 路并发下 4 个超时节点约 2 × 复测超时结束
+（原约 4 ×（2 × 复测超时 + 0.8 s））。测试同步更新。本补丁现为 17 个文件，+1298 / -85。
 
 **26.12.12.5 / 2702 修订（formal `2f85147d`，上游 f3df457e 的 TestInstance 部分）**：`TestInstance.doTest()` 不再在拿到结果时立刻
 resume，而是先记下延迟/异常，等 `finally` 里 `close()` 完成、`liveInstances` 递减之后再 `tryResume` / `tryResumeWithException`。
@@ -1715,15 +1769,15 @@ resume，而是先记下延迟/异常，等 `finally` 里 `close()` 完成、`li
 TestInstance.kt 现为 +24 / -4，UrlTestRetrySettingsContractTest.kt +229 / -0。
 
 
-17 个文件，+1182 / -85（版本号不更新，无身份文件改动）。来源：formal 提交 `4d64c1c1`（2698 首版）+
+17 个文件，+1298 / -85（版本号不更新，无身份文件改动；2703 起见上段修订）。来源：formal 提交 `4d64c1c1`（2698 首版）+
 `f1a1e794`（2699 改进）+ `214f001d`（2700 修订，不改版本号）+ `2f85147d`（2702，上游 f3df457e 先关后放槽），四次迭代合并为一块，本节与补丁文件只记
-最终形态（同补丁 30 的做法）。连通性测试设置对话框新增「失败自动重试」区（开关默认开；并发默认 **1**；
+最终形态（同补丁 30 的做法）。连通性测试设置对话框新增「失败自动重试」区（开关默认开；并发默认 **2**（2703 前为 1）；
 最多默认 10，0=不限、超过只重试前 N 个；失败占比默认 30，0/100=不限；附三条说明文字），`urlTest()`
 第一轮行为不变，仅对 status==3 且 `isTransientUrlTestError` 判为偶发的失败，按 `planUrlTestRetry` 决策、
 `orderUrlTestRetryCandidates` 排序取前 N 个；复测前先等第一轮所有 `TestInstance` 关闭（`TestInstance.liveCount`
-归零，每 100 ms 轮询，最多 8 s，可取消），再等 **2000 ms**；复测默认串行，单次请求超时用
+归零，每 100 ms 轮询，最多 8 s，可取消），再等 **500 ms**（2703 前 2000 ms）；复测默认 2 路并发，单次请求超时用
 `urlTestRetryTimeoutMillis(timeout) = max(5000, min(2×timeout, timeout+5000))`（`UrlTest` 新增 `timeoutOverride`，
-`totalTimeoutMillis` 同步用它）；复测中节点再次偶发失败时等 800 ms 立即再试一次（每节点最多 2 次，只落库最终结果）；
+`totalTimeoutMillis` 同步用它）；复测中节点**快速**偶发失败时等 300 ms（2703 前 800 ms）立即再试一次（超时不再试，2703）（每节点最多 2 次，只落库最终结果）；
 每次复测尝试写 trace（所用超时、等待实例关闭的时长、剩余实例数）。两轮共用 `runBatchUrlTest`；复测进度独立计数。
 
 2700 修订缘由：用户反馈组内测试后复测的节点仍超时，但随后单独测同一节点正常。代码路径相同（都走
@@ -1737,19 +1791,19 @@ TestInstance.kt 现为 +24 / -4，UrlTestRetrySettingsContractTest.kt +229 / -0�
 | app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | +12 / -0 | 4 个 typed 属性，默认值读 `test_settings_defaults.xml` 资源 |
 | app/src/main/java/io/nekohasekai/sagernet/bg/proto/TestInstance.kt | +24 / -4 | 伴生 `liveInstances`（`doTest` 启动时 +1，`finally` 中 `close()` 完成后 -1），公开 `TestInstance.liveCount`；close trace 带剩余实例数；结果在 close 之后才 resume（2702，上游 f3df457e） |
 | app/src/main/java/io/nekohasekai/sagernet/bg/proto/UrlTest.kt | +3 / -1 | 构造参数 `timeoutOverride: Int? = null`，`timeout` 公开并优先用覆盖值，`totalTimeoutMillis` 随之变长 |
-| app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt | +261 / -80 | `TestDialog` 抽出 `profileLine`，`beginRetry(queuedIds)`（入队节点 `order.record(id,0,0)` 回待测区、进度「重试 0 / y」）/ `updateRetry`（进度与通知 0..y）；新增共用 `runBatchUrlTest`（两轮同一测试/落库/小组件/postUpdate 路径，第一轮 trace 日志不变）；`urlTest()` 记录本轮前延迟与原顺序、只收偶发 status 3 候补、排序取前 N、内存置 status 0 + postUpdate、可取消 `delay(RETRY_DELAY_MS)`、等第一轮 `TestInstance.liveCount` 归零（100 ms 轮询、8 s 上限）后可取消 `delay(RETRY_DELAY_MS)`、`min(并发, N)` 以 `UrlTest(targetUrl, service, retryTimeout)` 复测同一 `targetUrl`；`runBatchUrlTest` 增 `maxAttempts`/`liveWaitMs`，复测偶发失败等 800 ms 再试一次、只落库最终结果、逐次 trace |
+| app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt | +284 / -80 | `TestDialog` 抽出 `profileLine`，`beginRetry(queuedIds)`（入队节点 `order.record(id,0,0)` 回待测区、进度「重试 0 / y」，立即显示「准备重试 N 个节点…」）/ `retryStarted`（开测即显示节点名）/ `updateRetry`（进度与通知 0..y）；新增共用 `runBatchUrlTest`（两轮同一测试/落库/小组件/postUpdate 路径，第一轮 trace 日志不变）；`urlTest()` 记录本轮前延迟与原顺序、只收偶发 status 3 候补、排序取前 N、内存置 status 0 + postUpdate、可取消 `delay(RETRY_DELAY_MS)`、等第一轮 `TestInstance.liveCount` 归零（100 ms 轮询、8 s 上限）后可取消 `delay(RETRY_DELAY_MS)`、`min(并发, N)` 以 `UrlTest(targetUrl, service, retryTimeout)` 复测同一 `targetUrl`；`runBatchUrlTest` 增 `maxAttempts`/`liveWaitMs`，复测快速偶发失败（非超时、耗时 < 复测超时一半）等 300 ms 再试一次、只落库最终结果、逐次 trace |
 | app/src/main/java/io/nekohasekai/sagernet/ui/LiveLatencyOrder.kt | +5 / -0 | `record` 遇 status 0 移除结果（回到 pending），排队复测的节点不沉底 |
-| app/src/main/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicy.kt | +181 / -0 | 纯函数策略：默认常量（`CONCURRENT` 1、`RETRY_DELAY_MS` 2000、`INSTANCE_DRAIN_POLL_MS` 100 / `INSTANCE_DRAIN_MAX_WAIT_MS` 8000、`RETRY_TIMEOUT_MIN_MS` 5000、`MAX_ATTEMPTS_PER_NODE` 2、`SECOND_ATTEMPT_DELAY_MS` 800）、`urlTestRetryTimeoutMillis`、`shouldRetryAttemptAgain`、`normalizeUrlTestRetry*` 非法值回退、`isTransientUrlTestError`（永久标记优先，未知按偶发）、`UrlTestRetryCandidate` + `orderUrlTestRetryCandidates`、`planUrlTestRetry`（关闭/空/全失败/失败数>5 且占比超限跳过，≤5 免占比；`retryCount = min(候补, N)`） |
+| app/src/main/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicy.kt | +220 / -0 | 纯函数策略：默认常量（`CONCURRENT` 2、`RETRY_DELAY_MS` 500、`INSTANCE_DRAIN_POLL_MS` 100 / `INSTANCE_DRAIN_MAX_WAIT_MS` 8000、`RETRY_TIMEOUT_MIN_MS` 5000、`MAX_ATTEMPTS_PER_NODE` 2、`SECOND_ATTEMPT_DELAY_MS` 300）、`urlTestRetryTimeoutMillis`、`shouldRetryAttemptAgain`（2703 起只对快速偶发失败：`isUrlTestTimeoutError` / `isFastTransientUrlTestFailure`）、`normalizeUrlTestRetry*` 非法值回退、`isTransientUrlTestError`（永久标记优先，未知按偶发）、`UrlTestRetryCandidate` + `orderUrlTestRetryCandidates`、`planUrlTestRetry`（关闭/空/全失败/失败数>5 且占比超限跳过，≤5 免占比；`retryCount = min(候补, N)`） |
 | app/src/main/java/moe/matsuri/nb4a/ui/UrlTestPreference.kt | +43 / -0 | 绑定/保存复测开关与 3 个数字项；关闭开关时禁用并变灰数字项 |
 | app/src/main/res/layout/layout_urltest_preference_dialog.xml | +134 / -0 | 新增 `retry_layout`（默认 gone，避免影响共用该布局的 `LinkOrContentPreference`）、`switch_retry_enabled`、`retry_scope_note`、3 个数字输入框、`retry_max_count_hint` / `retry_fail_percent_hint` |
-| app/src/main/res/values/strings.xml | +9 / -0 | `connection_test_retry_{section,enabled,concurrent,max_count,fail_percent,progress,max_count_hint,fail_percent_hint,scope_note}` 英文 |
-| app/src/main/res/values-zh-rCN/strings.xml | +9 / -0 | 同上简体中文（「重试」） |
-| app/src/main/res/values-zh-rTW/strings.xml | +9 / -0 | 同上繁体中文（「重試」，保持 CRLF） |
-| app/src/main/res/values-zh-rHK/strings.xml | +9 / -0 | 同上繁体中文（香港） |
-| app/src/main/res/values/test_settings_defaults.xml | +4 / -0 | `default_connection_test_retry_*` = true / 1 / 10 / 30 |
+| app/src/main/res/values/strings.xml | +10 / -0 | `connection_test_retry_{section,enabled,concurrent,max_count,fail_percent,progress,preparing,max_count_hint,fail_percent_hint,scope_note}` 英文 |
+| app/src/main/res/values-zh-rCN/strings.xml | +10 / -0 | 同上简体中文（「重试」；「准备重试 %1$d 个节点…」） |
+| app/src/main/res/values-zh-rTW/strings.xml | +10 / -0 | 同上繁体中文（「重試」，保持 CRLF；补丁 48 再转 LF） |
+| app/src/main/res/values-zh-rHK/strings.xml | +10 / -0 | 同上繁体中文（香港） |
+| app/src/main/res/values/test_settings_defaults.xml | +4 / -0 | `default_connection_test_retry_*` = true / 2 / 10 / 30 |
 | app/src/test/java/io/nekohasekai/sagernet/ui/LiveLatencyOrderTest.kt | +12 / -0 | 新增 1 用例：status 0 回到待测区、复测成功后前移 |
-| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicyTest.kt | +234 / -0 | 21 个纯函数单测（决策边界、只复测前 N、占比上限优先、偶发/永久分类、未知按偶发、候补排序、延迟/等待实例常量、默认串行、复测超时公式、第二次尝试条件、非法设置回退） |
-| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt | +229 / -0 | 7 个契约测试（默认资源、布局 ID 与默认隐藏、DataStore/配置页接线与偶发分类/前 N/等实例关闭在延迟前/复测超时与第二次尝试、TestInstance 计数在 close 后递减与 UrlTest 超时覆盖、共用测试路径、复测独立进度与 pending、四份 locale 字符串） |
+| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicyTest.kt | +279 / -0 | 23 个纯函数单测（决策边界、只复测前 N、占比上限优先、偶发/永久分类、未知按偶发、候补排序、延迟/等待实例常量、默认 2 路并发（已存 1 保持 1）、复测超时公式、第二次尝试只限快速偶发失败、超时识别、4 个超时节点 2 路并发约 2 × 复测超时、非法设置回退） |
+| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt | +234 / -0 | 7 个契约测试（默认资源（复测并发 2）、布局 ID 与默认隐藏、DataStore/配置页接线与偶发分类/前 N/等实例关闭在延迟前/复测超时与第二次尝试、TestInstance 计数在 close 后递减与 UrlTest 超时覆盖、共用测试路径、复测独立进度与 pending、「准备重试」与 `retryStarted` 接线、四份 locale 字符串（含 `connection_test_retry_preparing`）） |
 
 ---
 
@@ -2445,6 +2499,10 @@ GB/GiB/Gbps 不再被识别成英国（RegionExtractor/CountryFlagUtils/LiveUpda
 
 ## 48-subscription-ua-reset.patch（26.12.12.3 / 2700，上游 3ea95e8d）
 
+**26.12.12.6 / 2703 仅上下文重生成**：本补丁的 zh-rTW strings.xml 是整文件 hunk（CRLF→LF + `ua_preset_custom`）。补丁 40 在该文件
+新增 `connection_test_retry_preparing` 后，整文件 hunk 的旧/新两侧都要包含这一行才能贴上，因此按重放树重新生成；功能内容不变
+（zh-rTW 仍为 +1121 / -1120，其余文件逐字相同）。
+
 订阅 User-Agent 启动时不再被重置，只有显式“更新现有订阅”才改未锁定分组；UA 预设加“自定义”。未移植：贡献者主页。
 
 | 文件 | + / - |
@@ -2681,3 +2739,42 @@ dns-direct / dns-remote / dns-sub-* 的 domain_resolver 优先复用内置与自
 | app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionLoopbackTest.kt | 55/0 |
 | libcore/http.go | 38/1 |
 | libcore/subscription_network_test.go | 78/0 |
+
+## 56-route-node-main-node-alert-and-flapping.patch（26.12.12.6 / 2703，新建：当前主节点失效提醒、时好时坏节点、反复中断提示）
+
+7 个文件，+945 / -5。来源：formal 提交 `bb4d5ba7`（版本号与路由快档在 `07bb092e` / 补丁 36）。用户痛点：正在用的主节点挂了没有任何提醒——
+原先只盯“启用路由规则引用的单节点”，主节点只当对照，它不通被当成本机网络问题吞掉。
+
+1. **监控当前主节点**（只在代理服务运行时，复用 TrafficLooper 已有采样，不新增轮询）：普通节点 = `DataStore.selectedProxy`；
+   策略组 = 组里实际承载流量的叶子 `ActiveOutboundTracker.activeLeafProfileId`（还没上报时不猜组员，`mainNodeLeafProfileId`）。
+   选中项是否策略组在 `refreshTargets()` 读库缓存；选中项变化时立即重读。主节点叶子变化 = 切换节点：作废进行中的探测、清冷却/退避、
+   撤掉旧节点提醒，15 秒内不判（`isMainNodeSettling`，与换网/重连的 `ROUTE_NODE_EPOCH_SETTLE_MS` 同值）。
+2. **档位**（`mainNodeTier`）：亮屏 = 有 tx 没 rx（≥8KB）持续 **10 秒** → 立即探测，失败后 **+5 秒**、再 **+10 秒** 复测，三次都失败
+   才算失败（约 25 秒，不含单次探测耗时；单次超时仍 ≥8 秒）；熄屏 = 30 秒卡顿、15 秒 + 45 秒复测。期间真实 rx 回来即判好。
+3. **网络闸门不依赖主节点**（`isMainNodeNetworkIssue`）：底层非 VPN 网络 VALIDATED **且** 直连检测通过才算网络正常。直连检测用
+   绑定物理网络并 `VpnService.protect()` 的 socket，并发请求 `connect.rom.miui.com` / `connectivitycheck.platform.hicloud.com` /
+   `wifi.vivo.com.cn` / `www.google.cn` 的 `/generate_204`（要求 HTTP 204）或 TCP 连 `223.5.5.5:53` / `119.29.29.29:53`，任一成功即通，
+   单目标 3 秒。直连不通 = 本机网络问题，不提醒，1 分钟后才允许再测。
+4. **时好时坏的节点**：任何一次测通都清零“连续 3 次失败”确认（`isRouteNodeConfirmedFailure`）；主节点测通后冷却 **亮屏 2 分钟 /
+   熄屏 10 分钟**（`routeNodeNextProbeAfter`），路由节点冷却仍 10 分钟；确认失败后沿用 10/20/40 分钟退避，提醒仍挂在通知栏时不重复响
+   （`shouldNotifyMainNode`，Android M+ 读 `activeNotifications`，低版本按同节点去重键）。
+5. **通知**：「当前节点 <名称> 不可用」/「连续 3 次检测失败，直连网络正常。点按打开 App 切换节点。」，复用 `route-warning-v2` 高重要性渠道，
+   独立通知 id（不覆盖路由节点提醒），点按打开主界面（节点列表）。确认失败后观望：亮屏 5 秒、熄屏 30 秒（沿用
+   `ROUTE_NODE_NOTIFY_GRACE_MS`），期间有 rx 即撤销。节点恢复（rx 回来或再次测通）、切换节点、关闭路由节点检测开关
+   （沿用 `routeNodeHealthEnabled`，`reset()` 同时撤掉）或服务停止（`BaseService` 进入 Stopped 时 `onServiceStopped()`）都会撤掉提醒。
+   主节点提醒不受路由页静默窗口影响（静默窗口只为改路由规则时不打扰）。
+6. **反复中断提示**（`RouteNodeFlapTracker`，主节点与路由节点共用，按节点 id，纯内存在 :bg）：同一节点 30 分钟内 ≥3 次“确认失败 → 恢复”，
+   下一次确认失败时不再发普通失败提醒，而是发**一条**纯提示「节点 <名称> 不稳定（30 分钟内反复中断 N 次）」（每节点 2 小时最多一次，
+   点按打开 App，不自动切换节点、不改规则）；2 小时窗口内该节点的普通失败提醒压下，除非持续失败满 10 分钟（窗口内只再提醒一次）。
+   切换节点/停服务/换网只作废“持续失败”计时，不算一次恢复。路由节点的判定接在 `scheduleFailureNotification` 观望之后
+   （`applyFlapDecisions`）；UI 进程回到后台补发的 `notifyCurrentFailures` 不经过该判定（它只按签名去重）。
+
+| 文件 | + / - | 说明 |
+|---|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/route/RouteNodeHealth.kt | +679 / -5 | 主节点档位/叶子解析/网络闸门/稳定期/探测与冷却/通知判断纯函数；`RouteNodeFlapTracker` + `RouteNodeAlertDecision`；`RouteNodeTrafficWatch.hadRxSince` / `resetStall`；`onMainNodeTick` / `probeMainNode` / `scheduleMainNotification` / 直连检测 / 主节点与“不稳定”通知；`check()` 与 `markRecoveredByTraffic` 记中断账；`onNetworkEpoch` / `reset` / `refreshTargets` 接线 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt | +2 / -0 | 进入 Stopped 时 `RouteNodeHealth.onServiceStopped()` |
+| app/src/main/res/values/strings.xml | +4 / -0 | `main_node_failed_notification_{title,text}`、`route_node_flap_notification_{title,text}` 英文 |
+| app/src/main/res/values-zh-rCN/strings.xml | +4 / -0 | 同上简体中文 |
+| app/src/main/res/values-zh-rHK/strings.xml | +4 / -0 | 同上繁体中文 |
+| app/src/main/res/values-zh-rTW/strings.xml | +4 / -0 | 同上繁体中文 |
+| app/src/test/java/io/nekohasekai/sagernet/route/RouteNodeMainHealthTest.kt | +248 / -0 | 20 用例：档位与时序、叶子解析、网络闸门、稳定期、是否探测、测通清零确认、冷却 2/10 分钟、退避 10/20/40、提醒仍在不重复、反复中断（3 次/30 分钟、2 小时一次、持续 10 分钟提醒一次、窗口外不计、未确认失败的恢复不计）、`hadRxSince`/`resetStall` |
