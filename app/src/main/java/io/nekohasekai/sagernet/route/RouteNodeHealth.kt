@@ -31,7 +31,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -68,9 +70,13 @@ import java.util.concurrent.atomic.AtomicLong
  *    · 切网络/重连 VPN 后 15 秒，只测 30 分钟内用过的节点；从没用过的路由永远不在后台测。
  *  - 确认：第一次失败只算疑似，后台 15 秒、45 秒后各复测（跨约 1 分钟），连续 3 次都失败才算失败；
  *  - 排除本机断网：别的节点刚有回包 → 网络正常；否则测当前主节点做对照（主节点是策略组时
- *    先解析组里当前选中的出站节点）；只有两者都拿不到时才看系统的 VALIDATED（国内很多机型
- *    这个标志常年 false，不能让它挡住真故障）；
+ *    先解析组里当前选中的出站节点）；对照测不通或拿不到对照时做直连检测（补丁 56：受保护 socket
+ *    直连国内 generate_204 / 公共 DNS TCP 53，与主节点闸门同一个检测，强制门户算不通），直连通 =
+ *    不是网络问题照常提醒；不看系统 VALIDATED（国内很多机型这个标志常年 false，不能让它挡住真故障）；
  *  - 系统通知只发给“正在用”的节点（上面几种触发），没在用的备用路由挂了只在路由页标红；
+ *  - 路由节点恰好就是当前主节点时，只发主节点提醒（“当前节点 X 不可用”），路由提醒跳过它，
+ *    反复中断账也只由主节点那边记（补丁 56 / 2705）；路由页照常标红。路由检测先确认了主节点失败时，
+ *    立即交给主节点路径复核并提醒（主节点的卡顿判据抓不到 tx 为 0 的失败，不交接会漏提醒）。
  *  - 确认失败后退避：10 → 20 → 40 分钟才再测一次，期间有回包就立即判恢复。
  *
  * 不打断编辑（补丁 36）：
@@ -414,16 +420,42 @@ internal class RouteNodeTrafficWatch(
 /**
  * 确认失败后再判断“是节点挂了，还是本机网络本身不通”。
  *
- * 补丁 34：优先信对照（别的节点刚有回包，或当前主节点测得通）；只有拿不到对照时才看系统
- * VALIDATED。补丁 33 先看 VALIDATED，国内很多机型/Wi-Fi 下它常年 false，会把真故障全吞掉。
+ * 补丁 34：优先信对照（别的节点刚有回包，或当前主节点测得通）。对照通 → 网络正常，直接判节点失败。
+ * 补丁 56（2705）：不再看系统 VALIDATED（国内很多 ROM 从不置位，会把真故障全吞掉）。对照测不通
+ * （controlOk = false，可能只是主节点自己也挂了）或拿不到对照（null）时，再做与主节点闸门相同的
+ * 直连检测：通 → 不是网络问题（照常提醒）；不通 → 本机网络问题（不提醒，按原有节奏再试）。
+ * 这样主节点挂掉不会把路由节点的提醒一起吞掉。
  *
  * @param controlOk 对照结果；null = 没有可用的对照
- * @param underlyingValidated 底层（非 VPN）网络是否被系统验证可上网；只在没有对照时使用
+ * @param directOk 直连检测；只在对照不是 true 时才调用（每次判断最多一次，10 秒内复用）
  * @return true = 是网络问题，不算节点失败、不提醒
+ * 纯函数（inline，调用处可以在 lambda 里挂起），便于单元测试。
+ */
+internal inline fun isRouteNodeNetworkIssue(controlOk: Boolean?, directOk: () -> Boolean): Boolean =
+    if (controlOk == true) false else !directOk()
+
+/**
+ * 补丁 56（2705）：路由节点提醒去重。规则指向的节点就是当前主节点（叶子）时，只由主节点提醒
+ * 负责（“当前节点 X 不可用”），路由提醒把这些规则去掉；其它失败的路由节点照常提醒。
+ * mainLeafId ≤ 0（没在盯主节点，或策略组还没上报叶子）时不去重。纯函数，便于单元测试。
+ */
+internal fun routeRulesExcludingMainNode(failures: List<RuleEntity>, mainLeafId: Long): List<RuleEntity> =
+    if (mainLeafId <= 0L) failures else failures.filter { it.outbound != mainLeafId }
+
+/**
+ * 补丁 56（2705）：反复中断账归谁记。节点就是当前主节点时只由主节点那边记（确认失败 / 恢复），
+ * 路由节点检测不再重复记，保证同一节点每次“失败 → 恢复”只算一次。纯函数，便于单元测试。
+ */
+internal fun isFlapAccountedByMainNode(id: Long, mainLeafId: Long): Boolean =
+    mainLeafId > 0L && id == mainLeafId
+
+/**
+ * 补丁 56（2705）：路由检测确认了当前主节点失败、而主节点那边还没确认时，交给主节点路径复核并
+ * 提醒（路由提醒已跳过它，主节点的卡顿判据抓不到 tx 为 0 的失败，不交接会漏提醒）。
  * 纯函数，便于单元测试。
  */
-internal fun isRouteNodeNetworkIssue(controlOk: Boolean?, underlyingValidated: Boolean): Boolean =
-    if (controlOk != null) !controlOk else !underlyingValidated
+internal fun shouldHandOffToMainNode(routeConfirmedMainFailed: Boolean, mainLeafId: Long, mainFailedId: Long): Boolean =
+    routeConfirmedMainFailed && mainLeafId > 0L && mainFailedId != mainLeafId
 
 /**
  * 复测期间是否保留已有结论（不翻成“检测中”）。补丁 35。
@@ -574,6 +606,49 @@ internal const val MAIN_NODE_FAST_NOTIFY_GRACE_MS = 5_000L
 
 /** 补丁 56：直连检测每个目标的超时。 */
 internal const val MAIN_NODE_DIRECT_TIMEOUT_MS = 3_000
+
+/**
+ * 补丁 56（2705）：直连检测结果的复用窗口。主节点与路由节点两个闸门共用同一个检测，
+ * 同一轮判断（或两者几乎同时判断）只真正跑一次。
+ */
+internal const val DIRECT_CHECK_REUSE_MS = 10_000L
+
+/** 补丁 56（2705）：上一次直连检测结果是否还能复用。纯函数，便于单元测试。 */
+internal fun isDirectCheckReusable(now: Long, checkedAt: Long): Boolean =
+    checkedAt > 0L && now - checkedAt in 0 until DIRECT_CHECK_REUSE_MS
+
+/** 补丁 56（2705）：直连检测里单个 generate_204 地址的结果。 */
+internal enum class DirectHttpResult {
+    /** 连不上 / 超时 / 解析失败 / 连上后一个字节都没回：这个地址等于没响应。 */
+    NO_RESPONSE,
+
+    /** 回了 HTTP 204：确实在线、没有强制门户。 */
+    NO_CONTENT,
+
+    /** 回了别的（30x 跳转、200 带页面、4xx/5xx、非 HTTP 数据……）：强制门户 / 未认证。 */
+    OTHER,
+}
+
+/**
+ * 补丁 56（2705）：直连检测的判定规则（主节点 / 路由节点闸门共用）。
+ *  1. 任一 generate_204 地址回了 204 → 通（真在线；某个地址自己坏掉不影响）；
+ *  2. 否则只要有任一地址回了非 204（30x、200 带内容等）→ 强制门户 / 没认证 → 不通（网络问题，不提醒），
+ *     即使 TCP 53 能连上（门户网络常放行 DNS）；
+ *  3. 所有 204 地址都完全没响应（连不上 / 超时）时，TCP 53 任一连上才算通（运营商只屏蔽 HTTP 探测的情况）。
+ * @return true = 直连通（网络正常）。纯函数，便于单元测试。
+ */
+internal fun isDirectCheckPass(http: List<DirectHttpResult>, tcpOk: List<Boolean>): Boolean = when {
+    http.any { it == DirectHttpResult.NO_CONTENT } -> true
+    http.any { it == DirectHttpResult.OTHER } -> false
+    else -> tcpOk.any { it }
+}
+
+/** 补丁 56（2705）：按 HTTP 状态行判一个 generate_204 地址的结果。null = 一个字节都没回。纯函数。 */
+internal fun directHttpResultOf(statusLine: String?): DirectHttpResult = when {
+    statusLine == null -> DirectHttpResult.NO_RESPONSE
+    statusLine.startsWith("HTTP/") && statusLine.split(' ').getOrNull(1) == "204" -> DirectHttpResult.NO_CONTENT
+    else -> DirectHttpResult.OTHER
+}
 
 /**
  * 补丁 56：主节点用哪一档。亮屏 → 10 秒卡顿、+5/+10 秒复测、测通后冷却 2 分钟、观望 5 秒；
@@ -855,6 +930,10 @@ object RouteNodeHealth {
 
     @Volatile
     private var lastLoopDecisionAt = 0L
+
+    /** 补丁 56（2705）：最近一次 tick 的亮屏状态（路由检测把主节点交接给主节点复核时选档位用）。 */
+    @Volatile
+    private var lastInteractive = true
 
     @Volatile
     private var lastTargetsRefreshAt = 0L
@@ -1148,11 +1227,14 @@ object RouteNodeHealth {
                         val controlOk: Boolean? =
                             if (trafficWatch.anyOtherRxWithin(failedIds, nowGate, OTHER_RX_WINDOW_MS)) true
                             else controlProbe(targets.map { it.id }.toSet(), timeout)
-                        // 只有拿不到对照时才看系统 VALIDATED
-                        val validated = if (controlOk == null) underlyingNetworkValidated() else true
-                        isRouteNodeNetworkIssue(controlOk, validated).also {
+                        // 补丁 56（2705）：对照不通或拿不到对照时做直连检测（与主节点同一个），不看 VALIDATED；
+                        // 直连通 = 不是网络问题（主节点自己挂了不能吞掉路由节点提醒）
+                        var directOk: Boolean? = null
+                        isRouteNodeNetworkIssue(controlOk) {
+                            sharedDirectReachable().also { directOk = it }
+                        }.also {
                             if (it) Logs.d(
-                                "RouteNodeHealth: network issue (control=$controlOk validated=$validated), " +
+                                "RouteNodeHealth: network issue (control=$controlOk direct=$directOk), " +
                                         "not marking ${newlyFailed.size} node(s) failed"
                             )
                         }
@@ -1173,9 +1255,11 @@ object RouteNodeHealth {
                         }
                         results[id] = outcome
                         persist(outcome)
-                        // 补丁 56：反复中断账
+                        // 补丁 56：反复中断账（节点就是当前主节点时由主节点那边记，这里不重复记）
                         val prevState = previous[id]
-                        if (outcome.state == RouteNodeState.FAILED) {
+                        if (isFlapAccountedByMainNode(id, mainLeafId)) {
+                            Unit
+                        } else if (outcome.state == RouteNodeState.FAILED) {
                             flapTracker.onConfirmedFailure(id, System.currentTimeMillis())
                         } else if (outcome.state == RouteNodeState.AVAILABLE &&
                             prevState?.state == RouteNodeState.FAILED
@@ -1193,6 +1277,18 @@ object RouteNodeHealth {
                                 consecutiveFailures.remove(id)
                                 nextProbeAllowedAt[id] = doneAt + AFTER_OK_COOLDOWN_MS
                             }
+                        }
+                    }
+                    // 补丁 56（2705）：路由检测确认当前主节点失败（主节点那边还没确认）→ 交给主节点
+                    // 立刻复核并提醒。路由提醒跳过主节点，主节点的卡顿判据又抓不到“IP 被封、tx 为 0”
+                    // 这类失败，不交接就会一条提醒都没有。
+                    if (notifyWhenFailing) {
+                        val leaf = mainLeafId
+                        val confirmedMain = outcomes.any { (id, r) ->
+                            id == leaf && r.state == RouteNodeState.FAILED && !(networkIssue && !wasConfirmedFailed(id))
+                        }
+                        if (shouldHandOffToMainNode(confirmedMain, leaf, mainFailedId)) {
+                            handOffToMainNode(leaf)
                         }
                     }
                     if (networkIssue && notifyWhenFailing) {
@@ -1215,8 +1311,10 @@ object RouteNodeHealth {
                     }
                 } else if (notifyWhenFailing && appContext != null) {
                     // 补丁 34：只为“正在用”的节点发系统通知；没在用的只在路由页标红
-                    val toNotify = if (notifyOnlyIds == null) failures
+                    val inUse = if (notifyOnlyIds == null) failures
                     else failures.filter { it.outbound in notifyOnlyIds }
+                    // 补丁 56（2705）：就是当前主节点的交给主节点提醒，这里跳过
+                    val toNotify = routeRulesExcludingMainNode(inUse, mainLeafId)
                     // 补丁 36：确认失败不立即响，先等 30 秒观察（见 scheduleFailureNotification）
                     if (toNotify.isNotEmpty()) scheduleFailureNotification(appContext, toNotify)
                 }
@@ -1271,6 +1369,7 @@ object RouteNodeHealth {
         if (DataStore.serviceState != BaseService.State.Connected) return
         val now = System.currentTimeMillis()
         trafficWatch.update(now, trafficTotals)
+        lastInteractive = interactive
         if (now - lastLoopDecisionAt < LOOP_DECISION_MIN_MS) return
         lastLoopDecisionAt = now
         if (!isEnabled()) {
@@ -1371,6 +1470,11 @@ object RouteNodeHealth {
     /** 切换节点 / 换网络 / 停服务时前进，作废进行中的探测和待发通知。 */
     private val mainToken = AtomicLong(0L)
 
+    /** 补丁 56（2705）：直连检测串行化 + 短时复用（主节点 / 路由节点闸门共用）。 */
+    private val directCheckMutex = Mutex()
+    @Volatile private var directCheckedAt = 0L
+    @Volatile private var directCheckOk = false
+
     private fun onMainNodeTick(now: Long, interactive: Boolean) {
         val selected = runCatching { DataStore.selectedProxy }.getOrDefault(0L)
         if (selected != mainSelectedId) {
@@ -1394,6 +1498,9 @@ object RouteNodeHealth {
             if (leaf > 0L) trafficWatch.resetStall(leaf)
             // 用户换了节点：旧节点的提醒撤掉
             if (mainFailedId > 0L) clearMainAlert("switched")
+            // 补丁 56（2705）：新主节点的反复中断账从此由主节点记；它作为路由节点时留下的
+            // “持续失败”计时作废（与换节点的既有语义一致），免得之后没人收尾、算成持续失败
+            if (leaf > 0L) flapTracker.forgetFailure(leaf)
         }
         if (leaf <= 0L) return
 
@@ -1415,6 +1522,18 @@ object RouteNodeHealth {
         if (!go || isOffline()) return
         Logs.d("RouteNodeHealth: main node $leaf stalled (tier fast=${tier.fast}), probe")
         probeMainNode(leaf, tier, mainToken.get())
+    }
+
+    /**
+     * 补丁 56（2705）：路由检测确认当前主节点失败时交给主节点路径复核（三次探测 + 直连闸门 +
+     * 主节点提醒），由它发唯一一条“当前节点 X 不可用”。正在复核 / 稳定期内 / 没网时不重复发起。
+     */
+    private fun handOffToMainNode(leaf: Long) {
+        val now = System.currentTimeMillis()
+        if (leaf <= 0L || leaf != mainLeafId || mainProbeRunning.get() || isOffline()) return
+        if (isMainNodeSettling(now, epochBeganAt, mainLeafChangedAt)) return
+        Logs.d("RouteNodeHealth: route check confirmed main node $leaf failed, hand off to main node probe")
+        probeMainNode(leaf, mainNodeTier(lastInteractive), mainToken.get())
     }
 
     private fun probeMainNode(leafId: Long, tier: RouteNodeProbeTier, token: Long) {
@@ -1448,7 +1567,7 @@ object RouteNodeHealth {
                 var direct = true
                 if (failed) {
                     // 不看 VALIDATED：直连检测单独决定（国内很多 ROM 从不置 VALIDATED）
-                    direct = directReachable()
+                    direct = sharedDirectReachable()
                     networkIssue = isMainNodeNetworkIssue(direct)
                 }
                 if (!current()) return@runOnDefaultDispatcher
@@ -1612,21 +1731,42 @@ object RouteNodeHealth {
         mainLeafChangedAt = 0L
         mainNextProbeAllowedAt = 0L
         mainConsecutiveFailures = 0
+        directCheckedAt = 0L
         if (mainFailedId > 0L) clearMainAlert("service stopped")
     }
 
     /**
+     * 补丁 56（2705）：两个网络闸门共用的直连检测入口。并发调用排队，[DIRECT_CHECK_REUSE_MS]
+     * 内的结果直接复用，保证一轮判断里直连检测最多真正跑一次。
+     */
+    private suspend fun sharedDirectReachable(): Boolean = directCheckMutex.withLock {
+        if (isDirectCheckReusable(System.currentTimeMillis(), directCheckedAt)) return@withLock directCheckOk
+        val ok = directReachable()
+        directCheckOk = ok
+        directCheckedAt = System.currentTimeMillis()
+        ok
+    }
+
+    /**
      * 补丁 56：直连可达检测（不经过代理、不依赖主节点）：受保护、绑定物理网络的 socket，
-     * 并发请求几个国内可直连的 generate_204，或直连公共 DNS 的 TCP 53 端口，任一成功即通。
+     * 并发请求几个国内可直连的 generate_204，并直连公共 DNS 的 TCP 53 端口。
+     * 判定见 [isDirectCheckPass]（2705）：任一 204 → 通；有地址回非 204（强制门户）→ 不通，
+     * TCP 53 也不算；204 地址全都没响应时才看 TCP 53。
      */
     private suspend fun directReachable(): Boolean = withContext(Dispatchers.IO) {
         val result = withTimeoutOrNull(MAIN_NODE_DIRECT_TIMEOUT_MS * 2L + 1_000L) {
             coroutineScope {
-                val http = DIRECT_204_URLS.map { url -> async { runCatching { directHttp204(url) }.getOrDefault(false) } }
+                val http = DIRECT_204_URLS.map { url ->
+                    async { runCatching { directHttp204(url) }.getOrDefault(DirectHttpResult.NO_RESPONSE) }
+                }
                 val tcp = DIRECT_TCP_TARGETS.map { (ip, port) ->
                     async { runCatching { directTcp(ip, port) }.getOrDefault(false) }
                 }
-                (http + tcp).awaitAll().any { it }
+                val httpResults = http.awaitAll()
+                val tcpResults = tcp.awaitAll()
+                isDirectCheckPass(httpResults, tcpResults).also {
+                    Logs.d("RouteNodeHealth: direct check http=$httpResults tcp53=$tcpResults pass=$it")
+                }
             }
         }
         result == true
@@ -1648,7 +1788,7 @@ object RouteNodeHealth {
         }
     }
 
-    private fun directHttp204(url: String): Boolean {
+    private fun directHttp204(url: String): DirectHttpResult {
         val u = URL(url)
         val host = u.host
         val port = if (u.port > 0) u.port else 80
@@ -1665,8 +1805,11 @@ object RouteNodeHealth {
                 write(request.toByteArray(Charsets.US_ASCII))
                 flush()
             }
-            val statusLine = socket.getInputStream().bufferedReader(Charsets.US_ASCII).readLine() ?: return false
-            return statusLine.split(' ').getOrNull(1) == "204"
+            // 连上后读不到任何字节（超时 / 被重置）按没响应处理；读到了但不是 204 = 强制门户
+            val statusLine = runCatching {
+                socket.getInputStream().bufferedReader(Charsets.US_ASCII).readLine()
+            }.getOrNull()
+            return directHttpResultOf(statusLine)
         }
     }
 
@@ -1688,6 +1831,8 @@ object RouteNodeHealth {
         mainToken.incrementAndGet()
         mainNextProbeAllowedAt = 0L
         mainConsecutiveFailures = 0
+        // 补丁 56（2705）：旧网络的直连检测结果不复用
+        directCheckedAt = 0L
         // 换网络后“持续失败”从头算（中断次数保留）
         flapTracker.forgetAllFailures()
     }
@@ -1721,7 +1866,8 @@ object RouteNodeHealth {
             )
             results[id] = ok
             persist(ok)
-            flapTracker.onRecovered(id, now)
+            // 补丁 56（2705）：当前主节点的中断账由主节点那边记
+            if (!isFlapAccountedByMainNode(id, mainLeafId)) flapTracker.onRecovered(id, now)
             consecutiveFailures.remove(id)
             nextProbeAllowedAt[id] = now + AFTER_OK_COOLDOWN_MS
             Logs.d("RouteNodeHealth: profileId=$id recovered (traffic flowing again)")
@@ -1745,10 +1891,12 @@ object RouteNodeHealth {
             if (delayMs > 0L) delay(delayMs)
             runCatching {
                 val rules = ProfileManager.getRules()
-                val failing = currentFailures(rules)
-                if (failing.isEmpty()) {
+                val failingAll = currentFailures(rules)
+                // 补丁 56（2705）：当前主节点交给主节点提醒
+                val failing = routeRulesExcludingMainNode(failingAll, mainLeafId)
+                if (failingAll.isEmpty()) {
                     cancelNotification(appContext)
-                } else {
+                } else if (failing.isNotEmpty()) {
                     maybeNotify(appContext, failing, force)
                 }
             }.onFailure { Logs.w("RouteNodeHealth: notify from background failed", it) }
@@ -1846,21 +1994,6 @@ object RouteNodeHealth {
             )
         }
     }
-
-    /** 底层（非 VPN）网络是否有被系统验证过可上网的。拿不到信息时按可用处理（不拦提醒）。 */
-    @Suppress("DEPRECATION")
-    private fun underlyingNetworkValidated(): Boolean = runCatching {
-        val cm = SagerNet.connectivity
-        var sawAny = false
-        for (network in cm.allNetworks) {
-            val caps = cm.getNetworkCapabilities(network) ?: continue
-            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) continue
-            if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
-            sawAny = true
-            if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return@runCatching true
-        }
-        !sawAny
-    }.getOrDefault(true)
 
     /**
      * 对照探测：用当前主代理实际在用的节点测一次。它也不通 = 大概率是本机网络问题。
@@ -1993,8 +2126,10 @@ object RouteNodeHealth {
                 if (DataStore.isRouteNodeQuiet()) return@runCatching
                 val failingAll = currentFailures(ProfileManager.getRules())
                     .filter { it.outbound in ids }
+                // 补丁 56（2705）：发通知这一刻仍是当前主节点的，交给主节点提醒（不重复响、不重复记账）
+                val routeOnly = routeRulesExcludingMainNode(failingAll, mainLeafId)
                 // 补丁 56：反复中断的节点改发一条“不稳定”提示；提示窗口内压下普通提醒
-                val failing = applyFlapDecisions(context, failingAll, now)
+                val failing = applyFlapDecisions(context, routeOnly, now)
                 if (failingAll.isEmpty()) {
                     cancelNotification(context)
                 } else if (failing.isNotEmpty()) {

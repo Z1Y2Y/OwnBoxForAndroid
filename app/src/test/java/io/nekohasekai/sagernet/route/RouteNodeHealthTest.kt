@@ -322,13 +322,34 @@ class RouteNodeHealthTest {
     }
 
     @Test
-    fun networkIssue_controlWinsOverValidated() {
-        // 主节点通 → 不是网络问题，哪怕系统 VALIDATED 是 false（国内机型常见）
-        assertEquals(false, isRouteNodeNetworkIssue(controlOk = true, underlyingValidated = false))
-        assertEquals(true, isRouteNodeNetworkIssue(controlOk = false, underlyingValidated = true))
-        // 没有对照时才看 VALIDATED
-        assertEquals(true, isRouteNodeNetworkIssue(controlOk = null, underlyingValidated = false))
-        assertEquals(false, isRouteNodeNetworkIssue(controlOk = null, underlyingValidated = true))
+    fun networkIssue_controlOk_directCheckSkipped() {
+        // 对照通 → 网络正常，直接判节点失败，直连检测不跑（补丁 56 / 2705）
+        var directRuns = 0
+        assertEquals(false, isRouteNodeNetworkIssue(controlOk = true) { directRuns++; false })
+        assertEquals(0, directRuns)
+    }
+
+    @Test
+    fun networkIssue_controlFailed_directCheckDecides() {
+        // 对照（主节点）测不通不能直接吞掉路由提醒：再跑直连检测（补丁 56 / 2705）
+        var directRuns = 0
+        // 直连通 → 只是主节点自己也挂了，不是网络问题 → 路由节点照常提醒
+        assertEquals(false, isRouteNodeNetworkIssue(controlOk = false) { directRuns++; true })
+        // 直连也不通（或强制门户）→ 本机网络问题 → 不提醒
+        assertEquals(true, isRouteNodeNetworkIssue(controlOk = false) { directRuns++; false })
+        assertEquals(2, directRuns)
+    }
+
+    @Test
+    fun networkIssue_noControl_directCheckDecides_noValidated() {
+        // 没有对照 → 直连检测单独决定，不看系统 VALIDATED（国内很多 ROM 从不置位）
+        var directRuns = 0
+        // 直连通 → 不是网络问题，可以提醒
+        assertEquals(false, isRouteNodeNetworkIssue(controlOk = null) { directRuns++; true })
+        // 直连不通 → 本机网络问题，不提醒，按原有节奏再试
+        assertEquals(true, isRouteNodeNetworkIssue(controlOk = null) { directRuns++; false })
+        // 每次判断最多跑一次直连检测
+        assertEquals(2, directRuns)
     }
 
     @Test
