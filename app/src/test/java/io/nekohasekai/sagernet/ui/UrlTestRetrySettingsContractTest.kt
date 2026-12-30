@@ -121,6 +121,12 @@ class UrlTestRetrySettingsContractTest {
         assertTrue(inc in 0 until close)
         assertTrue("decrement only after close() finished", dec > close)
         assertTrue(instance.contains("val liveCount: Int"))
+        // Upstream f3df457e: the caller is resumed only after the box is closed, so its
+        // concurrency slot is not released while the old box is still tearing down.
+        val resume = instance.indexOf("c.tryResume(latency)")
+        val fail = instance.indexOf("c.tryResumeWithException(error)")
+        assertTrue("resume only after close()", resume > dec)
+        assertTrue("fail only after close()", fail > dec)
 
         val urlTest = sourceFile("src/main/java/io/nekohasekai/sagernet/bg/proto/UrlTest.kt").readText()
         assertTrue(urlTest.contains("timeoutOverride: Int? = null"))

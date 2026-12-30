@@ -39,6 +39,10 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout: 
             liveInstances.incrementAndGet()
             runOnDefaultDispatcher {
                 var stage = "init"
+                // Upstream f3df457e: hold the result until this box is closed, so the caller's
+                // concurrency slot is released only after teardown (no N+1 overlapping boxes).
+                var resultLatency: Int? = null
+                var resultError: Exception? = null
                 try {
                     trace(
                         "begin",
@@ -84,14 +88,14 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout: 
                         "core-urltest",
                         "ok elapsed=${SystemClock.elapsedRealtime() - started}ms latency=${latency}ms"
                     )
-                    c.tryResume(latency)
+                    resultLatency = latency
                 } catch (e: Exception) {
                     Logs.w(
                         "URLTestTrace ktId=$traceId profileId=${profile.id} profile=$traceName " +
                                 "stage=$stage failed totalElapsed=${SystemClock.elapsedRealtime() - totalStarted}ms " +
                                 "error=${e.readableMessage}"
                     )
-                    c.tryResumeWithException(e)
+                    resultError = e
                 } finally {
                     val closeStarted = SystemClock.elapsedRealtime()
                     runCatching { close() }
@@ -107,6 +111,12 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout: 
                         "done elapsed=${SystemClock.elapsedRealtime() - closeStarted}ms " +
                                 "totalElapsed=${SystemClock.elapsedRealtime() - totalStarted}ms live=$stillLive"
                     )
+                }
+                val error = resultError
+                val latency = resultLatency
+                when {
+                    error != null -> c.tryResumeWithException(error)
+                    latency != null -> c.tryResume(latency)
                 }
             }
         }
@@ -135,8 +145,9 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout: 
     companion object {
         private val traceSequence = AtomicLong()
 
-        // Isolated test boxes started and not yet closed. A timed-out test keeps tearing down
-        // after the caller has given up, so the retry pass waits for this to reach 0.
+        // Isolated test boxes started and not yet closed. doTest() now resumes only after close(),
+        // so a normal or timed-out test has already torn down when its caller moves on; a plugin
+        // exit still resumes early while the box closes, so the retry pass keeps waiting for 0.
         private val liveInstances = AtomicInteger()
 
         val liveCount: Int get() = liveInstances.get()
