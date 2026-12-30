@@ -267,6 +267,39 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
   正常；更新正常完成时取消按钮消失。
 
+## v26.12.12.5 / 2702（2026-12-30）：上游 .79 修复、测速盒先关后放槽、回环订阅与 ?sni= 链接（补丁 54、55，补丁 40 修订）
+
+**versionName 26.12.12.5 / versionCode 2702**（nb4a VERSION_NAME 26.12.12.5、VERSION_CODE 639；workflow
+`-PoverrideVersionCode=2702`；SINGBOX_VERSION v1.15.0-beta.6 不变）。上游已评估到 **v26.12.12.84-preview**；仍为选择性
+backport 模式。补丁集增至 **56 块**（00a–55，无 12、32；00 为测试版身份不计）。
+
+| 补丁 | 文件 | formal 提交 | 上游 SHA | 方式 |
+|---|---|---|---|---|
+| 54 | `54-upstream-79-core-ui-protocol-fixes.patch` | `ab146b84`（含 nb4a 版本号） | b7248c14（.79） | cherry-pick + 冲突改编 |
+| 40（修订） | `40-url-test-auto-retry.patch` | `2f85147d` | f3df457e（.84）TestInstance 部分 | 手工并入，补丁 40 整块重新生成 |
+| 55 | `55-loopback-subscription-http-sni-link.patch` | `c3ba38c7` | 4e2c061d（.82）部分 | 手工改编 |
+
+上游 .79–.84 评估结论：
+- `.79` b7248c14：移植（补丁 54），跳过的 hunk 见补丁 54 小节。
+- `.80`、`.81`、`.83`：跳过（UI/功能或依赖未移植代码，用户已确认不跟）。
+- `.82` 4e2c061d：只取回环订阅本地直连与 `?sni=` 代理链接解析（补丁 55）；单 URL 探测、超时菜单、实时排序、批量测速提速不移植。
+- `.84` f3df457e：只取 TestInstance“先 close() 测速盒再放并发槽”（并入补丁 40）；DoH 缓存（`urltest_dns_cache.go`）与 ConfigBuilder 改动不移植。
+
+## 校验结果（26.12.12.5，2026-12-30）
+
+- formal HEAD `b5ed8d2a`（`1ca898a6` 之上补丁 54 `ab146b84`（含 nb4a 版本号）+ 补丁 40 修订 `2f85147d` + 补丁 55 `c3ba38c7`
+  + workflow 期望 `b5ed8d2a`，快进推送，非强推）。
+- **重放校验**：全新 v26.12.12（`2febdba1`）按 00a → … → 39 → 40（修订版）→ 41 → … → 53 → 54 → 55 顺序（不含 00）逐块
+  `git apply --check` + `git apply`，**56 块全部干净贴上**；重放树与 formal `b5ed8d2a` 仅差已知 10 个非代码文件（preview.yml、
+  release.yml、test1-artifact-only.yml、6 个身份文件、nb4a.properties）。
+- **本地 Go 校验**（go1.26.11，sing-box v1.15.0-beta.6 + 版本化补丁，构建 tags 同 CI）：`go vet` 通过（libcore 根包、autoselect、
+  loadbalance、urltest、vless/...）；`go test` 通过（同上各包，含新增 log_test、autoselect/loadbalance/urltest 关闭与重排测试、
+  XHTTP 测试、`TestForceDirectLoopbackHosts`）。
+- **CI**：Formal Artifact Only run **52731401135**（head `b5ed8d2a`）一次通过：版本化 sing-box 补丁回归、libcore Go 测试、`app:testPreviewDebugUnitTest`、签名/身份（versionName 26.12.12.5、versionCode 2702）/ABI 自检。
+- **APK**：artifact `MyBox-26.12.12.5-arm64-v8a`（id `18233745567`），26,556,616 字节，SHA256
+  `4e93a8e8ced9bb28de1fc17be0d5b74050317beddf1bb11b15e9836b608c68c9`（与 CI sha256sums.txt 一致）。
+- 未真机测试。
+
 ## v26.12.12.4 / 2701（2026-12-29）：后台功耗与 CPU 优化、唤醒锁分级节能（补丁 53）
 
 **versionName 26.12.12.4 / versionCode 2701**（nb4a VERSION_NAME 26.12.12.4、VERSION_CODE 638；workflow
@@ -1671,10 +1704,19 @@ URL 测速却恒「不可用」。
 
 ---
 
-## 40-url-test-auto-retry.patch（正式版新增 26.12.12.2，最终版 2699，26.12.12.3/2700 修订：URL 测试失败自动复测与设置项）
+## 40-url-test-auto-retry.patch（正式版新增 26.12.12.2，最终版 2699，26.12.12.3/2700 修订，26.12.12.5/2702 并入上游 f3df457e：URL 测试失败自动复测与设置项）
 
-17 个文件，+1163 / -83（版本号不更新，无身份文件改动）。来源：formal 提交 `4d64c1c1`（2698 首版）+
-`f1a1e794`（2699 改进）+ `214f001d`（2700 修订，不改版本号），三次迭代合并为一块，本节与补丁文件只记
+**26.12.12.5 / 2702 修订（formal `2f85147d`，上游 f3df457e 的 TestInstance 部分）**：`TestInstance.doTest()` 不再在拿到结果时立刻
+resume，而是先记下延迟/异常，等 `finally` 里 `close()` 完成、`liveInstances` 递减之后再 `tryResume` / `tryResumeWithException`。
+调用方的并发槽因此只在旧测速盒拆完后才释放，不再出现 N+1 个隔离 box 同时存在。补丁 40 的“复测前等 `TestInstance.liveCount`
+归零（100 ms 轮询、8 s 上限）”保留：正常与超时路径现在基本立即通过（`suspendCoroutine` 不可取消，外层超时也要等 resume，
+而 resume 已在 close 之后），但插件进程退出时 `GuardedProcessPool` 仍会提前 resume、box 仍在关闭，这一等待继续兜底，成本为 0。
+契约测试 `testInstancesAreCountedUntilClosedAndUrlTestHonoursTimeoutOverride` 增加断言：resume/fail 在 `liveInstances.decrementAndGet()` 之后。
+TestInstance.kt 现为 +24 / -4，UrlTestRetrySettingsContractTest.kt +229 / -0。
+
+
+17 个文件，+1182 / -85（版本号不更新，无身份文件改动）。来源：formal 提交 `4d64c1c1`（2698 首版）+
+`f1a1e794`（2699 改进）+ `214f001d`（2700 修订，不改版本号）+ `2f85147d`（2702，上游 f3df457e 先关后放槽），四次迭代合并为一块，本节与补丁文件只记
 最终形态（同补丁 30 的做法）。连通性测试设置对话框新增「失败自动重试」区（开关默认开；并发默认 **1**；
 最多默认 10，0=不限、超过只重试前 N 个；失败占比默认 30，0/100=不限；附三条说明文字），`urlTest()`
 第一轮行为不变，仅对 status==3 且 `isTransientUrlTestError` 判为偶发的失败，按 `planUrlTestRetry` 决策、
@@ -1693,7 +1735,7 @@ URL 测速却恒「不可用」。
 |---|---|---|
 | app/src/main/java/io/nekohasekai/sagernet/Constants.kt | +4 / -0 | 4 个 DataStore key：`connectionTestRetryEnabled` / `Concurrent` / `MaxCount` / `FailPercent` |
 | app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt | +12 / -0 | 4 个 typed 属性，默认值读 `test_settings_defaults.xml` 资源 |
-| app/src/main/java/io/nekohasekai/sagernet/bg/proto/TestInstance.kt | +11 / -2 | 伴生 `liveInstances`（`doTest` 启动时 +1，`finally` 中 `close()` 完成后 -1），公开 `TestInstance.liveCount`；close trace 带剩余实例数 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/proto/TestInstance.kt | +24 / -4 | 伴生 `liveInstances`（`doTest` 启动时 +1，`finally` 中 `close()` 完成后 -1），公开 `TestInstance.liveCount`；close trace 带剩余实例数；结果在 close 之后才 resume（2702，上游 f3df457e） |
 | app/src/main/java/io/nekohasekai/sagernet/bg/proto/UrlTest.kt | +3 / -1 | 构造参数 `timeoutOverride: Int? = null`，`timeout` 公开并优先用覆盖值，`totalTimeoutMillis` 随之变长 |
 | app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt | +261 / -80 | `TestDialog` 抽出 `profileLine`，`beginRetry(queuedIds)`（入队节点 `order.record(id,0,0)` 回待测区、进度「重试 0 / y」）/ `updateRetry`（进度与通知 0..y）；新增共用 `runBatchUrlTest`（两轮同一测试/落库/小组件/postUpdate 路径，第一轮 trace 日志不变）；`urlTest()` 记录本轮前延迟与原顺序、只收偶发 status 3 候补、排序取前 N、内存置 status 0 + postUpdate、可取消 `delay(RETRY_DELAY_MS)`、等第一轮 `TestInstance.liveCount` 归零（100 ms 轮询、8 s 上限）后可取消 `delay(RETRY_DELAY_MS)`、`min(并发, N)` 以 `UrlTest(targetUrl, service, retryTimeout)` 复测同一 `targetUrl`；`runBatchUrlTest` 增 `maxAttempts`/`liveWaitMs`，复测偶发失败等 800 ms 再试一次、只落库最终结果、逐次 trace |
 | app/src/main/java/io/nekohasekai/sagernet/ui/LiveLatencyOrder.kt | +5 / -0 | `record` 遇 status 0 移除结果（回到 pending），排队复测的节点不沉底 |
@@ -1707,7 +1749,7 @@ URL 测速却恒「不可用」。
 | app/src/main/res/values/test_settings_defaults.xml | +4 / -0 | `default_connection_test_retry_*` = true / 1 / 10 / 30 |
 | app/src/test/java/io/nekohasekai/sagernet/ui/LiveLatencyOrderTest.kt | +12 / -0 | 新增 1 用例：status 0 回到待测区、复测成功后前移 |
 | app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetryPolicyTest.kt | +234 / -0 | 21 个纯函数单测（决策边界、只复测前 N、占比上限优先、偶发/永久分类、未知按偶发、候补排序、延迟/等待实例常量、默认串行、复测超时公式、第二次尝试条件、非法设置回退） |
-| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt | +223 / -0 | 7 个契约测试（默认资源、布局 ID 与默认隐藏、DataStore/配置页接线与偶发分类/前 N/等实例关闭在延迟前/复测超时与第二次尝试、TestInstance 计数在 close 后递减与 UrlTest 超时覆盖、共用测试路径、复测独立进度与 pending、四份 locale 字符串） |
+| app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt | +229 / -0 | 7 个契约测试（默认资源、布局 ID 与默认隐藏、DataStore/配置页接线与偶发分类/前 N/等实例关闭在延迟前/复测超时与第二次尝试、TestInstance 计数在 close 后递减与 UrlTest 超时覆盖、共用测试路径、复测独立进度与 pending、四份 locale 字符串） |
 
 ---
 
@@ -2552,3 +2594,90 @@ dns-direct / dns-remote / dns-sub-* 的 domain_resolver 优先复用内置与自
 | libcore/protocol/autoselect/persist_and_race_test.go | 125/0 |
 | libcore/protocol/urltest/probe.go | 12/2 |
 | libcore/protocol/urltest/probe_test.go | 23/0 |
+
+## 54-upstream-79-core-ui-protocol-fixes.patch（26.12.12.5 / 2702，上游 b7248c14）
+
+上游 v26.12.12.79-preview 的 12 项修复，cherry-pick 后按我们的树解决冲突。已移植：
+- libcore 策略组：autoselect / urltest / loadbalance 关闭时清理、定时器重新武装、`context.Canceled` 不记为失败（含上游单测）。
+- 主界面卡“查询中…”/小部件不同步：MainActivity 回前台时对齐 `selectedProxy` 与 `currentProfile`；`PROFILE_ID` 变化时先刷小部件
+  （后台也刷）；NativeInterface 选择器回调同步 `selectedProxy`、`data.proxy` 为空时不崩；BaseService 回调注册仅在 `register` 成功后入表，
+  `close()` 加锁。
+- 后台陈旧 Network：新增 `SagerNet.resolveActivePhysicalNetwork()`（缓存的 underlying 仍是物理联网网络才用，否则 activeNetwork，
+  再否则扫描 allNetworks 优先 VALIDATED）；主进程网络监听停止时清 `underlyingNetwork`；GroupUpdater FakeDNS 预解析、TcpPing
+  绑定、默认网卡监视器首次无接口时补报均改用它。
+- `libcore/log.go` 共享日志被外部截断时不再清掉新日志（含 log_test）。
+- urltest 探测去掉跨节点共享的 TLS 会话缓存（补丁 53 引入的 `probeTLSSessionCache` 随之删除）。
+- VLESS XHTTP：client/dialer/mux/options/outbound 修复（含 xhttp_advanced_test）。
+- 仅 `geoip:private` 的规则（`ip_is_private`）不再被 `checkEmpty()` 判空。
+- Trojan / ShadowTLS 去重哈希含密码（ShadowTLS 另含版本），放在 StandardV2RayBean 分支之前。
+- Clash TUIC 带 `ip:` 时先把原域名写入 SNI 再替换地址；域名改写的 SNI 补全覆盖 TUIC / AnyTLS / Juicity。
+- 分应用代理“反选”基于快照（共享 UID 的应用不再被二次翻转）。
+- TrafficStatsDb PRAGMA 游标 `moveToFirst()`。
+- PowerOptimizationHelpersTest：BaseService 新注册/关闭断言、PRAGMA 断言、ip_is_private、Trojan/ShadowTLS 去重、Clash TUIC SNI、反选快照用例。
+
+改编/未移植：
+- `LiveStats.kt` 图表采样间隔与 GAP（ChartSampling 用例）：依赖未移植的 .34 TrafficCadence/ChartSampling，跳过。
+- `ServiceNotification.kt` / `LiveUpdateNotification.kt` 小米焦点岛 `onFocusReady` 与 `focusAllowed` 去重字段：依赖我们没有的
+  LiveUpdateNotification 异步焦点权限检查；我们的通知每次都直接带 `miui.focus.param`，不存在“权限晚到后被去重卡在 0 B/s”的问题，跳过。
+- `DataStore.rulesFirstCreate` / `ProfileManager.getRules()` 默认规则不重建：补丁 15 已删除 `getRules()` 里的默认规则创建，不适用，跳过。
+- TcpPing：我们的 TcpPing 结构不同（无上游的解析器缓存），只把 `underlyingNetwork` 绑定换成 `resolveActivePhysicalNetwork()`。
+- StatsBar 注释冲突保留我们的；`NativeInterface` 补报调用改用我们的两参 `checkDefaultInterfaceUpdate(listener, network)`。
+- CHANGELOG/RELEASE_NOTES/nb4a.properties 不在补丁内。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt | 34/0 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt | 8/5 |
+| app/src/main/java/io/nekohasekai/sagernet/bg/proto/TcpPing.kt | 1/1 |
+| app/src/main/java/io/nekohasekai/sagernet/database/TrafficStatsDb.kt | 2/2 |
+| app/src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt | 19/6 |
+| app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt | 1/1 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/AppListActivity.kt | 4/1 |
+| app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt | 10/4 |
+| app/src/main/java/moe/matsuri/nb4a/NativeInterface.kt | 10/2 |
+| app/src/main/java/moe/matsuri/nb4a/Protocols.kt | 4/2 |
+| app/src/main/java/moe/matsuri/nb4a/SingBoxOptionsUtil.kt | 1/0 |
+| app/src/test/java/io/nekohasekai/sagernet/PowerOptimizationHelpersTest.kt | 96/1 |
+| libcore/log.go | 38/19 |
+| libcore/log_test.go | 38/0 |
+| libcore/protocol/autoselect/outbound.go | 12/1 |
+| libcore/protocol/autoselect/persist_and_race_test.go | 51/0 |
+| libcore/protocol/loadbalance/outbound.go | 32/8 |
+| libcore/protocol/loadbalance/outbound_test.go | 73/4 |
+| libcore/protocol/urltest/outbound.go | 24/8 |
+| libcore/protocol/urltest/outbound_test.go | 23/0 |
+| libcore/protocol/urltest/probe.go | 2/5 |
+| libcore/protocol/vless/outbound.go | 10/2 |
+| libcore/protocol/vless/xhttp/client.go | 48/13 |
+| libcore/protocol/vless/xhttp/dialer.go | 2/3 |
+| libcore/protocol/vless/xhttp/mux.go | 11/0 |
+| libcore/protocol/vless/xhttp/options.go | 13/0 |
+| libcore/protocol/vless/xhttp/xhttp_advanced_test.go | 82/0 |
+
+## 55-loopback-subscription-http-sni-link.patch（26.12.12.5 / 2702，上游 4e2c061d 部分）
+
+只取上游 v26.12.12.82-preview 的两小项：
+- **回环订阅本地直连**：`isLoopbackSubscriptionUrl()`（新文件 `group/SubscriptionLoopback.kt`；127.0.0.0/8、localhost、::1，含尾点与
+  大小写）。RawUpdater 对回环链接按“直连”模式下载（不受全局仅代理模式限制，无 403 直连回退分支）；GroupUpdater 手动更新时回环链接
+  跳过“仅代理且未连接”失败与 `http://` 明文/未连接警告；SubscriptionUpdater 定时/补更新在仅代理且未连接时只放行回环订阅。
+  libcore `ForceDirect` 对回环主机直接本地拨号（`dialLoopbackDirect`：不走外部 DNS、不绑定物理网卡、不 protect；localhost 依次试
+  127.0.0.1 与 ::1）。
+- **只带 `?sni=` 的 http/https 代理链接**：`parseProxies` 判断“像订阅 URL”时，路径为 `/` 且查询参数只有 `sni` 的链接视为代理，
+  多行订阅中不再被跳过（上游 HttpLinkParseTest 原样移植）。
+
+与我们补丁的关系：非回环订阅行为不变——补丁 51 的 403 直连回退仍只在自动模式且未开“仅在连接时更新”时生效，仅代理模式从不回退直连；
+每个订阅自己的“仅在连接时更新”开关仍有效（手动更新未连接时照旧确认，定时更新照旧过滤），回环也不例外。上游的 `SubscriptionDownload`
+类在我们树里不存在，判定函数与路由逻辑按 RawUpdater/GroupUpdater/SubscriptionUpdater 结构改写；上游 SubscriptionDownloadTest 用例改写为
+`SubscriptionLoopbackTest`（URL 判定 + 接线契约）。未移植：单 URL 探测、超时菜单、实时排序、批量 URLTest 提速及其字符串/设置项。
+
+| 文件 | + / - |
+|---|---|
+| app/src/main/java/io/nekohasekai/sagernet/bg/SubscriptionUpdater.kt | 15/5 |
+| app/src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt | 4/2 |
+| app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt | 4/1 |
+| app/src/main/java/io/nekohasekai/sagernet/group/SubscriptionLoopback.kt | 25/0 |
+| app/src/main/java/io/nekohasekai/sagernet/ktx/Formats.kt | 5/1 |
+| app/src/test/java/io/nekohasekai/sagernet/fmt/http/HttpLinkParseTest.kt | 39/0 |
+| app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionLoopbackTest.kt | 55/0 |
+| libcore/http.go | 38/1 |
+| libcore/subscription_network_test.go | 78/0 |

@@ -1,7 +1,7 @@
 # 换底包操作手册（OwnBox 补丁集 rebase 指南）
 
 本手册讲：上游 OwnBox 出新版时，如何把 MyBox 的 15 项移植改动 + 正式版修复/撤销
-补丁（15–31、33–53；无 32 号）贴到新底包上，不用从头重做。
+补丁（15–31、33–55；无 32 号）贴到新底包上，不用从头重做。
 
 - 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.12.12**（正式版 tag），
   commit `2febdba1`（2026-12-13 由 v26.12.1.27-preview `3eebbc85` 跟进；SINGBOX_VERSION
@@ -9,14 +9,15 @@
 - .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
   commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
-- 正式版当前状态：**26.12.12.4 / 2701**（nb4a VERSION_NAME 26.12.12.4、VERSION_CODE 638，靠
-  `-PoverrideVersionCode=2701`；SINGBOX_VERSION v1.15.0-beta.6），formal 分支 HEAD `1ca898a6`，CI run
-  52519626534 成功，APK `MyBox-26.12.12.4-arm64-v8a`（26,554,785 字节，sha256 75fb66f0…，未真机测试）。
-  上游已评估到 v26.12.12.78-preview（.77 `b18f9c97` 跳过），**选择性 backport 模式**：补丁 41–53 每块对应上游 SHA（见下表与 README），
-  树 = v26.12.12 + 54 块补丁 + 正式版身份。上一状态 26.12.12.3 / 2700 为 `214f001d`（run 52479473254）；
+- 正式版当前状态：**26.12.12.5 / 2702**（nb4a VERSION_NAME 26.12.12.5、VERSION_CODE 639，靠
+  `-PoverrideVersionCode=2702`；SINGBOX_VERSION v1.15.0-beta.6 不变），formal 分支 HEAD `b5ed8d2a`，CI run
+  52731401135 成功，APK `MyBox-26.12.12.5-arm64-v8a`（26,556,616 字节，sha256 4e93a8e8…，未真机测试）。
+  上游已评估到 **v26.12.12.84-preview**（.77 `b18f9c97`、.80、.81、.83 跳过；.82 `4e2c061d` 部分 → 补丁 55；.84 `f3df457e` 部分 → 并入补丁 40），
+  **选择性 backport 模式**：补丁 41–55 每块对应上游 SHA（见下表与 README），树 = v26.12.12 + 56 块补丁 + 正式版身份。
+  上一状态 26.12.12.4 / 2701 为 `1ca898a6`（run 52519626534）；26.12.12.3 / 2700 为 `214f001d`（run 52479473254）；
   26.12.12.2 / 2699 为 `d7f03a3a`（run 51572063949）；
   formal 历史不改写：换底包提交（26.12.12 / 2695，`41fc21cb`）叠在 26.12.1.16（`c2302af2`）之上，其后 .1 四轮、
-  .2 两轮、.3 一轮（补丁 41–52 + workflow，及补丁 40 修订）、.4 一轮（补丁 53 + workflow）依次叠加
+  .2 两轮、.3 一轮（补丁 41–52 + workflow，及补丁 40 修订）、.4 一轮（补丁 53 + workflow）、.5 一轮（补丁 54、补丁 40 修订、补丁 55 + workflow）依次叠加
 - 正式版修复后状态：26.12.1.16 / 2694，formal 分支 HEAD `c2302af2`（代码 `8bdd2c8f`
   + workflow 期望单独提交；26.12.1.15 为 `2670024c`，.14 为 `40aad30b`，.13 为 `27c8e94c`，
   .12 为 `0daaf0d6`，.9 为 `4e9e342b`），CI run（见 README 校验结果），APK
@@ -31,7 +32,7 @@
 ## 0. 补丁一览与顺序
 
 按顺序贴（文件名即顺序）。00a 必须最先；00 是测试版身份，正式版见第 5 节；
-15、16、17、18、19、20、21、22、23、24、25、26、27、28、29、30、31、33、34、35、36、37、38、39、40、41–53 是正式版修复/撤销/新增与上游选择性跟进（无 32 号），必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29 → 30 → 31 → 33 → 34 → 35 → 36 → 37 → 38 → 39 → 40 → 41 → 42 → 43 → 44 → 45 → 46 → 47 → 48 → 49 → 50 → 51 → 52 → 53 的顺序贴。补丁 43 升内核到 sing-box v1.15.0-beta.6，nb4a.properties 的 SINGBOX_VERSION 需同步改为 v1.15.0-beta.6（该文件不在补丁内）。
+15、16、17、18、19、20、21、22、23、24、25、26、27、28、29、30、31、33、34、35、36、37、38、39、40、41–55 是正式版修复/撤销/新增与上游选择性跟进（无 32 号），必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29 → 30 → 31 → 33 → 34 → 35 → 36 → 37 → 38 → 39 → 40 → 41 → 42 → 43 → 44 → 45 → 46 → 47 → 48 → 49 → 50 → 51 → 52 → 53 → 54 → 55 的顺序贴。补丁 43 升内核到 sing-box v1.15.0-beta.6，nb4a.properties 的 SINGBOX_VERSION 需同步改为 v1.15.0-beta.6（该文件不在补丁内）。
 
 | 顺序 | 补丁 | 对应要求 | 说明 |
 |---|---|---|---|
@@ -76,7 +77,7 @@
 | 39 | 37-route-editor-dirty-guard.patch | 正式版修复 26.12.12.1 重出（2697） | 5 文件：路由编辑页没改也弹“是否保存修改”——`rr_*` 映射控件全部 `app:persistent="false"`（回填显示值不再写 `profileCacheStore`）；监听器忽略 `rr_` key；`needSave()` 改成与打开时的 `RouteDraft.signature()` 快照比对（只序列化规则真正保存的 12 个字段，旋转/重建用 instance state 还原，预填新建仍确认一次）；`RouteRulePreferences` 的 `rr_` 前缀收成 `KEY_PREFIX`；新增 `RouteSettingsDirtyContractTest` 4 用例 |
 | 40 | 38-export-menu-title.patch | 正式版修复 26.12.12.1 再重出（2697 不变） | 4 文件：导出菜单文案固定「导出配置（本组）」——菜单 XML 默认标题原为「导出」、代码只在切换分组时动态改名，首次打开露出默认文案；新增字符串 `action_export_group_config`，XML 默认标题与动态改名恒定用它，不再随分组/搜索变化 |
 | 41 | 39-subscription-update-cancel.patch | 正式版新增 26.12.12.1 三重出（2697 不变） | 8 文件：订阅更新中可取消——更新中分组卡片在编辑按钮位置显示取消按钮；`GroupUpdater` 登记 job+token、`cancelUpdate()` 真取消且旧任务回调不误清新状态；`RawUpdater` 请求移 IO 线程可取消等待、各阶段 ensureActive 检查点、回退逻辑不吞 CancellationException；字符串 en/zh-rCN/zh-rTW 三份；新增契约测试 5 用例 |
-| 42 | 40-url-test-auto-retry.patch | 正式版新增 26.12.12.2 最终版（2699；2698 首版并入；26.12.12.3/2700 修订并入，不改版本号） | 17 文件：连通性测试设置新增「失败自动重试」区（开关默认开；并发默认 1；最多默认 10，0=不限、超过只重试前 N 个；失败占比默认 30，0/100=不限；关闭时数字项禁用；三条说明文字）；`urlTest()` 第一轮行为不变，与复测共用 `runBatchUrlTest`；只有 status==3 且 `isTransientUrlTestError` 判为偶发（超时/断流/重置等；证书/认证/NXDOMAIN/拒绝/插件/配置错误不算，未知按偶发）的进候补；`planUrlTestRetry`（关闭/空/全失败/失败数>5 且占比超限跳过，≤5 免占比）+ `orderUrlTestRetryCandidates`（之前可用且延迟低的优先，再按原顺序）取前 N；入队节点 status 0 回待测区不沉底；先等第一轮 `TestInstance.liveCount` 归零（100 ms 轮询、8 s 上限）再等 2000 ms，`min(复测并发, N)` 复测同一 targetUrl，复测单次超时 `max(5000, min(2×t, t+5000))`（`UrlTest` 的 `timeoutOverride`），偶发失败等 800 ms 再试一次（每节点最多 2 次，只落库最终结果），进度「重试 x / y」独立计数；21+7+1 单测；2698→2699→2700 迭代只留最终形态 |
+| 42 | 40-url-test-auto-retry.patch | 正式版新增 26.12.12.2 最终版（2699；2698 首版并入；26.12.12.3/2700 修订并入，不改版本号）；26.12.12.5/2702 并入上游 f3df457e 的 TestInstance 部分 | 17 文件：连通性测试设置新增「失败自动重试」区（开关默认开；并发默认 1；最多默认 10，0=不限、超过只重试前 N 个；失败占比默认 30，0/100=不限；关闭时数字项禁用；三条说明文字）；`urlTest()` 第一轮行为不变，与复测共用 `runBatchUrlTest`；只有 status==3 且 `isTransientUrlTestError` 判为偶发（超时/断流/重置等；证书/认证/NXDOMAIN/拒绝/插件/配置错误不算，未知按偶发）的进候补；`planUrlTestRetry`（关闭/空/全失败/失败数>5 且占比超限跳过，≤5 免占比）+ `orderUrlTestRetryCandidates`（之前可用且延迟低的优先，再按原顺序）取前 N；入队节点 status 0 回待测区不沉底；先等第一轮 `TestInstance.liveCount` 归零（100 ms 轮询、8 s 上限）再等 2000 ms，`min(复测并发, N)` 复测同一 targetUrl，复测单次超时 `max(5000, min(2×t, t+5000))`（`UrlTest` 的 `timeoutOverride`），偶发失败等 800 ms 再试一次（每节点最多 2 次，只落库最终结果），进度「重试 x / y」独立计数；21+7+1 单测；2698→2699→2700 迭代只留最终形态 |
 | 43 | 41-utls-fingerprint-compat.patch | 上游选择性跟进 26.12.12.3（2700），上游 b1490e6d | 3 文件：uTLS 指纹兼容：按 TLS 类型处理 fp=unsafe，未知指纹在自动组中隔离（libcore utls_compat.go + box.go 钩子 + 测试）。未移植：流量统计 XML（我们的布局无该问题） |
 | 44 | 42-base64-vless-import.patch | 上游选择性跟进 26.12.12.3（2700），上游 9443b0ff | 2 文件：Base64 编码的 VLESS 节点导入 + 兼容测试 |
 | 45 | 43-sing-box-beta6.patch | 上游选择性跟进 26.12.12.3（2700），上游 7d35179b 43326beb 2271e424 6823f0c1 | 35 文件：内核 sing-box v1.15.0-beta.1 → beta.6：libcore go.mod、legacy TLS fragment 迁移、autoselect/VLESS IPOnly、urltest/loadbalance/autoselect OutboundReference、WireGuard peer、版本化 sing-box 补丁目录改为 beta.6 并在 beta.6 上重新生成。保留我们的 appsticky（sticky_by_app）。未移植：测速/上传统计 UI、路由编辑器 route_only/新嗅探 UI、remote_rules 托管缓存、autoselect site-memory。注意：nb4a.properties 的 SINGBOX_VERSION=v1.15.0-beta.6 不在补丁里（随身份/版本文件处理） |
@@ -90,6 +91,8 @@
 | 53 | 51-subscription-403-direct-fallback.patch | 上游选择性跟进 26.12.12.3（2700），上游 db5ce917 | 2 文件：自动模式（优先代理）且代理已连接时，所有 UA 经代理都返回普通 HTTP 403，则用首选 UA 直连重试一次。保留我们的“仅在连接时更新”选项（上游删除），开启该选项的订阅不回退直连。上游 SubscriptionDownload 类在我们的树里不存在，改为在 RawUpdater 内联实现 |
 | 54 | 52-settings-search.patch | 上游选择性跟进 26.12.12.3（2700），上游 1e3b1ca9 | 27 文件：设置搜索：读取打包的设置 XML 标签建索引（不读取实际值），结果跳转到目标页并高亮；URL 测试“失败自动重试”加入搜索别名；5 条字符串覆盖 20 个语言目录。未移植：同提交的订阅下载/探测策略/延迟面板/首页 IP 隐藏等 |
 | 55 | 53-background-power-wakelock-tiers.patch | 上游选择性跟进 26.12.12.4（2701），上游 a70b7ed6 | 34 文件：后台功耗/CPU 优化与唤醒锁分级节能（回调按 IBinder 记、选择器更新只发前台、主进程网络监听随可见性、后台暂停出口 IP/静默测速、通知与小部件不变不重发、PackageCache 按需重载、订阅定时更新需联网、网络事件过滤、关唤醒锁时放慢后台刷新/落库并放宽 TCP keepalive；libcore autoselect 持久化缓存与跳写、urltest 取消后不拨备用并复用 TLS 会话、日志少 Stat）。未移植：TrafficCadence/ChartSampling（依赖未移植的 .34 通知节奏重构）、LiveUpdateCard 封装、landingIpMode、ProbePinnedMemberAsync |
+| 56 | 54-upstream-79-core-ui-protocol-fixes.patch | 上游选择性跟进 26.12.12.5（2702），上游 b7248c14（.79） | 27 文件：autoselect/urltest/loadbalance 关闭清理、定时器重排、取消不记失败；主界面选择器/小部件同步（selectedProxy 对齐、PROFILE_ID 时先刷小部件）、BaseService 回调注册/关闭加锁；后台订阅更新/TCP 测试/网卡监视改用 `resolveActivePhysicalNetwork()`（不用陈旧 Network）；libcore 共享日志截断修复；去掉跨节点共享的 urltest TLS 会话缓存（撤销补丁 53 中该项）；VLESS XHTTP；仅 geoip:private 的规则不再判空；Trojan/ShadowTLS 去重含密码；Clash TUIC 带 ip 保留 SNI；域名改写 SNI 覆盖 TUIC/AnyTLS/Juicity；分应用反选用快照；TrafficStatsDb PRAGMA moveToFirst。未移植：图表采样/GAP（ChartSampling，依赖未移植的 .34）、小米焦点岛 onFocusReady（依赖未移植的 LiveUpdateNotification，我们的焦点参数无异步权限门，不存在该问题）、默认规则 rulesFirstCreate（补丁 15 已删 getRules() 默认规则创建）、CHANGELOG/RELEASE_NOTES/nb4a |
+| 57 | 55-loopback-subscription-http-sni-link.patch | 上游选择性跟进 26.12.12.5（2702），上游 4e2c061d（.82）部分 | 9 文件：回环订阅（127.0.0.0/8、localhost、::1）固定本地直连——跳过仅代理模式限制与明文/未连接警告（“仅在连接时更新”的确认与定时过滤保留），libcore ForceDirect 对回环主机不走外部 DNS、不 protect；只带 `?sni=` 的 http/https 代理链接在多行订阅中不再被当成订阅 URL 跳过（HttpLinkParseTest）。非回环订阅的补丁 51 规则不变（从不回退直连）。上游 SubscriptionDownload 类不存在，判定函数放在新文件 SubscriptionLoopback.kt。未移植：单 URL 探测、超时菜单、实时排序、批量测速提速 |
 
 无 32 号补丁：26.12.1.14 的 formal 提交直接标注 patch 33，编号照此走。
 无 12 号补丁：要求 12（连接时间）底包→test6 净 diff 为 0（.24 自带，test6 恢复），

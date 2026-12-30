@@ -14,7 +14,7 @@ index 87bfad91..a1d25005 100644
      const val SPEED_TEST_MODE = "speedTestMode"
      const val SPEED_TEST_TIMEOUT_MS = "speedTestTimeoutMs"
 diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TestInstance.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TestInstance.kt
-index ae9f609e..18758e36 100644
+index ae9f609e..cbbe32d3 100644
 --- a/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TestInstance.kt
 +++ b/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TestInstance.kt
 @@ -15,6 +15,7 @@ import io.nekohasekai.sagernet.ktx.tryResumeWithException
@@ -25,15 +25,38 @@ index ae9f609e..18758e36 100644
  import java.util.concurrent.atomic.AtomicLong
  import kotlin.coroutines.suspendCoroutine
  
-@@ -35,6 +36,7 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout:
+@@ -35,8 +36,13 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout:
                  Logs.w("URLTestTrace ktId=$traceId profileId=${profile.id} profile=$traceName stage=plugin-exit elapsed=${SystemClock.elapsedRealtime() - totalStarted}ms error=${it.readableMessage}")
                  c.tryResumeWithException(it)
              }
 +            liveInstances.incrementAndGet()
              runOnDefaultDispatcher {
                  var stage = "init"
++                // Upstream f3df457e: hold the result until this box is closed, so the caller's
++                // concurrency slot is released only after teardown (no N+1 overlapping boxes).
++                var resultLatency: Int? = null
++                var resultError: Exception? = null
                  try {
-@@ -99,10 +101,11 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout:
+                     trace(
+                         "begin",
+@@ -82,14 +88,14 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout:
+                         "core-urltest",
+                         "ok elapsed=${SystemClock.elapsedRealtime() - started}ms latency=${latency}ms"
+                     )
+-                    c.tryResume(latency)
++                    resultLatency = latency
+                 } catch (e: Exception) {
+                     Logs.w(
+                         "URLTestTrace ktId=$traceId profileId=${profile.id} profile=$traceName " +
+                                 "stage=$stage failed totalElapsed=${SystemClock.elapsedRealtime() - totalStarted}ms " +
+                                 "error=${e.readableMessage}"
+                     )
+-                    c.tryResumeWithException(e)
++                    resultError = e
+                 } finally {
+                     val closeStarted = SystemClock.elapsedRealtime()
+                     runCatching { close() }
+@@ -99,12 +105,19 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout:
                                          "stage=close failed error=${it.readableMessage}"
                              )
                          }
@@ -45,8 +68,16 @@ index ae9f609e..18758e36 100644
 +                                "totalElapsed=${SystemClock.elapsedRealtime() - totalStarted}ms live=$stillLive"
                      )
                  }
++                val error = resultError
++                val latency = resultLatency
++                when {
++                    error != null -> c.tryResumeWithException(error)
++                    latency != null -> c.tryResume(latency)
++                }
              }
-@@ -129,8 +132,14 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout:
+         }
+     }
+@@ -129,8 +142,15 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout:
          trace("create-box", "ok elapsed=${SystemClock.elapsedRealtime() - started}ms")
      }
  
@@ -54,8 +85,9 @@ index ae9f609e..18758e36 100644
 +    companion object {
          private val traceSequence = AtomicLong()
 +
-+        // Isolated test boxes started and not yet closed. A timed-out test keeps tearing down
-+        // after the caller has given up, so the retry pass waits for this to reach 0.
++        // Isolated test boxes started and not yet closed. doTest() now resumes only after close(),
++        // so a normal or timed-out test has already torn down when its caller moves on; a plugin
++        // exit still resumes early while the box closes, so the retry pass keeps waiting for 0.
 +        private val liveInstances = AtomicInteger()
 +
 +        val liveCount: Int get() = liveInstances.get()
@@ -1311,10 +1343,10 @@ index 00000000..0e727fd6
 +}
 diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt
 new file mode 100644
-index 00000000..4bf0ea41
+index 00000000..3de5e133
 --- /dev/null
 +++ b/app/src/test/java/io/nekohasekai/sagernet/ui/UrlTestRetrySettingsContractTest.kt
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,229 @@
 +package io.nekohasekai.sagernet.ui
 +
 +import org.junit.Assert.assertEquals
@@ -1438,6 +1470,12 @@ index 00000000..4bf0ea41
 +        assertTrue(inc in 0 until close)
 +        assertTrue("decrement only after close() finished", dec > close)
 +        assertTrue(instance.contains("val liveCount: Int"))
++        // Upstream f3df457e: the caller is resumed only after the box is closed, so its
++        // concurrency slot is not released while the old box is still tearing down.
++        val resume = instance.indexOf("c.tryResume(latency)")
++        val fail = instance.indexOf("c.tryResumeWithException(error)")
++        assertTrue("resume only after close()", resume > dec)
++        assertTrue("fail only after close()", fail > dec)
 +
 +        val urlTest = sourceFile("src/main/java/io/nekohasekai/sagernet/bg/proto/UrlTest.kt").readText()
 +        assertTrue(urlTest.contains("timeoutOverride: Int? = null"))

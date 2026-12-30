@@ -1,0 +1,388 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/SubscriptionUpdater.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/SubscriptionUpdater.kt
+index d8c11163..b725d348 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/SubscriptionUpdater.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/SubscriptionUpdater.kt
+@@ -115,11 +115,17 @@ object SubscriptionUpdater {
+                 runCatching {
+                     val connected = isServiceConnectedAcrossProcesses()
+                     val connMode = DataStore.subscriptionUpdateConnectionMode
+-                    if (connMode == 1 && !connected) return@runCatching
++                    // Patch 55: proxy-only mode still lets loopback subscriptions update.
++                    val proxyOnlyOffline = connMode == 1 && !connected
+ 
+                     val now = System.currentTimeMillis() / 1000L
+                     var subscriptions = SagerDatabase.groupDao.subscriptions()
+                         .filter { it.subscription?.autoUpdate == true && !it.subscription?.link.isNullOrBlank() }
++                    if (proxyOnlyOffline) {
++                        subscriptions = subscriptions.filter {
++                            io.nekohasekai.sagernet.group.isLoopbackSubscriptionUrl(it.subscription?.link)
++                        }
++                    }
+ 
+                     if (onlyIfConnected) {
+                         subscriptions = subscriptions.filter { it.subscription?.updateWhenConnectedOnly == true }
+@@ -154,10 +160,8 @@ object SubscriptionUpdater {
+             Logs.d("SubscriptionUpdater: UpdateTask started, serviceState=${DataStore.serviceState}")
+             return autoUpdateMutex.withLock {
+                 val connected = isServiceConnectedAcrossProcesses()
+-                if (DataStore.subscriptionUpdateConnectionMode == 1 && !connected) {
+-                    Logs.d("SubscriptionUpdater: proxy-only mode and not connected, skipping worker run")
+-                    return@withLock Result.success()
+-                }
++                // Patch 55: proxy-only mode still lets loopback subscriptions update.
++                val proxyOnlyOffline = DataStore.subscriptionUpdateConnectionMode == 1 && !connected
+                 val now = System.currentTimeMillis() / 1000L
+                 var subscriptions = try {
+                     SagerDatabase.groupDao.subscriptions()
+@@ -166,6 +170,12 @@ object SubscriptionUpdater {
+                     Logs.w("SubscriptionUpdater: failed to query subscriptions in worker", e)
+                     return@withLock Result.failure()
+                 }
++                if (proxyOnlyOffline) {
++                    Logs.d("SubscriptionUpdater: proxy-only mode and not connected, only loopback subscriptions")
++                    subscriptions = subscriptions.filter {
++                        io.nekohasekai.sagernet.group.isLoopbackSubscriptionUrl(it.subscription?.link)
++                    }
++                }
+ 
+                 if (!connected) {
+                     Logs.d("SubscriptionUpdater: proxy not connected, filtering updateWhenConnectedOnly")
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt b/app/src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt
+index c0cdbbd8..9f885ade 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt
+@@ -208,8 +208,10 @@ abstract class GroupUpdater {
+                         val connected = io.nekohasekai.sagernet.bg.SubscriptionUpdater.isServiceConnectedAcrossProcesses()
+                         val connMode = DataStore.subscriptionUpdateConnectionMode
+                         val userInterface = GroupManager.userInterface
++                        // Patch 55: loopback subscriptions are fetched locally and directly.
++                        val loopback = isLoopbackSubscriptionUrl(subscription.link)
+ 
+-                        if (connMode == 1 && !connected) {
++                        if (!loopback && connMode == 1 && !connected) {
+                             if (byUser) {
+                                 userInterface?.onUpdateFailure(
+                                     proxyGroup,
+@@ -219,7 +221,7 @@ abstract class GroupUpdater {
+                             return@launch
+                         }
+ 
+-                        if (byUser && ((connMode != 2 && subscription.link?.startsWith("http://") == true) || subscription.updateWhenConnectedOnly) && !connected) {
++                        if (byUser && ((!loopback && connMode != 2 && subscription.link?.startsWith("http://") == true) || subscription.updateWhenConnectedOnly) && !connected) {
+                             if (userInterface == null || !userInterface.confirm(app.getString(R.string.update_subscription_warning))) {
+                                 return@launch
+                             }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt b/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt
+index 664f1a83..85b82a4b 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt
+@@ -300,7 +300,10 @@ object RawUpdater : GroupUpdater() {
+                 return false
+             }
+ 
+-            val connMode = DataStore.subscriptionUpdateConnectionMode
++            // Patch 55: a loopback subscription (127.0.0.0/8, localhost, ::1) is always fetched
++            // locally and directly; every other link keeps its update mode and never falls back.
++            val loopback = isLoopbackSubscriptionUrl(subscription.link)
++            val connMode = if (loopback) 2 else DataStore.subscriptionUpdateConnectionMode
+             val proxyConnected = io.nekohasekai.sagernet.bg.SubscriptionUpdater.isServiceConnectedAcrossProcesses()
+             if (connMode == 1 && !proxyConnected) {
+                 throw IllegalStateException(app.getString(R.string.subscription_proxy_only_not_connected))
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/group/SubscriptionLoopback.kt b/app/src/main/java/io/nekohasekai/sagernet/group/SubscriptionLoopback.kt
+new file mode 100644
+index 00000000..d421c09c
+--- /dev/null
++++ b/app/src/main/java/io/nekohasekai/sagernet/group/SubscriptionLoopback.kt
+@@ -0,0 +1,25 @@
++package io.nekohasekai.sagernet.group
++
++import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
++import java.net.InetAddress
++
++/**
++ * Patch 55 (upstream 4e2c061d): a subscription served from this device (127.0.0.0/8,
++ * localhost, ::1 — e.g. a local bridge app) is always fetched locally and directly. It never
++ * needs the proxy, never triggers the cleartext/proxy warning and never goes through external
++ * DNS or socket protect. Every other subscription keeps the normal update-mode rules.
++ */
++internal fun isLoopbackSubscriptionUrl(link: String?): Boolean {
++    val raw = link?.trim().orEmpty()
++    if (raw.isEmpty()) return false
++    val host = raw.toHttpUrlOrNull()?.host?.trimEnd('.')?.lowercase() ?: return false
++    if (host == "localhost" || host == "::1") return true
++    val parts = host.split('.')
++    if (parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }) {
++        return parts[0].toInt() == 127
++    }
++    if (host.contains(':')) {
++        return runCatching { InetAddress.getByName(host).isLoopbackAddress }.getOrDefault(false)
++    }
++    return false
++}
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ktx/Formats.kt b/app/src/main/java/io/nekohasekai/sagernet/ktx/Formats.kt
+index 5937bf26..c4b68144 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ktx/Formats.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ktx/Formats.kt
+@@ -175,8 +175,12 @@ suspend fun parseProxies(text: String, strict: Boolean = false): List<AbstractBe
+             }
+         } else if (matches("(http|https)://.*".toRegex())) {
+             val parsedHttpUrl = runCatching { this.toHttpUrlOrNull() }.getOrNull()
++            // Patch 55 (upstream 4e2c061d): an http/https proxy link whose only query is ?sni=
++            // is a proxy, not a subscription URL, so it is no longer skipped in multi-line lists.
++            val hasOnlyProxyQuery = parsedHttpUrl != null &&
++                parsedHttpUrl.queryParameterNames.let { it.isEmpty() || it == setOf("sni") }
+             val isLikelySubscriptionUrl = parsedHttpUrl != null &&
+-                (parsedHttpUrl.encodedPath != "/" || parsedHttpUrl.querySize > 0) &&
++                (parsedHttpUrl.encodedPath != "/" || !hasOnlyProxyQuery) &&
+                 parsedHttpUrl.username.isEmpty() &&
+                 parsedHttpUrl.password.isEmpty()
+ 
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/http/HttpLinkParseTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/http/HttpLinkParseTest.kt
+new file mode 100644
+index 00000000..18013f56
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/http/HttpLinkParseTest.kt
+@@ -0,0 +1,39 @@
++package io.nekohasekai.sagernet.fmt.http
++
++import io.nekohasekai.sagernet.ktx.SubscriptionFoundException
++import io.nekohasekai.sagernet.ktx.parseProxies
++import kotlinx.coroutines.runBlocking
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class HttpLinkParseTest {
++    @Test fun httpProxyWithOnlySniParsesAsHttpBean() = runBlocking {
++        val link = "https://proxy.example.com:8443/?sni=cdn.example.com#Node1"
++        val single = parseProxies(link)
++        assertEquals(1, single.size)
++        val singleBean = single[0] as HttpBean
++        assertEquals("proxy.example.com", singleBean.serverAddress)
++        assertEquals(8443, singleBean.serverPort)
++        assertEquals("cdn.example.com", singleBean.sni)
++        assertEquals("Node1", singleBean.name)
++
++        val multi = parseProxies("$link\nhttp://127.0.0.1:8166/url=https%3A%2F%2Fsub.example.com&hwid=1&ua=Happ%2F4.13.0")
++        assertEquals(1, multi.size)
++        assertTrue(multi[0] is HttpBean)
++    }
++
++    @Test fun subscriptionUrlsRemainClassifiedAsSubscriptions() = runBlocking {
++        for (subUrl in listOf(
++            "http://127.0.0.1:8166/url=https%3A%2F%2Fsub.example.com&hwid=1&ua=Happ%2F4.13.0",
++            "https://sub.example.com/?token=abc",
++            "https://proxy.example.com:8443/?sni=cdn.example.com&token=abc",
++        )) {
++            val thrown = runCatching { parseProxies(subUrl) }.exceptionOrNull()
++            assertTrue("expected SubscriptionFoundException for $subUrl, got $thrown", thrown is SubscriptionFoundException)
++            val inList = parseProxies("$subUrl\nhttps://proxy.example.com:8443/?sni=cdn.example.com#Ok")
++            assertEquals(1, inList.size)
++            assertEquals("Ok", (inList[0] as HttpBean).name)
++        }
++    }
++}
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionLoopbackTest.kt b/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionLoopbackTest.kt
+new file mode 100644
+index 00000000..36f1f792
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/group/SubscriptionLoopbackTest.kt
+@@ -0,0 +1,55 @@
++package io.nekohasekai.sagernet.group
++
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import java.io.File
++
++/** Patch 55 (upstream 4e2c061d): loopback subscriptions are fetched locally and directly. */
++class SubscriptionLoopbackTest {
++    private fun source(rel: String): String {
++        val f = listOf(File(rel), File("app", rel)).firstOrNull { it.isFile } ?: error("missing $rel")
++        return f.readText()
++    }
++
++    @Test
++    fun loopbackUrlsAreRecognised() {
++        for (url in listOf(
++            "http://127.0.0.1:8166/url=https%3A%2F%2Fsub.example.com&hwid=1&ua=Happ%2F4.13.0",
++            "http://127.2.3.4:8080/sub",
++            "http://localhost:8166/bridge",
++            "http://LOCALHOST.:8166/bridge",
++            "http://[::1]:8166/bridge",
++            "http://[0:0:0:0:0:0:0:1]:8166/bridge",
++        )) {
++            assertTrue("expected loopback: $url", isLoopbackSubscriptionUrl(url))
++        }
++        for (url in listOf(
++            "",
++            null,
++            "https://127.example.com/sub",
++            "https://example.com/127.0.0.1",
++            "http://126.0.0.1:8080/sub",
++            "http://192.168.1.1:8080/sub",
++        )) {
++            assertFalse("expected non-loopback: $url", isLoopbackSubscriptionUrl(url))
++        }
++    }
++
++    @Test
++    fun onlyLoopbackBypassesProxyModeAndOthersKeepNoDirectFallbackRules() {
++        val raw = source("src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt")
++        assertTrue(raw.contains("val connMode = if (loopback) 2 else DataStore.subscriptionUpdateConnectionMode"))
++        // Patch 51 rules are unchanged for non-loopback links.
++        assertTrue(raw.contains("connMode != 1 && connMode != 2 && proxyConnected"))
++        assertTrue(raw.contains("subscription.updateWhenConnectedOnly != true"))
++
++        val group = source("src/main/java/io/nekohasekai/sagernet/group/GroupUpdater.kt")
++        assertTrue(group.contains("if (!loopback && connMode == 1 && !connected)"))
++        // "Update only when connected" still asks before updating while disconnected.
++        assertTrue(group.contains("|| subscription.updateWhenConnectedOnly) && !connected"))
++
++        val scheduler = source("src/main/java/io/nekohasekai/sagernet/bg/SubscriptionUpdater.kt")
++        assertTrue(scheduler.contains("subscriptions.filter { it.subscription?.updateWhenConnectedOnly != true }"))
++    }
++}
+diff --git a/libcore/http.go b/libcore/http.go
+index 6c84e412..a2ac401a 100644
+--- a/libcore/http.go
++++ b/libcore/http.go
+@@ -348,14 +348,51 @@ func resolveProtectedDirectAddrs(ctx context.Context, host string, dialer *net.D
+ 	return nil, fmt.Errorf("direct DNS lookup returned no usable address for %s", host)
+ }
+ 
++// isLoopbackDialHost: patch 55 (upstream 4e2c061d). A loopback subscription host is dialed
++// locally: no external DNS, no physical-network binding and no VPN socket protect.
++func isLoopbackDialHost(host string) bool {
++	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
++	if h == "localhost" {
++		return true
++	}
++	ip, err := netip.ParseAddr(h)
++	return err == nil && ip.Unmap().IsLoopback()
++}
++
++func dialLoopbackDirect(ctx context.Context, network, host, port string) (net.Conn, error) {
++	d := &net.Dialer{Timeout: 10 * time.Second}
++	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
++	if ip, err := netip.ParseAddr(h); err == nil {
++		return d.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
++	}
++	var lastErr error
++	for _, literal := range []string{"127.0.0.1", "::1"} {
++		conn, err := d.DialContext(ctx, network, net.JoinHostPort(literal, port))
++		if err == nil {
++			return conn, nil
++		}
++		lastErr = err
++		if ctx.Err() != nil {
++			return nil, ctx.Err()
++		}
++	}
++	if lastErr != nil {
++		return nil, lastErr
++	}
++	return nil, fmt.Errorf("loopback dial failed for %s:%s", host, port)
++}
++
+ // ForceDirect 强制绑定并保护物理网卡直连拨号，且通过底层网络解析域名（彻底绕开 TUN 与 FakeIP）。
+ func (c *httpClient) ForceDirect() {
+ 	c.forceDirect = true
+ 	c.trySocks5 = false
+ 	c.h1h2Client.Timeout = 15 * time.Second
+ 	c.h1h2Transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+-		dialer := newProtectedDirectDialer(10 * time.Second)
+ 		host, port, err := net.SplitHostPort(addr)
++		if err == nil && isLoopbackDialHost(host) {
++			return dialLoopbackDirect(ctx, network, host, port)
++		}
++		dialer := newProtectedDirectDialer(10 * time.Second)
+ 		if err != nil {
+ 			return dialer.DialContext(ctx, network, addr)
+ 		}
+diff --git a/libcore/subscription_network_test.go b/libcore/subscription_network_test.go
+index fcbfc0d4..cf37a1c8 100644
+--- a/libcore/subscription_network_test.go
++++ b/libcore/subscription_network_test.go
+@@ -136,3 +136,81 @@ func TestSubscriptionSameOriginRedirect(t *testing.T) {
+ 		t.Fatalf("same origin header count %d", hits.Load())
+ 	}
+ }
++
++// Patch 55 (upstream 4e2c061d): ForceDirect dials loopback hosts locally.
++func TestForceDirectLoopbackHosts(t *testing.T) {
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.WriteHeader(http.StatusOK)
++		_, _ = w.Write([]byte("ok:" + r.URL.RequestURI()))
++	}))
++	defer srv.Close()
++	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	for _, tc := range []struct {
++		name string
++		url  string
++	}{
++		{"ipv4", "http://127.0.0.1:" + port + "/url=abc&hwid=1&ua=Happ%2F4.13.0"},
++		{"localhost", "http://localhost:" + port + "/url=abc&hwid=1"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			c := NewHttpClient()
++			defer c.Close()
++			c.ForceDirect()
++			req := c.NewRequest()
++			if err := req.SetURL(tc.url); err != nil {
++				t.Fatal(err)
++			}
++			resp, err := req.Execute()
++			if err != nil {
++				t.Fatalf("ForceDirect failed for %s: %v", tc.url, err)
++			}
++			body, err := resp.GetContentString()
++			if err != nil {
++				t.Fatal(err)
++			}
++			if !strings.HasPrefix(body.Value, "ok:/url=abc") {
++				t.Fatalf("unexpected body: %q", body.Value)
++			}
++		})
++	}
++
++	t.Run("ipv6", func(t *testing.T) {
++		ln, err := net.Listen("tcp6", "[::1]:0")
++		if err != nil {
++			t.Skipf("IPv6 loopback unavailable: %v", err)
++		}
++		srv6 := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			w.WriteHeader(http.StatusOK)
++			_, _ = w.Write([]byte("ok6"))
++		})}
++		go srv6.Serve(ln)
++		defer srv6.Close()
++
++		_, port6, err := net.SplitHostPort(ln.Addr().String())
++		if err != nil {
++			t.Fatal(err)
++		}
++		c := NewHttpClient()
++		defer c.Close()
++		c.ForceDirect()
++		req := c.NewRequest()
++		if err := req.SetURL("http://[::1]:" + port6 + "/bridge"); err != nil {
++			t.Fatal(err)
++		}
++		resp, err := req.Execute()
++		if err != nil {
++			t.Fatalf("ForceDirect ipv6 loopback failed: %v", err)
++		}
++		body, err := resp.GetContentString()
++		if err != nil {
++			t.Fatal(err)
++		}
++		if body.Value != "ok6" {
++			t.Fatalf("unexpected body: %q", body.Value)
++		}
++	})
++}
