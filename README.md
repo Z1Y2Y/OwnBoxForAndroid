@@ -267,6 +267,22 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
   正常；更新正常完成时取消按钮消失。
 
+## 26.12.12.7 / 2706 同版重编（2026-12-31 晚，不改版本号）：亮屏后台通知栏测速轮询 有流量 2 s / 无流量 6 s（补丁 53 修订）
+
+**版本号不变**：versionName `26.12.12.7`、versionCode `2706`、nb4a `VERSION_CODE=643`、workflow 期望与 `nb4a.properties` 均未改（本轮没有单独的 workflow 提交）。
+
+- **改动**（formal 提交 `b269d4a5`，补丁 53 重新生成）：`TrafficLooper.kt` 的下一拍轮询间隔抽到新文件 `TrafficLoopDelayPolicy.kt`（纯函数 `nextDelayMs`）：
+  - 亮屏 + 后台 + 通知栏测速（`listenPostSpeed == true`）：**有流量 2 s**（`lastActiveTraffic == true`）、**无流量 6 s**（`lastActiveTraffic == false`）；删掉不持唤醒锁时退避到 15 s 的分支，持不持唤醒锁同档。
+  - 性能优先（`performancePriorityMode`）保持不比默认慢：有流量 2 s、无流量 3 s（原固定 3 s；默认有流量已到 2 s，不再继续压低）。
+  - 未改档位：前台 `baseDelayMs`；熄屏 60 s（性能优先）/ 300 s；亮屏后台但未开通知栏测速 5 s（性能优先）/ 15 s（持唤醒锁）/ 30 s。
+  - 未改：`appDrainIntervalMs`（5 s/15 s）、`statsFlushIntervalMs`（30 s/60 s）、`profileFlushIntervalMs`（10 s/30 s）、`ServiceNotification` 的 `shouldNotifyStandard` / `shouldNotifyLive` 去重。
+  - 新增单测 `TrafficLoopDelayPolicyTest.kt`（7 个用例）：2 s / 6 s 两档、唤醒锁不影响空闲档、性能优先不慢于默认、前台保持 `baseDelayMs`、熄屏两档、无通知栏后台三档、`TrafficLooper` 改为调用策略表且旧 15 s 内联分支已删。
+- **重放校验**：全新 v26.12.12（`2febdba1`）按 00a → … → 52 → 53（新版）→ 54 → … → 61 顺序（不含 00）逐块 `git apply --check` + `git apply`，**62 块全部干净贴上、零 .rej**；新 53 补丁在 base+52 上重贴的树与 `b269d4a5` 一致，全量重放树与 formal `b269d4a5` 只差已知 10 个文件（`preview.yml`、`release.yml`、`test1-artifact-only.yml`、6 个身份文件、`nb4a.properties`）。
+- 补丁 53 由 34 个文件增至 **36 个文件**（新增 `TrafficLoopDelayPolicy.kt`、`TrafficLoopDelayPolicyTest.kt`），+1531 / −247。
+- **CI**：Formal Artifact Only run **52958415084**（head `b269d4a5`）一次通过：Build LibCore 缓存命中通过、`app:testPreviewDebugUnitTest` BUILD SUCCESSFUL 1m 56s、`app:assemblePreviewRelease` BUILD SUCCESSFUL 2m 26s、签名/身份/ABI 自检全过（versionName 26.12.12.7、versionCode 2706、signer `a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf`、arm64-v8a）。
+- **APK**：artifact `MyBox-26.12.12.7-arm64-v8a`（id `18326757859`，到期 `2027-01-07 11:48:23 UTC` = `2027-01-07 19:48:23 CST`），**26,607,715 字节**，SHA256 `1e212928908844650b4ef7ccc1057aa3534bc4c909647b690716fa9bdcd217ec`（与 CI 的 sha256sums.txt 一致），本地 `downloads/MyBox-26.12.12.7-arm64-v8a.apk`。`apk_verify.py`：包名 `com.ownbox.fork`、versionName `26.12.12.7`、versionCode `2706`、只有 `lib/arm64-v8a/libgojni.so`、`classes.dex` + `classes2.dex`；DEX 含 `TrafficLoopDelayPolicy`、`nextDelayMs`。
+- 未真机测试。验收点：屏幕亮着、App 在后台、默认不持唤醒锁时，起流量后通知栏速度约 2 秒一跳；静止约 6 秒一查（不再等 15 秒）；熄屏待机仍 5 分钟一循环。
+
 ## v26.12.12.7 / 2706（2026-12-31）：流量图表开关、多选更多菜单、路由追踪准确性、选择器启动同步、策略组检测提速与按组超时/并发（补丁 57–61 新增）
 
 **versionName 26.12.12.7 / versionCode 2706**（nb4a VERSION_NAME 26.12.12.6→26.12.12.7、VERSION_CODE 642→643；workflow `-PoverrideVersionCode=2706`；
