@@ -22,11 +22,24 @@ class AboutUpdateCheckTest {
     }
 
     @Test
-    fun myBox27111IsNotOlderThanUpstream2711() {
-        // MyBox 27.1.1.1 (label follows upstream v27.1.1): neither channel may offer an "update".
-        assertTrue(AboutFragment.AboutContent.compareVersionNames("v27.1.1", "27.1.1.1") < 0)
-        assertTrue(AboutFragment.AboutContent.compareVersionNames("v27.1.1-preview", "27.1.1.1") < 0)
-        assertTrue(AboutFragment.AboutContent.compareVersionNames("v26.12.12.97-preview", "27.1.1.1") < 0)
+    fun myBox2711IsNotOlderThanUpstream2711() {
+        // MyBox 27.1.1 (label equals upstream v27.1.1, same code as 27.1.1.1): no "update" may be offered.
+        assertEquals(0, AboutFragment.AboutContent.compareVersionNames("v27.1.1", "27.1.1"))
+        assertTrue(AboutFragment.AboutContent.compareVersionNames("v27.1.1-preview", "27.1.1") < 0)
+        assertTrue(AboutFragment.AboutContent.compareVersionNames("v26.12.12.97-preview", "27.1.1") < 0)
+    }
+
+    @Test
+    fun formalMetadataIsNotAPreReleaseLabel() {
+        val root = generateSequence(File(System.getProperty("user.dir") ?: ".")) { it.parentFile }
+            .firstOrNull { File(it, "nb4a.properties").exists() }
+            ?: error("Cannot locate repo root")
+        val props = Properties().apply { File(root, "nb4a.properties").reader().use { load(it) } }
+        val pre = props.getProperty("PRE_VERSION_NAME").orEmpty()
+        // Startup "preview version" hint (MainActivity) triggers only on preview/beta/alpha labels.
+        assertFalse(listOf("preview", "beta", "alpha").any { pre.contains(it, ignoreCase = true) })
+        assertEquals(props.getProperty("VERSION_NAME"), pre)
+        assertEquals(0, AboutFragment.AboutContent.compareVersionNames("v" + props.getProperty("LATEST_RELEASE_VERSION"), pre))
     }
 
 
