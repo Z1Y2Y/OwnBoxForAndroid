@@ -267,6 +267,18 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
   正常；更新正常完成时取消按钮消失。
 
+## 27.1.1.1 / 2707（2027-01-01）：只改版本标签，跟随上游正式版 v27.1.1（代码与 26.12.12.7 完全相同）
+
+**补丁内容不变**：62 块（00a–61）一字未改，树 = v26.12.12 + 62 块补丁 + 正式版身份，与 26.12.12.7 / 2706（formal `b269d4a5`）功能代码相同。
+
+- **版本标签**：versionName `26.12.12.7` → **`27.1.1.1`**，versionCode `2706` → **`2707`**（workflow `-PoverrideVersionCode=2707`）；以后本系列标签为 **27.1.1.x**。
+  nb4a：`VERSION_NAME=27.1.1.1`、`VERSION_CODE` 643 → **644**、`LATEST_RELEASE_VERSION` 26.12.12 → **27.1.1**、`PRE_VERSION_NAME` 26.12.1.71-preview → **27.1.1.1**；`SINGBOX_VERSION` v1.15.0-beta.6 不变。
+  改 `PRE_VERSION_NAME` 的原因：正式版用 `app:assemblePreviewRelease`（preview flavor，`isPreview == true`），关于页大字版本号（`SagerNet.appVersionNameForDisplay`）、崩溃报告和「检查更新」的本机版本都取 `BuildConfig.PRE_VERSION_NAME`；保留 26.12.1.71-preview 会显示旧预览号，且检查正式版更新时会把上游 v27.1.1 判为新版本。改为 27.1.1.1 后：`compareVersionNames("v27.1.1", "27.1.1.1") < 0`（不提示更新），上游预览 tag（如 v26.12.12.97-preview、v27.1.1-preview）也不提示；MainActivity 的预览版提示框只在名字含 preview/beta/alpha 时出现，因此不再弹。`AboutUpdateCheckTest` 加了对应用例。
+- **底包仍冻结在 v26.12.12（`2febdba1`）**，不换底包。
+- **上游评估到 v27.1.1（`ee186074`，code 730，sing-box beta.6）**：相对 v26.12.12.97-preview 只多文档/发布 CI/贡献者名单，没有新的功能代码（.97 已评估）。上游的内置指南模块（`guides.xml`、`DocsCatalog` 重写）**有意不取**。
+- formal：`e3efac4a`（nb4a + 单测）+ `4db39a95`（workflow 期望 27.1.1.1 / 2707），叠在 `b269d4a5` 之上（快进，不改写历史）。
+- CI 与 APK 校验结果见下一次提交补录。
+
 ## 26.12.12.7 / 2706 同版重编（2026-12-31 晚，不改版本号）：亮屏后台通知栏测速轮询 有流量 2 s / 无流量 6 s（补丁 53 修订）
 
 **版本号不变**：versionName `26.12.12.7`、versionCode `2706`、nb4a `VERSION_CODE=643`、workflow 期望与 `nb4a.properties` 均未改（本轮没有单独的 workflow 提交）。
