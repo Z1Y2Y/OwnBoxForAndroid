@@ -298,4 +298,17 @@ class ConfigBuilderRouteIssuesTest {
         assertTrue(text.contains("val remoteDomainResolver = resolveDnsServerDomainResolver("))
         assertTrue(text.contains("val subDomainResolver = resolveDnsServerDomainResolver("))
     }
+
+    // 补丁 59（上游 .88/.90 净效果）：自定义 IP 规则不隐式解析域名，只保留显式「解析目标地址」与智能分流的 resolve
+    @Test
+    fun customIpRulesDoNotImplicitlyResolveDomains() {
+        val text = resolveSourceFile("src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt").readText()
+        assertFalse(text.contains("maybeInsertCustomRouteResolveBeforePublicIpRule"))
+        assertFalse(text.contains("useFakeDns && !DataStore.resolveDestination"))
+        val explicit = text.substringAfter("if (DataStore.resolveDestination) {").substringBefore("}")
+        assertTrue(explicit.contains("action = \"resolve\""))
+        val smart = text.substringAfter("val smartGeoipTag =").substringBefore("route.rules.addAll(0, topRouteRules)")
+        assertTrue(smart.indexOf("action = \"resolve\"") in 0 until smart.indexOf("route.rules.add(geoipRule)"))
+        assertFalse(smart.contains("else if (!globalMode"))
+    }
 }

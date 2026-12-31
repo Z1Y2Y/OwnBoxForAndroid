@@ -586,6 +586,8 @@ type BoxInstance struct {
 	toolboxRulePending   map[string]*toolboxTrafficCounter
 	toolboxHourlyPending map[int]*toolboxTrafficCounter
 
+	// 补丁 59：路由追踪按规则里的 resolve.server 找 DNS 传输（上游 .88）
+	rulesContext   context.Context
 	routeOptions   *option.RouteOptions
 	dnsOptions     *option.DNSOptions
 	ruleSetPaths   map[string]string
@@ -813,6 +815,7 @@ func newSingBoxInstance(config string, localTransport LocalDNSTransport, platfor
 		diagnosticID:    diagnosticID,
 		diagnosticTag:   diagnosticTag,
 		isURLTest:       !platformLog,
+		rulesContext:    ctx,
 		routeOptions:    savedRouteOptions,
 		dnsOptions:      savedDNSOptions,
 		ruleSetPaths:    savedRuleSetPaths,
