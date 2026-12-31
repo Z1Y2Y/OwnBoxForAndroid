@@ -267,6 +267,18 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
   正常；更新正常完成时取消按钮消失。
 
+## 27.1.1 / 2707（2027-01-01）：同代码重编，版本标签改为 27.1.1（= 上游正式版名称）
+
+**补丁内容不变**：62 块（00a–61）一字未改，功能代码与 27.1.1.1 / 2707（formal `4db39a95`）、26.12.12.7 / 2706（`b269d4a5`）完全相同。
+
+- **版本标签**：versionName `27.1.1.1` → **`27.1.1`**，versionCode **`2707` 不变**（workflow `-PoverrideVersionCode=2707`）；nb4a `VERSION_NAME` / `PRE_VERSION_NAME` = **27.1.1**，`VERSION_CODE=644` 不变，`LATEST_RELEASE_VERSION=27.1.1` 不变。
+  约定：**版本标签 = 上游正式版名称**；之后的修复按惯例为 **27.1.1.1 / 2708**（nb4a 645），依次 +1。
+- **检查更新**：`compareVersionNames("v27.1.1", "27.1.1") == 0` → `haveUpdate = cmp > 0` 为假，不提示更新；`v27.1.1-preview`、`v26.12.12.97-preview` 均判为更旧。名字不含 preview/beta/alpha，MainActivity 的预览版提示框不弹。`AboutUpdateCheckTest`：原 27.1.1.1 用例改为 27.1.1（相等 = 0），并新增 `formalMetadataIsNotAPreReleaseLabel`（读 nb4a：PRE_VERSION_NAME 不含 preview/beta/alpha、等于 VERSION_NAME、与 LATEST_RELEASE_VERSION 比较为 0）。
+- **底包仍冻结在 v26.12.12（`2febdba1`）**；上游评估到 v27.1.1（`ee186074`）。
+- formal：`42f73877`（nb4a + 单测）+ `804ced43`（workflow 期望 27.1.1 / 2707、artifact/APK 名 `MyBox-27.1.1-arm64-v8a`），叠在 `4db39a95` 之上（快进，不改写历史）。
+- **CI**：Formal Artifact Only run **53003407863**（head `804ced43`）一次通过：LibCore 因 nb4a 变更缓存未命中、重新编译通过（含 sing-box 补丁回归与 libcore Go 测试）、`app:testPreviewDebugUnitTest` 通过（含新用例）、`app:assemblePreviewRelease` 通过、签名/身份/ABI 自检全过（versionName 27.1.1、versionCode 2707、signer `a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf`、arm64-v8a）。
+- **APK**：artifact `MyBox-27.1.1-arm64-v8a`（id `18346342651`，到期 `2027-01-08 01:06 CST`），**26,607,835 字节**，SHA256 `11d3536480d0094a21f98393487d1bbc4e1eee526e2914850c25c7277e434940`（与 CI 的 sha256sums.txt 一致）；只有 `lib/arm64-v8a/libgojni.so`；DEX 里只有 `27.1.1`，已无 `27.1.1.1` 与 `26.12.1.71-preview`。 未真机测试（代码与 27.1.1.1 / 2707 相同）。
+
 ## 27.1.1.1 / 2707（2027-01-01）：只改版本标签，跟随上游正式版 v27.1.1（代码与 26.12.12.7 完全相同）
 
 **补丁内容不变**：62 块（00a–61）一字未改，树 = v26.12.12 + 62 块补丁 + 正式版身份，与 26.12.12.7 / 2706（formal `b269d4a5`）功能代码相同。
