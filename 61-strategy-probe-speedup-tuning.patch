@@ -1,0 +1,1447 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+index d69c347f..940189ca 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+@@ -611,6 +611,8 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+     var balancerFallbackAutoRevert by profileCacheStore.boolean("balancerFallbackAutoRevert") { true }
+     var balancerFallbackMaxFails by profileCacheStore.stringToInt("balancerFallbackMaxFails") { 2 }
+     var balancerTestUrl by profileCacheStore.string("balancerTestUrl") { "" }
++    var balancerProbeTimeoutSec by profileCacheStore.string("balancerProbeTimeoutSec") { "" }
++    var balancerProbeConcurrency by profileCacheStore.string("balancerProbeConcurrency") { "" }
+     var balancerFrontProxy by profileCacheStore.long("balancerFrontProxyLong")
+     var balancerLandingProxy by profileCacheStore.long("balancerLandingProxyLong")
+     var balancerFrontProxyTmp by profileCacheStore.stringToInt("balancerFrontProxy")
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+index 2c8bf987..3b53d507 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+@@ -312,7 +312,9 @@ internal fun buildUrlTestOutbound(
+     interruptExist: Boolean? = null,
+     customTag: String? = null,
+     healthyTags: List<String> = emptyList(),
+-    unavailableTags: List<String> = emptyList()
++    unavailableTags: List<String> = emptyList(),
++    probeTimeoutSec: Int = 0,
++    probeConcurrency: Int = 0,
+ ) =
+     Outbound_URLTestOptions().apply {
+         type = "urltest"
+@@ -346,10 +348,24 @@ internal fun buildUrlTestOutbound(
+         // interrupt_exist_connections=true would instantly kill Telegram upload streams on any
+         // 5ms latency fluctuation. This must always be false — it is NOT overridden by memory mode.
+         interrupt_exist_connections = false
++        // patch 61 (MyBox extension of upstream .95): per-group probe tuning.
++        // Unset (0) emits nothing, so libcore keeps its 5 s / 6 concurrent default.
++        probeTimeoutMsOrNull(probeTimeoutSec)?.let { probe_timeout_ms = it }
++        probeConcurrencyOrNull(probeConcurrency)?.let { probe_concurrency = it }
+         if (healthyTags.isNotEmpty()) _hack_config_map["healthy_outbounds"] = healthyTags
+         if (unavailableTags.isNotEmpty()) _hack_config_map["unavailable_outbounds"] = unavailableTags
+     }
+ 
++// patch 61: per-group probe tuning helpers. 0/negative = keep the libcore default.
++internal fun probeTimeoutMsOrNull(probeTimeoutSec: Int): Int? =
++    probeTimeoutSec.takeIf { it > 0 }
++        ?.coerceIn(BalancerBean.PROBE_TIMEOUT_MIN_SEC, BalancerBean.PROBE_TIMEOUT_MAX_SEC)
++        ?.times(1000)
++
++internal fun probeConcurrencyOrNull(probeConcurrency: Int): Int? =
++    probeConcurrency.takeIf { it > 0 }
++        ?.coerceIn(BalancerBean.PROBE_CONCURRENCY_MIN, BalancerBean.PROBE_CONCURRENCY_MAX)
++
+ // test3 (mybox-85, verbatim): leastPing balancer — sticky goes to loadbalance
+ // (strategy leastPing, idle 30m), non-sticky goes to urltest.
+ internal fun buildLeastPingBalancerOutbound(
+@@ -361,7 +377,9 @@ internal fun buildLeastPingBalancerOutbound(
+     stickyByApp: Boolean,
+     stickyDiagnostic: Boolean = false,
+     healthyTags: List<String> = emptyList(),
+-    unavailableTags: List<String> = emptyList()
++    unavailableTags: List<String> = emptyList(),
++    probeTimeoutSec: Int = 0,
++    probeConcurrency: Int = 0,
+ ): SingBoxOption {
+     val interval = intervalSec.coerceAtLeast(10L)
+     return if (stickyByApp) {
+@@ -389,7 +407,9 @@ internal fun buildLeastPingBalancerOutbound(
+             interruptExist = false,
+             customTag = customTag,
+             healthyTags = healthyTags,
+-            unavailableTags = unavailableTags
++            unavailableTags = unavailableTags,
++            probeTimeoutSec = probeTimeoutSec,
++            probeConcurrency = probeConcurrency,
+         )
+     }
+ }
+@@ -467,6 +487,12 @@ internal fun buildAutoSelectOutbound(
+         fallback_max_fails = balancer.fallbackMaxFails.coerceIn(1, 20)
+         probe_timeout_ms = 3000
+     }
++    // patch 61 (upstream .95 port): per-group probe timeout (1–15 s) and
++    // concurrency (1–16). Unset keeps the MyBox defaults (latency/priority 5 s
++    // via libcore, fallback 3 s above; concurrency 8 via libcore) — deliberately
++    // NOT upstream's follow-the-global-URL-test-settings default.
++    probeTimeoutMsOrNull(balancer.probeTimeoutSec)?.let { probe_timeout_ms = it }
++    probeConcurrencyOrNull(balancer.probeConcurrency)?.let { probe_concurrency = it }
+ 
+     // test3 (2bbd9787): app-sticky hack — sticky_by_app is emitted whenever the
+     // bean enables it (even when the sticky loadbalance branch is not taken, so
+@@ -842,6 +868,8 @@ internal class ChainGraphContext(
+                     stickyDiagnostic = isStickyDiagnosticBuild(),
+                     healthyTags = memberHealth.first,
+                     unavailableTags = memberHealth.second,
++                    probeTimeoutSec = balancerBean.probeTimeoutSec,
++                    probeConcurrency = balancerBean.probeConcurrency,
+                 )
+                 isLatencyMode && legacyNorm in setOf(
+                     BalancerBean.STRATEGY_LEAST_LOAD,
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java
+index d7549576..51eb6e98 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java
++++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/internal/BalancerBean.java
+@@ -95,6 +95,16 @@ public class BalancerBean extends InternalBean {
+     // v9 fallback fields
+     public boolean fallbackAutoRevert = true;
+     public int fallbackMaxFails = 2;
++    // v13 (patch 61, upstream .95 port + MyBox urltest extension): per-group
++    // probe tuning for autoselect and urltest (最低延迟) groups. 0 = keep the
++    // MyBox default (5 s, fallback 3 s; concurrency 8 autoselect / 6 urltest);
++    // never the global URL-test settings.
++    public static final int PROBE_TIMEOUT_MIN_SEC = 1;
++    public static final int PROBE_TIMEOUT_MAX_SEC = 15;
++    public static final int PROBE_CONCURRENCY_MIN = 1;
++    public static final int PROBE_CONCURRENCY_MAX = 16;
++    public int probeTimeoutSec = 0;
++    public int probeConcurrency = 0;
+ 
+     public static class PriorityTier {
+         public long groupId = -1L;
+@@ -459,6 +469,8 @@ public class BalancerBean extends InternalBean {
+         if (frontProxy == 0L) frontProxy = -1L;
+         if (landingProxy == 0L) landingProxy = -1L;
+         if (fallbackMaxFails <= 0) fallbackMaxFails = 2;
++        if (probeTimeoutSec < 0) probeTimeoutSec = 0;
++        if (probeConcurrency < 0) probeConcurrency = 0;
+     }
+ 
+     @Override
+@@ -473,7 +485,10 @@ public class BalancerBean extends InternalBean {
+         // existed in the formal (com.ownbox.fork) database, so version>=10
+         // keeps MyBox tail semantics; countryMatchMode defaults to SMART
+         // for v10/v11 data written by earlier formal builds.
+-        output.writeInt(12); // version
++        // v13 (patch 61) is only written when probe tuning is set, so untouched
++        // beans keep the v12 layout that older formal builds read.
++        boolean hasProbeTuning = probeTimeoutSec > 0 || probeConcurrency > 0;
++        output.writeInt(hasProbeTuning ? 13 : 12); // version
+         output.writeInt(balancerType);
+         output.writeLong(targetGroupId);
+         output.writeString(strategy);
+@@ -532,11 +547,18 @@ public class BalancerBean extends InternalBean {
+         output.writeBoolean(useLandingProxy);
+         // v12: upstream countryMatchMode, appended after the MyBox v11 tail.
+         output.writeString(normalizeCountryMatchMode(countryMatchMode));
++        if (hasProbeTuning) {
++            // v13: per-group probe timeout (seconds) and concurrency, 0 = default.
++            output.writeInt(Math.max(probeTimeoutSec, 0));
++            output.writeInt(Math.max(probeConcurrency, 0));
++        }
+     }
+ 
+     @Override
+     public void deserialize(ByteBufferInput input) {
+         int version = input.readInt();
++        probeTimeoutSec = 0;
++        probeConcurrency = 0;
+         if (version >= 1) {
+             balancerType = input.readInt();
+             targetGroupId = input.readLong();
+@@ -626,6 +648,10 @@ public class BalancerBean extends InternalBean {
+                     } else {
+                         countryMatchMode = COUNTRY_MATCH_SMART;
+                     }
++                    if (version >= 13) {
++                        probeTimeoutSec = Math.max(input.readInt(), 0);
++                        probeConcurrency = Math.max(input.readInt(), 0);
++                    }
+                 } else {
+                     // v8/v9 beans predate the legacy field: no stored choice, so
+                     // keep "" (autoselect routing) rather than deriving leastPing
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt
+index 5b769b8f..5bf2e305 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt
+@@ -199,7 +199,10 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
+                 if (checkingNow || pinUpdating) continue
+                 val snap = currentSnapshot
+                 val countdownHitZero = snap != null && snap.nextCheckSec > 0 && remainingNextCheckSec(snap) <= 0
+-                if (tickCount % 3 == 0 || countdownHitZero) {
++                // patch 61 (upstream .95): refresh every second while the core
++                // is checking so "checking…" ends promptly.
++                val coreChecking = snap?.checking == true
++                if (coreChecking || tickCount % 3 == 0 || countdownHitZero) {
+                     refreshSnapshot()
+                 } else if (snap != null) {
+                     renderHeader(snap)
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
+index 9da09e24..90d4be45 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/profile/BalancerSettingsActivity.kt
+@@ -193,6 +193,13 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+         DataStore.balancerFallbackMaxFails = fallbackMaxFails.coerceIn(1, 20)
+ 
+         DataStore.balancerTestUrl = testUrl ?: ""
++        // patch 61: blank = keep the MyBox default probe timeout / concurrency.
++        DataStore.balancerProbeTimeoutSec = if (probeTimeoutSec > 0) {
++            probeTimeoutSec.coerceIn(BalancerBean.PROBE_TIMEOUT_MIN_SEC, BalancerBean.PROBE_TIMEOUT_MAX_SEC).toString()
++        } else ""
++        DataStore.balancerProbeConcurrency = if (probeConcurrency > 0) {
++            probeConcurrency.coerceIn(BalancerBean.PROBE_CONCURRENCY_MIN, BalancerBean.PROBE_CONCURRENCY_MAX).toString()
++        } else ""
+         DataStore.balancerFrontProxy = frontProxy
+         DataStore.balancerFrontProxyTmp = if (frontProxy > 0L) OutboundPreference.VALUE_SELECT_PROFILE.toInt() else 0
+         DataStore.balancerLandingProxy = landingProxy
+@@ -284,6 +291,10 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+         fallbackMaxFails = DataStore.balancerFallbackMaxFails.coerceIn(1, 20)
+ 
+         testUrl = DataStore.balancerTestUrl.trim()
++        probeTimeoutSec = DataStore.balancerProbeTimeoutSec.trim().toIntOrNull()?.takeIf { it > 0 }
++            ?.coerceIn(BalancerBean.PROBE_TIMEOUT_MIN_SEC, BalancerBean.PROBE_TIMEOUT_MAX_SEC) ?: 0
++        probeConcurrency = DataStore.balancerProbeConcurrency.trim().toIntOrNull()?.takeIf { it > 0 }
++            ?.coerceIn(BalancerBean.PROBE_CONCURRENCY_MIN, BalancerBean.PROBE_CONCURRENCY_MAX) ?: 0
+         frontProxy = if (DataStore.balancerFrontProxyTmp == OutboundPreference.VALUE_SELECT_PROFILE.toInt()) {
+             DataStore.balancerFrontProxy
+         } else {
+@@ -807,6 +818,92 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+             "$effective · ${getString(R.string.balancer_fallback_max_fails_summary)}"
+         }
+ 
++        // patch 61 (upstream .95 port + MyBox urltest extension): per-group probe
++        // timeout (1–15 s) and concurrency (1–16). Blank or 0 keeps the MyBox
++        // default: 5 s (fallback 3 s); 6 concurrent for 最低延迟 groups built as
++        // urltest, 8 for autoselect groups. Never the global URL-test settings.
++        fun usesUrlTestPath(): Boolean =
++            DataStore.balancerLegacyStrategy == BalancerBean.STRATEGY_LEAST_PING &&
++                DataStore.balancerSelectionMode == BalancerBean.SELECTION_LATENCY &&
++                !DataStore.balancerStickyByApp
++
++        fun probeSummaryProvider(
++            range: IntRange,
++            defaultSummary: () -> String,
++            unitSummary: (Int) -> String,
++        ) = Preference.SummaryProvider<EditTextPreference> { current ->
++            val parsed = current.text?.trim()?.toIntOrNull()
++            if (parsed != null && parsed in range) unitSummary(parsed) else defaultSummary()
++        }
++
++        fun bindProbePref(
++            key: String,
++            range: IntRange,
++            summary: Preference.SummaryProvider<EditTextPreference>,
++        ): EditTextPreference? {
++            val pref = findPreference<EditTextPreference>(key) ?: return null
++            pref.setOnBindEditTextListener(EditTextPreferenceModifiers.Number)
++            pref.summaryProvider = summary
++            pref.setOnPreferenceChangeListener { p, newValue ->
++                val raw = (newValue as? String)?.trim().orEmpty()
++                if (raw.isEmpty() || raw == "0") {
++                    // Blank / 0 = default: store "" ourselves and veto the raw "0".
++                    (p as? EditTextPreference)?.text = ""
++                    DataStore.dirty = true
++                    false
++                } else {
++                    val parsed = raw.toIntOrNull()
++                    if (parsed != null && parsed in range) {
++                        DataStore.dirty = true
++                        true
++                    } else {
++                        false
++                    }
++                }
++            }
++            return pref
++        }
++
++        val probeTimeoutRange = BalancerBean.PROBE_TIMEOUT_MIN_SEC..BalancerBean.PROBE_TIMEOUT_MAX_SEC
++        val probeConcurrencyRange = BalancerBean.PROBE_CONCURRENCY_MIN..BalancerBean.PROBE_CONCURRENCY_MAX
++        val probeTimeoutSummary = probeSummaryProvider(
++            probeTimeoutRange,
++            defaultSummary = {
++                if (DataStore.balancerSelectionMode == BalancerBean.SELECTION_FALLBACK) {
++                    getString(R.string.balancer_probe_timeout_default_fallback, 3)
++                } else {
++                    getString(R.string.balancer_probe_timeout_default, 5)
++                }
++            },
++            unitSummary = { getString(R.string.balancer_unit_seconds, it) },
++        )
++        val probeConcurrencySummary = probeSummaryProvider(
++            probeConcurrencyRange,
++            defaultSummary = {
++                getString(R.string.balancer_probe_concurrency_default, if (usesUrlTestPath()) 6 else 8)
++            },
++            unitSummary = { it.toString() },
++        )
++        val probeTimeoutPref = bindProbePref("balancerProbeTimeoutSec", probeTimeoutRange, probeTimeoutSummary)
++        val probeConcurrencyPref = bindProbePref("balancerProbeConcurrency", probeConcurrencyRange, probeConcurrencySummary)
++
++        // Shown only for groups whose probes these settings drive: autoselect
++        // (blank legacy, incl. priority/fallback) and the urltest 最低延迟 path.
++        // Hidden for loadbalance (sticky-by-app latency groups and the
++        // leastLoad/random/roundRobin/consistentHash strategies).
++        fun updateProbeTuningUi(
++            legacy: String = DataStore.balancerLegacyStrategy,
++            sticky: Boolean = DataStore.balancerStickyByApp,
++        ) {
++            val latency = DataStore.balancerSelectionMode == BalancerBean.SELECTION_LATENCY
++            val usesLoadBalance = latency && (sticky || (legacy.isNotBlank() && legacy != BalancerBean.STRATEGY_LEAST_PING))
++            probeTimeoutPref?.isVisible = !usesLoadBalance
++            probeConcurrencyPref?.isVisible = !usesLoadBalance
++            // Re-set the providers so the default text follows mode/strategy changes.
++            probeTimeoutPref?.summaryProvider = probeTimeoutSummary
++            probeConcurrencyPref?.summaryProvider = probeConcurrencySummary
++        }
++
+         // test4: the .24 traffic-distribution cluster (the "distribute traffic
+         // among best configs" switch + load-balance mode/interval) only exists
+         // while no .85 strategy is chosen. With a legacy choice the dropdown
+@@ -857,6 +954,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+             // legacy keeps it: the autoselect path reads the bean value, and
+             // the value itself is never rewritten, so behaviour is unchanged.
+             interruptPref?.isVisible = legacy != BalancerBean.STRATEGY_LEAST_PING
++            updateProbeTuningUi(legacy)
+         }
+ 
+         fun updateSelectionAndBalanceUi(
+@@ -911,6 +1009,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+             applyCategoryVisibility(balanceOn && !isFallback)
+             balanceModePref?.isEnabled = balanceOn && !isFallback && noLegacyChoice()
+             balanceIntervalPref?.isVisible = balanceOn && !isFallback && balMode != BalancerBean.BALANCE_PER_CONNECTION && noLegacyChoice()
++            updateProbeTuningUi()
+         }
+ 
+         // test3: legacy dropdown listener (restored from 4a70a4b5) — a new legacy
+@@ -1006,6 +1105,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
+                 DataStore.balancerPersistStickyByApp = false
+             }
+             persistStickyPref?.isEnabled = enabled
++            updateProbeTuningUi(sticky = enabled)
+             true
+         }
+         persistStickyPref?.isEnabled = DataStore.balancerStickyByApp
+diff --git a/app/src/main/java/moe/matsuri/nb4a/SingBoxOptions.java b/app/src/main/java/moe/matsuri/nb4a/SingBoxOptions.java
+index 4099abcc..c96dd76b 100644
+--- a/app/src/main/java/moe/matsuri/nb4a/SingBoxOptions.java
++++ b/app/src/main/java/moe/matsuri/nb4a/SingBoxOptions.java
+@@ -4652,6 +4652,10 @@ public class SingBoxOptions {
+ 
+         public Boolean interrupt_exist_connections;
+ 
++        public Integer probe_timeout_ms;
++
++        public Integer probe_concurrency;
++
+     }
+ 
+     public static class Outbound_AutoSelectOptions extends Outbound {
+@@ -4686,6 +4690,8 @@ public class SingBoxOptions {
+ 
+         public Integer probe_timeout_ms;
+ 
++        public Integer probe_concurrency;
++
+         public String cache_key;
+ 
+     }
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 2c57970e..bc7a004d 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -1576,6 +1576,13 @@
+     <string name="balancer_balance_interval">轮换间隔（秒）</string>
+     <string name="balancer_test_url_title">测试 URL</string>
+     <string name="balancer_test_url_default">全局延迟测试 URL (%s)</string>
++    <string name="balancer_probe_timeout_title">检测超时</string>
++    <string name="balancer_probe_timeout_hint">本策略组单节点检测超时（1–15 秒）。留空或填 0 使用默认值（5 秒；故障转移 3 秒）。</string>
++    <string name="balancer_probe_timeout_default">默认（%d 秒）</string>
++    <string name="balancer_probe_timeout_default_fallback">故障转移默认（%d 秒）</string>
++    <string name="balancer_probe_concurrency_title">检测并发数</string>
++    <string name="balancer_probe_concurrency_hint">同时检测的节点数（1–16）。留空或填 0 使用默认值（最低延迟 6，其他自动选择 8）。</string>
++    <string name="balancer_probe_concurrency_default">默认（%d）</string>
+     <string name="balancer_connectivity_url">连通性 URL</string>
+     <string name="balancer_connectivity_url_unset">未设置：使用系统的网络状态</string>
+     <string name="balancer_unit_profiles">%d 个配置</string>
+diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
+index 6a3cad4d..9f27ca11 100644
+--- a/app/src/main/res/values-zh-rHK/strings.xml
++++ b/app/src/main/res/values-zh-rHK/strings.xml
+@@ -289,6 +289,13 @@
+     <string name="balancer_balance_interval">輪換間隔</string>
+     <string name="balancer_test_url_title">測試 URL</string>
+     <string name="balancer_test_url_default">全域延遲測試 URL (%s)</string>
++    <string name="balancer_probe_timeout_title">偵測逾時</string>
++    <string name="balancer_probe_timeout_hint">本策略組單節點偵測逾時（1–15 秒）。留空或填 0 使用預設值（5 秒；故障轉移 3 秒）。</string>
++    <string name="balancer_probe_timeout_default">預設（%d 秒）</string>
++    <string name="balancer_probe_timeout_default_fallback">故障轉移預設（%d 秒）</string>
++    <string name="balancer_probe_concurrency_title">偵測並發數</string>
++    <string name="balancer_probe_concurrency_hint">同時偵測的節點數（1–16）。留空或填 0 使用預設值（最低延遲 6，其他自動選擇 8）。</string>
++    <string name="balancer_probe_concurrency_default">預設（%d）</string>
+     <string name="balancer_connectivity_url">連通性 URL</string>
+     <string name="balancer_connectivity_url_unset">未設定：使用系統網路狀態</string>
+     <string name="balancer_unit_profiles">%d 個配置</string>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index 800aa16e..d30635bd 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -1038,6 +1038,13 @@
+     <string name="balancer_balance_interval">輪換間隔</string>
+     <string name="balancer_test_url_title">測試 URL</string>
+     <string name="balancer_test_url_default">全域延遲測試 URL (%s)</string>
++    <string name="balancer_probe_timeout_title">偵測逾時</string>
++    <string name="balancer_probe_timeout_hint">本策略組單節點偵測逾時（1–15 秒）。留空或填 0 使用預設值（5 秒；故障轉移 3 秒）。</string>
++    <string name="balancer_probe_timeout_default">預設（%d 秒）</string>
++    <string name="balancer_probe_timeout_default_fallback">故障轉移預設（%d 秒）</string>
++    <string name="balancer_probe_concurrency_title">偵測並發數</string>
++    <string name="balancer_probe_concurrency_hint">同時偵測的節點數（1–16）。留空或填 0 使用預設值（最低延遲 6，其他自動選擇 8）。</string>
++    <string name="balancer_probe_concurrency_default">預設（%d）</string>
+     <string name="balancer_connectivity_url">連通性 URL</string>
+     <string name="balancer_connectivity_url_unset">未設定：使用系統網路狀態</string>
+     <string name="balancer_unit_profiles">%d 個配置</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 785b0de3..cf669eea 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1653,6 +1653,13 @@
+     <string name="balancer_balance_interval">Rotation Interval</string>
+     <string name="balancer_test_url_title">Test URL</string>
+     <string name="balancer_test_url_default">Global delay test URL (%s)</string>
++    <string name="balancer_probe_timeout_title">Probe timeout</string>
++    <string name="balancer_probe_timeout_hint">Per-node probe timeout for this group (1–15 seconds). Leave blank or enter 0 to keep the default (5 s; fallback groups 3 s).</string>
++    <string name="balancer_probe_timeout_default">Default (%d s)</string>
++    <string name="balancer_probe_timeout_default_fallback">Fallback default (%d s)</string>
++    <string name="balancer_probe_concurrency_title">Probe concurrency</string>
++    <string name="balancer_probe_concurrency_hint">Nodes probed at the same time (1–16). Leave blank or enter 0 to keep the default (6 for Lowest latency, 8 for other auto-select groups).</string>
++    <string name="balancer_probe_concurrency_default">Default (%d)</string>
+     <string name="balancer_connectivity_url">Connectivity URL</string>
+     <string name="balancer_connectivity_url_unset">Not set: use system network state</string>
+     <string name="balancer_unit_profiles">%d profiles</string>
+diff --git a/app/src/main/res/xml/balancer_preferences.xml b/app/src/main/res/xml/balancer_preferences.xml
+index 4c8b5164..18504d15 100644
+--- a/app/src/main/res/xml/balancer_preferences.xml
++++ b/app/src/main/res/xml/balancer_preferences.xml
+@@ -203,6 +203,18 @@
+             app:key="balancerTestUrl"
+             app:title="@string/balancer_test_url_title" />
+ 
++        <EditTextPreference
++            app:dialogMessage="@string/balancer_probe_timeout_hint"
++            app:iconSpaceReserved="false"
++            app:key="balancerProbeTimeoutSec"
++            app:title="@string/balancer_probe_timeout_title" />
++
++        <EditTextPreference
++            app:dialogMessage="@string/balancer_probe_concurrency_hint"
++            app:iconSpaceReserved="false"
++            app:key="balancerProbeConcurrency"
++            app:title="@string/balancer_probe_concurrency_title" />
++
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/BalancerSettingsSafetyContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/BalancerSettingsSafetyContractTest.kt
+index 873aa5d2..397d397c 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/BalancerSettingsSafetyContractTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/BalancerSettingsSafetyContractTest.kt
+@@ -122,6 +122,9 @@ class BalancerSettingsSafetyContractTest {
+             "balancerBalanceMode",
+             "balancerBalanceIntervalSec",
+             "balancerTestUrl",
++            // patch 61: per-group probe timeout / concurrency (高级设置 → 健康检查与切换)
++            "balancerProbeTimeoutSec",
++            "balancerProbeConcurrency",
+             "balancerFrontProxy",
+             "balancerLandingProxy",
+             "balancerUseFrontProxy",
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt
+index 73a226d7..7ecfb918 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/BalancerBeanMigrationTest.kt
+@@ -402,6 +402,64 @@ class BalancerBeanMigrationTest {
+         assertEquals(BalancerBean.COUNTRY_MATCH_IP, bean.countryMatchMode)
+     }
+ 
++    // patch 61: v13 per-group probe tuning; untouched beans stay on the v12 layout.
++    @Test
++    fun `v13 round trip preserves probe tuning and untouched beans keep v12 size`() {
++        val plain = BalancerBean().apply {
++            initializeDefaultValues()
++            legacyStrategy = BalancerBean.STRATEGY_LEAST_PING
++            countryMatchMode = BalancerBean.COUNTRY_MATCH_IP
++        }
++        val plainClone = plain.clone()
++        assertEquals(0, plainClone.probeTimeoutSec)
++        assertEquals(0, plainClone.probeConcurrency)
++        assertEquals(BalancerBean.COUNTRY_MATCH_IP, plainClone.countryMatchMode)
++
++        val tuned = BalancerBean().apply {
++            initializeDefaultValues()
++            legacyStrategy = BalancerBean.STRATEGY_LEAST_PING
++            countryMatchMode = BalancerBean.COUNTRY_MATCH_IP
++            probeTimeoutSec = 7
++            probeConcurrency = 12
++        }
++        val tunedClone = tuned.clone()
++        assertEquals(7, tunedClone.probeTimeoutSec)
++        assertEquals(12, tunedClone.probeConcurrency)
++        assertEquals(BalancerBean.STRATEGY_LEAST_PING, tunedClone.legacyStrategy)
++        assertEquals(BalancerBean.COUNTRY_MATCH_IP, tunedClone.countryMatchMode)
++
++        // v13 appends exactly two ints after the v12 tail.
++        assertEquals(
++            KryoConverters.serialize(plain).size + 8,
++            KryoConverters.serialize(tuned).size,
++        )
++
++        val onlyConcurrency = BalancerBean().apply {
++            initializeDefaultValues()
++            probeConcurrency = 3
++        }.clone()
++        assertEquals(0, onlyConcurrency.probeTimeoutSec)
++        assertEquals(3, onlyConcurrency.probeConcurrency)
++
++        val negative = BalancerBean().apply {
++            probeTimeoutSec = -4
++            probeConcurrency = -2
++            initializeDefaultValues()
++        }
++        assertEquals(0, negative.probeTimeoutSec)
++        assertEquals(0, negative.probeConcurrency)
++    }
++
++    @Test
++    fun `v12 blob leaves probe tuning at defaults`() {
++        val bean = KryoConverters.deserialize(
++            BalancerBean().apply { probeTimeoutSec = 9; probeConcurrency = 9 },
++            buildV10Blob(version = 12, legacyStrategy = BalancerBean.STRATEGY_LEAST_PING),
++        )
++        assertEquals(0, bean.probeTimeoutSec)
++        assertEquals(0, bean.probeConcurrency)
++    }
++
+     @Test
+     fun `v11 round trip preserves legacy strategy sticky persist and front landing`() {
+         val original = BalancerBean().apply {
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
+index 0cc87e87..876c4e94 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderAutoSelectTest.kt
+@@ -728,4 +728,97 @@ class ConfigBuilderAutoSelectTest {
+             outbounds,
+         )
+     }
++
++    // patch 61 (upstream .95 port): per-group probe tuning on autoselect, with
++    // the MyBox defaults kept when unset (no global URL-test follow).
++    @Test
++    fun buildAutoSelectOutboundProbeTuningKeepsMyBoxDefaultsAndAppliesOverrides() {
++        val m1 = socksEntity(1L, "JP 01", status = 1, ping = 40)
++        fun build(bean: BalancerBean) = buildAutoSelectOutbound(
++            balancer = bean,
++            memberEntities = listOf(m1),
++            memberTags = listOf("tag-jp-1"),
++            customTag = "JP",
++        ).asMap()
++
++        val latency = build(BalancerBean().apply {
++            selectionMode = BalancerBean.SELECTION_LATENCY
++            initializeDefaultValues()
++        })
++        assertFalse(latency.containsKey("probe_timeout_ms"))
++        assertFalse(latency.containsKey("probe_concurrency"))
++
++        val fallback = build(BalancerBean().apply {
++            selectionMode = BalancerBean.SELECTION_FALLBACK
++            initializeDefaultValues()
++        })
++        assertEquals(3000, (fallback["probe_timeout_ms"] as Number).toInt())
++        assertFalse(fallback.containsKey("probe_concurrency"))
++
++        val priority = build(BalancerBean().apply {
++            selectionMode = BalancerBean.SELECTION_PRIORITY
++            probeTimeoutSec = 7
++            probeConcurrency = 14
++            initializeDefaultValues()
++        })
++        assertEquals(7000, (priority["probe_timeout_ms"] as Number).toInt())
++        assertEquals(14, (priority["probe_concurrency"] as Number).toInt())
++
++        val fallbackOverride = build(BalancerBean().apply {
++            selectionMode = BalancerBean.SELECTION_FALLBACK
++            probeTimeoutSec = 99
++            probeConcurrency = 99
++            initializeDefaultValues()
++        })
++        assertEquals(15000, (fallbackOverride["probe_timeout_ms"] as Number).toInt())
++        assertEquals(16, (fallbackOverride["probe_concurrency"] as Number).toInt())
++    }
++
++    @Test
++    fun probeTuningFollowsTheStrategyRouting() {
++        fun tuned(legacy: String, sticky: Boolean = false, selectionMode: String = BalancerBean.SELECTION_LATENCY): Map<String, Any?> {
++            val m1 = socksEntity(10L, "SG 01", status = 1, ping = 42)
++            val m2 = socksEntity(11L, "SG 02", status = 1, ping = 88)
++            val balancer = ProxyEntity(
++                id = 2L,
++                groupId = 10L,
++                type = ProxyEntity.TYPE_BALANCER,
++                balancerBean = BalancerBean().apply {
++                    name = "Strategy-Pool"
++                    balancerType = BalancerBean.TYPE_LIST
++                    proxies = mutableListOf(10L, 11L)
++                    this.selectionMode = selectionMode
++                    legacyStrategy = legacy
++                    stickyByApp = sticky
++                    probeTimeoutSec = 4
++                    probeConcurrency = 9
++                    testUrl = "https://cp.cloudflare.com/generate_204"
++                },
++            )
++            val result = assembleChainGraphForTest(
++                root = balancer,
++                entitiesById = mapOf(balancer.id to balancer, m1.id to m1, m2.id to m2),
++            )
++            return result.outbounds.first { it["tag"] == "Strategy-Pool" }
++        }
++
++        val leastPing = tuned(BalancerBean.STRATEGY_LEAST_PING)
++        assertEquals("urltest", leastPing["type"])
++        assertEquals(4000, (leastPing["probe_timeout_ms"] as Number).toInt())
++        assertEquals(9, (leastPing["probe_concurrency"] as Number).toInt())
++
++        val blank = tuned("")
++        assertEquals("autoselect", blank["type"])
++        assertEquals(4000, (blank["probe_timeout_ms"] as Number).toInt())
++        assertEquals(9, (blank["probe_concurrency"] as Number).toInt())
++
++        val roundRobin = tuned(BalancerBean.STRATEGY_ROUND_ROBIN)
++        assertEquals("loadbalance", roundRobin["type"])
++        assertFalse(roundRobin.containsKey("probe_timeout_ms"))
++        assertFalse(roundRobin.containsKey("probe_concurrency"))
++
++        val sticky = tuned(BalancerBean.STRATEGY_LEAST_PING, sticky = true)
++        assertEquals("loadbalance", sticky["type"])
++        assertFalse(sticky.containsKey("probe_timeout_ms"))
++    }
+ }
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBalanceTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBalanceTest.kt
+index ac2e1e7e..2d648ffc 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBalanceTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderLoadBalanceTest.kt
+@@ -152,6 +152,56 @@ class ConfigBuilderLoadBalanceTest {
+         assertEquals(true, stickyMap["sticky_by_app"])
+     }
+ 
++    // patch 61: per-group probe tuning reaches the urltest (最低延迟) outbound;
++    // unset values emit nothing so libcore keeps 5 s / 6 concurrent.
++    @Test
++    fun urlTestProbeTuningIsEmittedOnlyWhenSetAndClamped() {
++        val members = listOf("n1", "n2")
++        val defaults = buildLeastPingBalancerOutbound(
++            memberTags = members,
++            testUrl = null,
++            intervalSec = 300,
++            toleranceMs = 30,
++            customTag = "lp-group",
++            stickyByApp = false,
++        ).asMap()
++        assertFalse(defaults.containsKey("probe_timeout_ms"))
++        assertFalse(defaults.containsKey("probe_concurrency"))
++
++        val tuned = buildLeastPingBalancerOutbound(
++            memberTags = members,
++            testUrl = null,
++            intervalSec = 300,
++            toleranceMs = 30,
++            customTag = "lp-group",
++            stickyByApp = false,
++            probeTimeoutSec = 3,
++            probeConcurrency = 10,
++        ).asMap()
++        assertEquals("urltest", tuned["type"])
++        assertEquals(3000, (tuned["probe_timeout_ms"] as Number).toInt())
++        assertEquals(10, (tuned["probe_concurrency"] as Number).toInt())
++
++        val clamped = buildUrlTestOutbound(memberTags = members, probeTimeoutSec = 99, probeConcurrency = 99)
++        assertEquals(15000, clamped.probe_timeout_ms)
++        assertEquals(16, clamped.probe_concurrency)
++
++        // Sticky leastPing builds loadbalance, which ignores probe tuning.
++        val sticky = buildLeastPingBalancerOutbound(
++            memberTags = members,
++            testUrl = null,
++            intervalSec = 300,
++            toleranceMs = 30,
++            customTag = "lp-group",
++            stickyByApp = true,
++            probeTimeoutSec = 3,
++            probeConcurrency = 10,
++        ).asMap()
++        assertEquals("loadbalance", sticky["type"])
++        assertFalse(sticky.containsKey("probe_timeout_ms"))
++        assertFalse(sticky.containsKey("probe_concurrency"))
++    }
++
+     @Test
+     fun buildLoadBalanceOutboundStickyHackEmitsStorePathAndPersistFlags() {
+         val members = listOf("n1", "n2")
+diff --git a/libcore/protocol/autoselect/options.go b/libcore/protocol/autoselect/options.go
+index 26bd033c..f0405836 100644
+--- a/libcore/protocol/autoselect/options.go
++++ b/libcore/protocol/autoselect/options.go
+@@ -41,6 +41,7 @@ type AutoSelectOptions struct {
+ 	FallbackAutoRevert        *bool                        `json:"fallback_auto_revert,omitempty"`
+ 	FallbackMaxFails          int                          `json:"fallback_max_fails,omitempty"`
+ 	ProbeTimeoutMs            int                          `json:"probe_timeout_ms,omitempty"`
++	ProbeConcurrency          int                          `json:"probe_concurrency,omitempty"`
+ 	StickyByApp               bool                         `json:"sticky_by_app,omitempty"`
+ 	StickyStorePath           string                       `json:"sticky_store_path,omitempty"`
+ 	PersistStickyByApp        bool                         `json:"persist_sticky_by_app,omitempty"`
+@@ -62,6 +63,7 @@ type normalizedConfig struct {
+ 	fallbackAutoRevert   bool
+ 	fallbackMaxFails     int
+ 	probeTimeout         time.Duration
++	probeConcurrency     int
+ 	stickyByApp          bool
+ }
+ 
+@@ -143,6 +145,14 @@ func (o AutoSelectOptions) normalized() normalizedConfig {
+ 		pTimeout = time.Duration(clamped) * time.Millisecond
+ 	}
+ 
++	// patch 61 (upstream .95 port): per-group probe concurrency. 0/absent keeps
++	// the MyBox default (probeConcurrency = 8); upstream .95 instead follows the
++	// global URL-test concurrency, which MyBox deliberately does not do.
++	pConcurrency := probeConcurrency
++	if o.ProbeConcurrency > 0 {
++		pConcurrency = min(max(o.ProbeConcurrency, minProbeConcurrency), maxProbeConcurrency)
++	}
++
+ 	return normalizedConfig{
+ 		url:                  o.URL,
+ 		cacheKey:             o.CacheKey,
+@@ -158,6 +168,7 @@ func (o AutoSelectOptions) normalized() normalizedConfig {
+ 		fallbackAutoRevert:   fallbackAutoRevert,
+ 		fallbackMaxFails:     fallbackMaxFails,
+ 		probeTimeout:         pTimeout,
++		probeConcurrency:     pConcurrency,
+ 		stickyByApp:          o.StickyByApp,
+ 	}
+ }
+diff --git a/libcore/protocol/autoselect/probe.go b/libcore/protocol/autoselect/probe.go
+index 127b3e8e..e14a356e 100644
+--- a/libcore/protocol/autoselect/probe.go
++++ b/libcore/protocol/autoselect/probe.go
+@@ -20,7 +20,10 @@ import (
+ 
+ const (
+ 	probeConcurrency        = 8
++	minProbeConcurrency     = 1
++	maxProbeConcurrency     = 16
+ 	probeTimeout            = 5 * time.Second
++	retryProbeTimeoutCap    = 2500 * time.Millisecond // patch 61 (.95): quick confirmation pass budget
+ 	minInterfaceDebounce    = 15 * time.Second
+ 	minWakeProbeCooldown    = 30 * time.Second
+ 	recentTrafficBlipWindow = 30 * time.Second
+@@ -150,11 +153,25 @@ func (p *prober) allTargets() []string {
+ 	return append([]string(nil), p.scorer.order...)
+ }
+ 
++func (p *prober) effectiveConcurrency() int {
++	if p != nil && p.cfg.probeConcurrency > 0 {
++		return p.cfg.probeConcurrency
++	}
++	return probeConcurrency
++}
++
++func (p *prober) effectiveProbeTimeout() time.Duration {
++	if p != nil && p.cfg.probeTimeout > 0 {
++		return p.cfg.probeTimeout
++	}
++	return probeTimeout
++}
++
+ func (p *prober) startupPhases() ([]string, []string) {
+ 	if p.scorer == nil {
+ 		return nil, nil
+ 	}
+-	return p.scorer.startupPhaseSplit(probeConcurrency)
++	return p.scorer.startupPhaseSplit(p.effectiveConcurrency())
+ }
+ 
+ func (p *prober) resetCheckScheduleLocked(now time.Time) {
+@@ -482,11 +499,7 @@ func (p *prober) defaultProbe(ctx context.Context, tag string) (uint16, error) {
+ 	if ob == nil {
+ 		return 0, errors.New("outbound not found")
+ 	}
+-	timeout := p.cfg.probeTimeout
+-	if timeout <= 0 {
+-		timeout = probeTimeout
+-	}
+-	return customUrltest.ProbeOutbound(ctx, ob, p.link, timeout)
++	return customUrltest.ProbeOutbound(ctx, ob, p.link, p.effectiveProbeTimeout())
+ }
+ 
+ func (p *prober) defaultConnectivityCheck(ctx context.Context) bool {
+@@ -638,7 +651,7 @@ func (p *prober) verifyActiveHealth(ctx context.Context, focusTag string) {
+ 	recordedEarly := make(map[string]bool, len(others)+1)
+ 	var activeFailureRecorded atomic.Bool
+ 
+-	b, _ := batch.New[probeOutcome](ctx, batch.WithConcurrencyNum[probeOutcome](probeConcurrency))
++	b, _ := batch.New[probeOutcome](ctx, batch.WithConcurrencyNum[probeOutcome](p.effectiveConcurrency()))
+ 	for _, tag := range others {
+ 		memberTag := tag
+ 		b.Go(memberTag, func() (probeOutcome, error) {
+@@ -779,7 +792,7 @@ func (p *prober) runProbeBatchLocked(ctx context.Context, targets []string, now
+ 	var activeFailureErr error
+ 	var activeFailureRecorded atomic.Bool
+ 
+-	b, _ := batch.New[probeOutcome](ctx, batch.WithConcurrencyNum[probeOutcome](probeConcurrency))
++	b, _ := batch.New[probeOutcome](ctx, batch.WithConcurrencyNum[probeOutcome](p.effectiveConcurrency()))
+ 	for _, tag := range uniq {
+ 		memberTag := tag
+ 		b.Go(memberTag, func() (probeOutcome, error) {
+@@ -854,6 +867,42 @@ func (p *prober) runProbeBatchLocked(ctx context.Context, targets []string, now
+ 		return nil
+ 	}
+ 
++	// patch 61 (upstream .95): one quick confirmation pass for members that just
++	// failed but were never probed or were available before (possible transient
++	// blip). Members already known to be down are not re-tested in the same round,
++	// and the active member keeps its own blip confirmation above. Skip the pass
++	// when every probe failed and the device itself looks offline.
++	if ctx.Err() == nil {
++		retryIdx := make(map[string]int)
++		var retry []string
++		for i, out := range outcomes {
++			if (out.err == nil && out.delay > 0) || out.tag == activeAtStart {
++				continue
++			}
++			if !p.scorer.shouldRetryFailedMember(out.tag) {
++				continue
++			}
++			retryIdx[out.tag] = i
++			retry = append(retry, out.tag)
++		}
++		if len(retry) > 0 && (successCount > 0 || p.connectivityCheckFn == nil || p.connectivityCheckFn(ctx)) {
++			retried := p.retryFailedMembers(ctx, retry)
++			if p.isClosed() {
++				return nil
++			}
++			if ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
++				return nil
++			}
++			for tag, out := range retried {
++				outcomes[retryIdx[tag]] = out
++				if out.err == nil && out.delay > 0 {
++					successCount++
++					delays[tag] = out.delay
++				}
++			}
++		}
++	}
++
+ 	// Outage immunity: when >= 2 targets tested and 100% failed, roll back only when local device/service is paused/offline.
+ 	if len(outcomes) >= 2 && successCount == 0 {
+ 		if p.connectivityCheckFn != nil && !p.connectivityCheckFn(ctx) {
+@@ -916,6 +965,39 @@ func (p *prober) runProbeBatchLocked(ctx context.Context, targets []string, now
+ 	return delays
+ }
+ 
++// retryFailedMembers runs the patch 61 confirmation pass: bounded workers and a
++// per-attempt budget of min(probe timeout, 2.5 s). Outcomes cut short by the
++// parent context are dropped so the first-pass failure stands.
++func (p *prober) retryFailedMembers(ctx context.Context, tags []string) map[string]probeOutcome {
++	workers := p.effectiveConcurrency()
++	retryWorkers := min(workers, max(4, workers/2))
++	retryTimeout := min(p.effectiveProbeTimeout(), retryProbeTimeoutCap)
++	b, _ := batch.New[probeOutcome](ctx, batch.WithConcurrencyNum[probeOutcome](retryWorkers))
++	for _, tag := range tags {
++		memberTag := tag
++		b.Go(memberTag, func() (probeOutcome, error) {
++			attemptCtx, cancel := context.WithTimeout(ctx, retryTimeout)
++			defer cancel()
++			delay, err := p.probeFn(attemptCtx, memberTag)
++			return probeOutcome{tag: memberTag, delay: delay, err: err}, nil
++		})
++	}
++	resMap, _ := b.WaitAndGetResult()
++	out := make(map[string]probeOutcome, len(resMap))
++	for tag, r := range resMap {
++		if r.Err != nil {
++			continue
++		}
++		v := r.Value
++		if ctx.Err() != nil && v.err != nil &&
++			(errors.Is(v.err, context.Canceled) || errors.Is(v.err, context.DeadlineExceeded)) {
++			continue
++		}
++		out[tag] = v
++	}
++	return out
++}
++
+ func (p *prober) recordProbeProgress(tag string, delay uint16, now time.Time) {
+ 	if delay == 0 {
+ 		return
+diff --git a/libcore/protocol/autoselect/probe_tuning_test.go b/libcore/protocol/autoselect/probe_tuning_test.go
+new file mode 100644
+index 00000000..769b1bd3
+--- /dev/null
++++ b/libcore/protocol/autoselect/probe_tuning_test.go
+@@ -0,0 +1,182 @@
++package autoselect
++
++import (
++	"context"
++	"fmt"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++// patch 61 (upstream .95 port): per-group probe concurrency/timeout, with the
++// MyBox defaults (8 workers, 5 s) kept when the group leaves them unset.
++func TestProbeTuningNormalizationKeepsMyBoxDefaults(t *testing.T) {
++	refs := outboundRefs("a", "b")
++	cfg := AutoSelectOptions{Outbounds: refs}.normalized()
++	if cfg.probeConcurrency != probeConcurrency || probeConcurrency != 8 {
++		t.Fatalf("default probeConcurrency = %d, want 8", cfg.probeConcurrency)
++	}
++	if cfg.probeTimeout != 5*time.Second {
++		t.Fatalf("default probeTimeout = %v, want 5s", cfg.probeTimeout)
++	}
++	if got := (AutoSelectOptions{Outbounds: refs, ProbeConcurrency: 99}).normalized().probeConcurrency; got != maxProbeConcurrency {
++		t.Fatalf("clamped probeConcurrency = %d, want %d", got, maxProbeConcurrency)
++	}
++	if got := (AutoSelectOptions{Outbounds: refs, ProbeConcurrency: 1}).normalized().probeConcurrency; got != 1 {
++		t.Fatalf("probeConcurrency 1 = %d, want 1", got)
++	}
++	cfg = AutoSelectOptions{Outbounds: refs, ProbeConcurrency: 12, ProbeTimeoutMs: 7000}.normalized()
++	if cfg.probeConcurrency != 12 || cfg.probeTimeout != 7*time.Second {
++		t.Fatalf("unexpected normalized config: concurrency=%d timeout=%v", cfg.probeConcurrency, cfg.probeTimeout)
++	}
++	p := newProber(cfg, newScorer([]string{"a", "b"}, cfg), nil, nil, nil, nil, nil)
++	if p.effectiveConcurrency() != 12 || p.effectiveProbeTimeout() != 7*time.Second {
++		t.Fatalf("effective settings not applied: %d %v", p.effectiveConcurrency(), p.effectiveProbeTimeout())
++	}
++}
++
++func TestProbeBatchHonoursPerGroupConcurrency(t *testing.T) {
++	tags := make([]string, 14)
++	for i := range tags {
++		tags[i] = fmt.Sprintf("n-%d", i)
++	}
++	cfg := AutoSelectOptions{Outbounds: outboundRefs(tags...), ProbeConcurrency: 10}.normalized()
++	s := newScorer(tags, cfg)
++	p := newProber(cfg, s, nil, nil, nil, nil, nil)
++	var active, peak atomic.Int32
++	gate := make(chan struct{})
++	var openOnce sync.Once
++	p.probeFn = func(ctx context.Context, tag string) (uint16, error) {
++		cur := active.Add(1)
++		defer active.Add(-1)
++		for {
++			prev := peak.Load()
++			if cur <= prev || peak.CompareAndSwap(prev, cur) {
++				break
++			}
++		}
++		if cur >= 10 {
++			openOnce.Do(func() { close(gate) })
++		}
++		select {
++		case <-gate:
++		case <-time.After(300 * time.Millisecond):
++		}
++		return 50, nil
++	}
++	p.runProbeBatch(context.Background(), tags, time.Now())
++	if got := peak.Load(); got <= int32(probeConcurrency) || got > 10 {
++		t.Fatalf("expected peak concurrency in (8, 10], got %d", got)
++	}
++}
++
++func TestProbeBatchRetriesOnlyColdOrPreviouslyAvailableMembers(t *testing.T) {
++	tags := []string{"active", "dead", "fresh", "flaky"}
++	cfg := AutoSelectOptions{Outbounds: outboundRefs(tags...), ProbeConcurrency: 4}.normalized()
++	s := newScorer(tags, cfg)
++	now := time.Now()
++	s.recordSample("active", 100, nil, now)
++	s.evaluate(now, nil)
++	s.recordSample("dead", 0, errTestFail, now)
++	s.recordSample("flaky", 120, nil, now)
++	// "fresh" intentionally left unprobed (checkCount == 0).
++
++	p := newProber(cfg, s, nil, nil, nil, nil, nil)
++	var mu sync.Mutex
++	counts := map[string]int{}
++	p.probeFn = func(ctx context.Context, tag string) (uint16, error) {
++		mu.Lock()
++		counts[tag]++
++		c := counts[tag]
++		mu.Unlock()
++		switch tag {
++		case "active":
++			return 100, nil
++		case "dead":
++			return 0, errTestFail
++		case "fresh":
++			if c == 1 {
++				return 0, errTestFail
++			}
++			return 85, nil
++		default: // flaky: previously available, fails both times
++			return 0, errTestFail
++		}
++	}
++	p.runProbeBatch(context.Background(), tags, now.Add(time.Minute))
++	mu.Lock()
++	defer mu.Unlock()
++	if counts["active"] != 1 || counts["dead"] != 1 || counts["fresh"] != 2 || counts["flaky"] != 2 {
++		t.Fatalf("unexpected probe counts: %+v", counts)
++	}
++	if total, fails, delay := s.sampleCounts("fresh"); total != 1 || fails != 0 || delay != 85 {
++		t.Fatalf("expected fresh retry recovery, got total=%d fails=%d delay=%d", total, fails, delay)
++	}
++	if total, fails, _ := s.sampleCounts("dead"); total != 2 || fails != 2 {
++		t.Fatalf("expected dead sampled once this round, got total=%d fails=%d", total, fails)
++	}
++	if total, fails, _ := s.sampleCounts("flaky"); total != 2 || fails != 1 {
++		t.Fatalf("expected flaky failure recorded once, got total=%d fails=%d", total, fails)
++	}
++}
++
++func TestProbeBatchRetryUsesBoundedTimeoutAndRecordsFailure(t *testing.T) {
++	tags := []string{"active", "slow-fail"}
++	cfg := AutoSelectOptions{Outbounds: outboundRefs(tags...), ProbeTimeoutMs: 8000}.normalized()
++	s := newScorer(tags, cfg)
++	now := time.Now()
++	s.recordSample("active", 90, nil, now)
++	s.evaluate(now, nil)
++	p := newProber(cfg, s, nil, nil, nil, nil, nil)
++
++	var calls atomic.Int32
++	var budgetMu sync.Mutex
++	var retryBudget time.Duration
++	p.probeFn = func(ctx context.Context, tag string) (uint16, error) {
++		if tag == "active" {
++			return 90, nil
++		}
++		if calls.Add(1) == 1 {
++			return 0, errTestFail
++		}
++		if dl, ok := ctx.Deadline(); ok {
++			budgetMu.Lock()
++			retryBudget = time.Until(dl)
++			budgetMu.Unlock()
++		}
++		return 0, context.DeadlineExceeded
++	}
++	p.runProbeBatch(context.Background(), tags, now)
++	if calls.Load() != 2 {
++		t.Fatalf("expected 2 calls for slow-fail, got %d", calls.Load())
++	}
++	budgetMu.Lock()
++	defer budgetMu.Unlock()
++	if retryBudget <= 0 || retryBudget > retryProbeTimeoutCap {
++		t.Fatalf("expected retry timeout in (0, 2.5s], got %v", retryBudget)
++	}
++	if total, fails, _ := s.sampleCounts("slow-fail"); total != 1 || fails != 1 {
++		t.Fatalf("expected failed retry outcome to be recorded, got total=%d fails=%d", total, fails)
++	}
++}
++
++func TestProbeBatchSkipsRetryWhenAllFailAndDeviceOffline(t *testing.T) {
++	tags := []string{"a", "b", "c"}
++	cfg := AutoSelectOptions{Outbounds: outboundRefs(tags...)}.normalized()
++	s := newScorer(tags, cfg)
++	p := newProber(cfg, s, nil, nil, nil, nil, nil)
++	var calls atomic.Int32
++	p.probeFn = func(ctx context.Context, tag string) (uint16, error) {
++		calls.Add(1)
++		return 0, errTestFail
++	}
++	p.connectivityCheckFn = func(ctx context.Context) bool { return false }
++	p.runProbeBatch(context.Background(), tags, time.Now())
++	if calls.Load() != 3 {
++		t.Fatalf("expected no retry pass while offline, got %d probe calls", calls.Load())
++	}
++	if !p.IsLocalOffline() {
++		t.Fatalf("expected local offline to be flagged")
++	}
++}
+diff --git a/libcore/protocol/autoselect/scorer.go b/libcore/protocol/autoselect/scorer.go
+index e33b5d16..851d0564 100644
+--- a/libcore/protocol/autoselect/scorer.go
++++ b/libcore/protocol/autoselect/scorer.go
+@@ -226,6 +226,20 @@ func (s *scorer) recordTrafficVerified(tag string, ttfb time.Duration, now time.
+ 	st.lastCheckedAt = now
+ }
+ 
++// shouldRetryFailedMember (patch 61, upstream .95) reports whether a member that
++// just failed deserves an immediate confirmation probe in the same round: only
++// members never probed yet (cold start) or previously available (a possible
++// transient blip). Members already known to be down are not re-tested twice.
++func (s *scorer) shouldRetryFailedMember(tag string) bool {
++	s.mu.RLock()
++	defer s.mu.RUnlock()
++	st := s.members[tag]
++	if st == nil {
++		return true
++	}
++	return st.checkCount == 0 || st.available
++}
++
+ func (s *scorer) sampleCounts(tag string) (total, fails int, lastDelay uint16) {
+ 	s.mu.RLock()
+ 	defer s.mu.RUnlock()
+diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/outbound.go
+index d45ac1c3..d40ace95 100644
+--- a/libcore/protocol/urltest/outbound.go
++++ b/libcore/protocol/urltest/outbound.go
+@@ -39,6 +39,11 @@ type URLTestOptions struct {
+ 	Tolerance                 *uint16                    `json:"tolerance,omitempty"`
+ 	IdleTimeout               badoption.Duration         `json:"idle_timeout,omitempty"`
+ 	InterruptExistConnections bool                       `json:"interrupt_exist_connections,omitempty"`
++	// patch 61 (MyBox extension of upstream .95): per-group probe tuning for the
++	// 最低延迟 (leastPing) urltest path. 0/absent keeps the MyBox defaults
++	// (5 s probe, 6 concurrent); the global URL-test settings are NOT followed.
++	ProbeTimeoutMs   int `json:"probe_timeout_ms,omitempty"`
++	ProbeConcurrency int `json:"probe_concurrency,omitempty"`
+ }
+ 
+ // BindOutboundReferences binds plain and parameterized outbound references into a
+@@ -91,6 +96,7 @@ type URLTest struct {
+ 	checkAccess                  sync.Mutex
+ 	lastInterfaceCheck           atomic.Int64
+ 	interruptExternalConnections bool
++	probeSettings                ProbeSettings
+ }
+ 
+ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options URLTestOptions) (adapter.Outbound, error) {
+@@ -124,6 +130,7 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 		tolerance:                    tolerance,
+ 		idleTimeout:                  idleTimeout,
+ 		interruptExternalConnections: options.InterruptExistConnections,
++		probeSettings:                NewProbeSettings(options.ProbeTimeoutMs, options.ProbeConcurrency),
+ 	}
+ 	return outbound, nil
+ }
+@@ -143,6 +150,7 @@ func (s *URLTest) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 		if err != nil {
+ 			return err
+ 		}
++		grp.probeSettings = s.probeSettings
+ 		s.group = grp
+ 	case adapter.StartStateStarted:
+ 		s.group.PostStart()
+@@ -499,6 +507,7 @@ type URLTestGroup struct {
+ 	healthMu                     sync.RWMutex
+ 	healthHints                  map[string]urlTestHealthHint
+ 	warnedAllUnavailable         atomic.Bool
++	probeSettings                ProbeSettings
+ }
+ 
+ type urlTestHealthHint struct {
+@@ -1048,7 +1057,7 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+ 		g.checking.Store(false)
+ 	}()
+ 
+-	result, meta := URLTestOutboundsWithMeta(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force)
++	result, meta := URLTestOutboundsWithSettings(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force, g.probeSettings)
+ 	MergeProbeMeta(&g.metaAccess, &g.probeMeta, meta)
+ 	g.metaAccess.Lock()
+ 	g.lastCheckTime = time.Now()
+@@ -1073,6 +1082,7 @@ type urlTestBatch struct {
+ 	access   sync.Mutex
+ 	result   map[string]uint16
+ 	meta     map[string]ProbeMeta
++	probe    ProbeSettings
+ }
+ 
+ func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, force bool) map[string]uint16 {
+@@ -1118,11 +1128,11 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval
+ 			}
+ 			b.checked[tag] = true
+ 			b.batch.Go(tag, func() (any, error) {
+-				testCtx, cancel := context.WithTimeout(b.ctx, 6*time.Second)
++				testCtx, cancel := context.WithTimeout(b.ctx, b.probe.OverallTimeout())
+ 				defer cancel()
+ 				testChan := make(chan urlTestResult, 1)
+ 				go func() {
+-					delay, testErr := ProbeOutbound(testCtx, detour, link, 5000*time.Millisecond)
++					delay, testErr := probeOutboundFn(testCtx, detour, link, b.probe.EffectiveTimeout())
+ 					testChan <- urlTestResult{delay, testErr}
+ 				}()
+ 				var testResult urlTestResult
+diff --git a/libcore/protocol/urltest/probe_settings.go b/libcore/protocol/urltest/probe_settings.go
+new file mode 100644
+index 00000000..63f980d4
+--- /dev/null
++++ b/libcore/protocol/urltest/probe_settings.go
+@@ -0,0 +1,58 @@
++package urltest
++
++import "time"
++
++// patch 61: per-group probe tuning for urltest (最低延迟 / leastPing) groups.
++// MyBox extension of upstream v26.12.12.95-preview, which only tunes autoselect.
++// Unset (0) values keep the MyBox defaults below; unlike upstream they never
++// follow the global URL-test timeout/concurrency.
++const (
++	DefaultProbeTimeout     = 5 * time.Second
++	DefaultProbeConcurrency = 6
++	MinProbeTimeout         = 1 * time.Second
++	MaxProbeTimeout         = 15 * time.Second
++	MinProbeConcurrency     = 1
++	MaxProbeConcurrency     = 16
++	// The batch-level guard sits this far above the per-probe timeout, matching
++	// the historical 5 s probe / 6 s guard pair.
++	probeOverallSlack = 1 * time.Second
++)
++
++// Test hook; production always uses ProbeOutbound.
++var probeOutboundFn = ProbeOutbound
++
++type ProbeSettings struct {
++	Timeout     time.Duration
++	Concurrency int
++}
++
++// NewProbeSettings clamps configured values: timeout 1–15 s, concurrency 1–16;
++// zero or negative means "use the default".
++func NewProbeSettings(timeoutMs, concurrency int) ProbeSettings {
++	var s ProbeSettings
++	if timeoutMs > 0 {
++		s.Timeout = min(max(time.Duration(timeoutMs)*time.Millisecond, MinProbeTimeout), MaxProbeTimeout)
++	}
++	if concurrency > 0 {
++		s.Concurrency = min(max(concurrency, MinProbeConcurrency), MaxProbeConcurrency)
++	}
++	return s
++}
++
++func (s ProbeSettings) EffectiveTimeout() time.Duration {
++	if s.Timeout > 0 {
++		return s.Timeout
++	}
++	return DefaultProbeTimeout
++}
++
++func (s ProbeSettings) OverallTimeout() time.Duration {
++	return s.EffectiveTimeout() + probeOverallSlack
++}
++
++func (s ProbeSettings) EffectiveConcurrency() int {
++	if s.Concurrency > 0 {
++		return s.Concurrency
++	}
++	return DefaultProbeConcurrency
++}
+diff --git a/libcore/protocol/urltest/probe_settings_test.go b/libcore/protocol/urltest/probe_settings_test.go
+new file mode 100644
+index 00000000..de1a31c9
+--- /dev/null
++++ b/libcore/protocol/urltest/probe_settings_test.go
+@@ -0,0 +1,159 @@
++package urltest
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++)
++
++// patch 61: per-group probe tuning for the urltest (最低延迟) path.
++
++func TestProbeSettingsDefaultsAndClamps(t *testing.T) {
++	var zero ProbeSettings
++	if zero.EffectiveTimeout() != 5*time.Second || zero.OverallTimeout() != 6*time.Second || zero.EffectiveConcurrency() != 6 {
++		t.Fatalf("defaults changed: timeout=%v overall=%v concurrency=%d", zero.EffectiveTimeout(), zero.OverallTimeout(), zero.EffectiveConcurrency())
++	}
++	if s := NewProbeSettings(0, 0); s != (ProbeSettings{}) {
++		t.Fatalf("zero values must keep defaults, got %+v", s)
++	}
++	if s := NewProbeSettings(-1, -3); s != (ProbeSettings{}) {
++		t.Fatalf("negative values must keep defaults, got %+v", s)
++	}
++	if s := NewProbeSettings(99000, 99); s.EffectiveTimeout() != 15*time.Second || s.EffectiveConcurrency() != 16 {
++		t.Fatalf("upper clamp failed: %+v", s)
++	}
++	if s := NewProbeSettings(200, 1); s.EffectiveTimeout() != time.Second || s.EffectiveConcurrency() != 1 {
++		t.Fatalf("lower clamp failed: %+v", s)
++	}
++	if s := NewProbeSettings(3000, 10); s.EffectiveTimeout() != 3*time.Second || s.OverallTimeout() != 4*time.Second || s.EffectiveConcurrency() != 10 {
++		t.Fatalf("custom values not applied: %+v", s)
++	}
++}
++
++func TestURLTestOptionsDecodeProbeTuning(t *testing.T) {
++	var opts URLTestOptions
++	if err := json.Unmarshal([]byte(`{"probe_timeout_ms":7000,"probe_concurrency":12}`), &opts); err != nil {
++		t.Fatal(err)
++	}
++	if opts.ProbeTimeoutMs != 7000 || opts.ProbeConcurrency != 12 {
++		t.Fatalf("unexpected decode: %+v", opts)
++	}
++	var empty URLTestOptions
++	if err := json.Unmarshal([]byte(`{}`), &empty); err != nil {
++		t.Fatal(err)
++	}
++	if empty.ProbeTimeoutMs != 0 || empty.ProbeConcurrency != 0 {
++		t.Fatalf("absent fields must stay zero: %+v", empty)
++	}
++}
++
++func withProbeHook(t *testing.T, fn func(ctx context.Context, detour adapter.Outbound, link string, timeout time.Duration) (uint16, error)) {
++	t.Helper()
++	prev := probeOutboundFn
++	probeOutboundFn = fn
++	t.Cleanup(func() { probeOutboundFn = prev })
++}
++
++func runPeakProbe(t *testing.T, settings ProbeSettings, nodes int) (peak int32, timeouts []time.Duration) {
++	t.Helper()
++	tags := make([]string, nodes)
++	for i := range tags {
++		tags[i] = fmt.Sprintf("n-%d", i)
++	}
++	grp, history, _ := createTestURLTestGroup(tags, 50)
++	var active, maxActive atomic.Int32
++	var mu sync.Mutex
++	target := int32(settings.EffectiveConcurrency())
++	gate := make(chan struct{})
++	var once sync.Once
++	withProbeHook(t, func(ctx context.Context, detour adapter.Outbound, link string, timeout time.Duration) (uint16, error) {
++		cur := active.Add(1)
++		defer active.Add(-1)
++		for {
++			prev := maxActive.Load()
++			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
++				break
++			}
++		}
++		mu.Lock()
++		timeouts = append(timeouts, timeout)
++		mu.Unlock()
++		if cur >= target {
++			once.Do(func() { close(gate) })
++		}
++		select {
++		case <-gate:
++		case <-time.After(300 * time.Millisecond):
++		}
++		return 80, nil
++	})
++	result, _ := URLTestOutboundsWithSettings(context.Background(), nil, history, nil, grp.outbounds, "http://127.0.0.1/generate_204", time.Minute, true, settings)
++	if len(result) != nodes {
++		t.Fatalf("expected %d results, got %d", nodes, len(result))
++	}
++	return maxActive.Load(), timeouts
++}
++
++func TestURLTestBatchDefaultKeepsFiveSecondsAndSixWorkers(t *testing.T) {
++	peak, timeouts := runPeakProbe(t, ProbeSettings{}, 14)
++	if peak != 6 {
++		t.Fatalf("default peak concurrency = %d, want 6", peak)
++	}
++	for _, d := range timeouts {
++		if d != 5*time.Second {
++			t.Fatalf("default per-probe timeout = %v, want 5s", d)
++		}
++	}
++}
++
++func TestURLTestBatchHonoursPerGroupSettings(t *testing.T) {
++	peak, timeouts := runPeakProbe(t, NewProbeSettings(3000, 10), 14)
++	if peak != 10 {
++		t.Fatalf("custom peak concurrency = %d, want 10", peak)
++	}
++	for _, d := range timeouts {
++		if d != 3*time.Second {
++			t.Fatalf("custom per-probe timeout = %v, want 3s", d)
++		}
++	}
++}
++
++func TestURLTestBatchOverallGuardFollowsTimeout(t *testing.T) {
++	grp, history, _ := createTestURLTestGroup([]string{"slow"}, 50)
++	var budget time.Duration
++	withProbeHook(t, func(ctx context.Context, detour adapter.Outbound, link string, timeout time.Duration) (uint16, error) {
++		if dl, ok := ctx.Deadline(); ok {
++			budget = time.Until(dl)
++		}
++		return 50, nil
++	})
++	URLTestOutboundsWithSettings(context.Background(), nil, history, nil, grp.outbounds, "http://127.0.0.1/generate_204", time.Minute, true, NewProbeSettings(2000, 0))
++	if budget <= 2*time.Second || budget > 3*time.Second {
++		t.Fatalf("expected batch guard in (2s, 3s], got %v", budget)
++	}
++}
++
++func TestURLTestGroupUsesItsOwnProbeSettings(t *testing.T) {
++	grp, _, _ := createTestURLTestGroup([]string{"a", "b"}, 50)
++	grp.probeSettings = NewProbeSettings(4000, 2)
++	var mu sync.Mutex
++	var seen []time.Duration
++	withProbeHook(t, func(ctx context.Context, detour adapter.Outbound, link string, timeout time.Duration) (uint16, error) {
++		mu.Lock()
++		seen = append(seen, timeout)
++		mu.Unlock()
++		return 40, nil
++	})
++	if _, err := grp.urlTest(context.Background(), true); err != nil {
++		t.Fatal(err)
++	}
++	if len(seen) != 2 || seen[0] != 4*time.Second || seen[1] != 4*time.Second {
++		t.Fatalf("group probe timeouts = %v, want two 4s probes", seen)
++	}
++}
+diff --git a/libcore/protocol/urltest/snapshot.go b/libcore/protocol/urltest/snapshot.go
+index 3ae5bda7..be439681 100644
+--- a/libcore/protocol/urltest/snapshot.go
++++ b/libcore/protocol/urltest/snapshot.go
+@@ -175,8 +175,25 @@ func URLTestOutboundsWithMeta(
+ 	interval time.Duration,
+ 	force bool,
+ ) (map[string]uint16, map[string]ProbeMeta) {
+-	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](6))
++	return URLTestOutboundsWithSettings(ctx, outboundManager, history, logger, outbounds, link, interval, force, ProbeSettings{})
++}
++
++// URLTestOutboundsWithSettings is URLTestOutboundsWithMeta with per-group probe
++// tuning (patch 61). Zero settings keep the historical 5 s / 6 concurrent probe.
++func URLTestOutboundsWithSettings(
++	ctx context.Context,
++	outboundManager adapter.OutboundManager,
++	history *urltest.HistoryStorage,
++	logger log.Logger,
++	outbounds []adapter.Outbound,
++	link string,
++	interval time.Duration,
++	force bool,
++	settings ProbeSettings,
++) (map[string]uint16, map[string]ProbeMeta) {
++	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](settings.EffectiveConcurrency()))
+ 	testBatch := &urlTestBatch{
++		probe:    settings,
+ 		ctx:      ctx,
+ 		outbound: outboundManager,
+ 		history:  history,

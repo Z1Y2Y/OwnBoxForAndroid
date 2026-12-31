@@ -1,0 +1,647 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt b/app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt
+index d4461e4e..2755047b 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt
+@@ -102,8 +102,14 @@ object ProfileManager {
+     }
+ 
+     suspend fun resetTraffic(profileIds: LongArray) {
+-        if (profileIds.isNotEmpty()) {
++        if (profileIds.isEmpty()) return
++        // 补丁 58：大批量时按 500 分批，避免超过 SQLite 变量上限
++        if (profileIds.size <= 500) {
+             SagerDatabase.proxyDao.resetTraffic(profileIds)
++        } else {
++            profileIds.toList().chunked(500).forEach { chunk ->
++                SagerDatabase.proxyDao.resetTraffic(chunk.toLongArray())
++            }
+         }
+     }
+ 
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/ProxyEntity.kt b/app/src/main/java/io/nekohasekai/sagernet/database/ProxyEntity.kt
+index 8283599e..50faa7bd 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/ProxyEntity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/ProxyEntity.kt
+@@ -707,6 +707,19 @@ data class ProxyEntity(
+         )
+         fun clearAllTestResults(): Int
+ 
++        // 补丁 58：多选「清理测试结果」只清已选节点（调用方按 500 分批）
++        @Query(
++            """UPDATE proxy_entities SET
++                status = 0,
++                ping = 0,
++                error = NULL,
++                speedTestMode = '',
++                speedTestDownloadBitsPerSecond = 0,
++                speedTestUploadBitsPerSecond = 0
++                WHERE id IN (:profileIds)"""
++        )
++        fun clearTestResultsByIds(profileIds: LongArray): Int
++
+         @Insert
+         fun addProxy(proxy: ProxyEntity): Long
+ 
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
+index 0ab794b4..a7705dd4 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
+@@ -939,6 +939,26 @@ class ConfigurationFragment @JvmOverloads constructor(
+         styleDangerMenuItem(sub, R.id.action_clear_traffic_statistics, isDark)
+     }
+ 
++    // 补丁 58：多选模式的 ⋮ 更多菜单：导出标题带已选数量，危险项标红
++    private fun styleActionBatchMiscMenu() {
++        if (!isToolbarInitialized) return
++        val sub = toolbar.menu.findItem(R.id.action_batch_misc)?.subMenu ?: return
++        MenuCompat.setGroupDividerEnabled(sub, true)
++        for (i in 0 until sub.size()) {
++            sub.getItem(i).icon = null
++        }
++        val count = synchronized(multiSelectedIds) { multiSelectedIds.size }
++        sub.findItem(R.id.action_batch_export)?.title = if (count > 0) {
++            getString(R.string.batch_export_selected_count, count)
++        } else {
++            getString(R.string.batch_export_selected)
++        }
++        val ctx = context ?: return
++        val isDark = Theme.isBlackTheme(ctx) || Theme.usingNightMode(ctx)
++        styleDangerMenuItem(sub, R.id.action_batch_clear_traffic, isDark)
++        styleDangerMenuItem(sub, R.id.action_batch_delete, isDark)
++    }
++
+     private fun tintMenuIcons(menu: Menu, color: Int) {
+         for (i in 0 until menu.size()) {
+             val item = menu.getItem(i)
+@@ -2145,6 +2165,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+             toolbar.inflateMenu(R.menu.add_profile_menu)
+             styleSortAndLayoutHeaders(toolbar.menu)
+             styleActionMiscMenu()
++            styleActionBatchMiscMenu()
+             toolbar.setOnMenuItemClickListener(this)
+             tintMenuIcons(toolbar.menu, primaryTextColor)
+             adjustToolbarActionButtons()
+@@ -2977,6 +2998,8 @@ class ConfigurationFragment @JvmOverloads constructor(
+         toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = false
+         toolbar.menu.findItem(R.id.action_speed_test_group)?.isVisible = false
+         toolbar.menu.findItem(R.id.action_misc)?.isVisible = false
++        toolbar.menu.findItem(R.id.action_batch_select_all)?.isVisible = false
++        toolbar.menu.findItem(R.id.action_batch_misc)?.isVisible = false
+ 
+         toolbar.menu.findItem(R.id.action_reorder_save)?.let {
+             it.isVisible = true
+@@ -3046,6 +3069,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+ 
+         currentFrag.adapter?.notifyDataSetChanged()
+         updateToolbarForBatchMode()
++        adjustToolbarActionButtons()
+     }
+ 
+     fun exitBatchMode() {
+@@ -3062,7 +3086,10 @@ class ConfigurationFragment @JvmOverloads constructor(
+         (activity as? MainActivity)?.binding?.fab?.show()
+ 
+         getCurrentGroupFragment()?.adapter?.notifyDataSetChanged()
++        moe.matsuri.nb4a.ui.MenuScrimHelper.dismissActive()
+         restoreToolbarFromBatchMode()
++        adjustToolbarActionButtons()
++        updateToolbarMenuTitles()
+     }
+ 
+     fun invertSelectionInBatchMode() {
+@@ -3108,8 +3135,171 @@ class ConfigurationFragment @JvmOverloads constructor(
+         confirmSpeedTest(selected)
+     }
+ 
++    // 补丁 58：真正的批量 TCP Ping（原来误调用了速度测试）
+     fun batchTcpPing() {
+-        batchSpeedTest()
++        if (!isBatchMode) return
++        val selected = synchronized(multiSelectedIds) { multiSelectedIds.toSet() }
++        if (selected.isEmpty()) {
++            safeSnackbar(R.string.batch_no_selection_hint)
++            return
++        }
++        tcpPingTest(selected)
++    }
++
++    // 补丁 58：已选节点按当前列表显示顺序排列（不在当前列表里的排在最后）
++    private fun getSelectedIdsInDisplayOrder(): List<Long> {
++        val selected = synchronized(multiSelectedIds) { multiSelectedIds.toList() }
++        if (selected.isEmpty()) return emptyList()
++        val selectedSet = selected.toSet()
++        val visibleOrder = getCurrentGroupFragment()?.adapter?.configurationIdList?.toList().orEmpty()
++        val visibleSet = visibleOrder.toSet()
++        return visibleOrder.filter { it in selectedSet } + selected.filter { it !in visibleSet }
++    }
++
++    private suspend fun selectedStdLinksInDisplayOrder(orderedIds: List<Long>): List<String>? {
++        val profiles = orderedIds.mapNotNull { SagerDatabase.proxyDao.getById(it) }
++        if (profiles.isEmpty()) {
++            onMainDispatcher { safeSnackbar(R.string.batch_no_selection_hint) }
++            return null
++        }
++        val links = profiles.mapNotNull { p ->
++            runCatching { p.toStdLink(compact = true) }.getOrNull()?.takeIf { it.isNotBlank() }
++        }
++        if (links.isEmpty()) {
++            onMainDispatcher { safeSnackbar(R.string.batch_export_no_standard) }
++            return null
++        }
++        return links
++    }
++
++    fun batchExportClipboard() {
++        if (!isBatchMode) return
++        val orderedIds = getSelectedIdsInDisplayOrder()
++        if (orderedIds.isEmpty()) {
++            safeSnackbar(R.string.batch_no_selection_hint)
++            return
++        }
++        runOnDefaultDispatcher {
++            val links = selectedStdLinksInDisplayOrder(orderedIds) ?: return@runOnDefaultDispatcher
++            onMainDispatcher {
++                SagerNet.trySetPrimaryClip(links.joinToString("\n"))
++                safeSnackbar(getString(R.string.msg_copied_selected, links.size))
++            }
++        }
++    }
++
++    fun batchExportFile() {
++        if (!isBatchMode) return
++        val orderedIds = getSelectedIdsInDisplayOrder()
++        if (orderedIds.isEmpty()) {
++            safeSnackbar(R.string.batch_no_selection_hint)
++            return
++        }
++        runOnDefaultDispatcher {
++            val links = selectedStdLinksInDisplayOrder(orderedIds) ?: return@runOnDefaultDispatcher
++            pendingExportProfilesText = links.joinToString("\n")
++            onMainDispatcher {
++                startFilesForResult(exportProfilesToFile, "profiles_selected_${links.size}.txt")
++            }
++        }
++    }
++
++    fun batchExportQr() {
++        if (!isBatchMode) return
++        val orderedIds = getSelectedIdsInDisplayOrder()
++        if (orderedIds.isEmpty()) {
++            safeSnackbar(R.string.batch_no_selection_hint)
++            return
++        }
++        runOnDefaultDispatcher {
++            val profiles = orderedIds.mapNotNull { SagerDatabase.proxyDao.getById(it) }
++            if (profiles.isEmpty()) {
++                onMainDispatcher { safeSnackbar(R.string.batch_no_selection_hint) }
++                return@runOnDefaultDispatcher
++            }
++            val validProfiles = profiles.filter { it.haveStandardLink() || it.haveLink() }
++            if (validProfiles.isEmpty()) {
++                onMainDispatcher { safeSnackbar(R.string.batch_export_no_qr) }
++                return@runOnDefaultDispatcher
++            }
++            val first = validProfiles.first()
++            val stdLink = if (first.haveStandardLink()) runCatching { first.toStdLink() }.getOrNull() else null
++            val universalLink = if (first.haveLink()) runCatching { first.requireBean().toUniversalLink() }.getOrNull() else null
++            val title = first.displayName() ?: ""
++            onMainDispatcher {
++                if (validProfiles.size > 1) {
++                    safeSnackbar(getString(R.string.batch_export_first_qr, validProfiles.size))
++                }
++                QRCodeDialog(
++                    stdLink = stdLink,
++                    universalLink = universalLink,
++                    displayName = title,
++                    displayType = first.displayType(),
++                    typeInt = first.type,
++                    initialIsSn = false
++                ).showAllowingStateLoss(parentFragmentManager)
++            }
++        }
++    }
++
++    // 补丁 58：只清理已选节点的测试结果
++    fun batchClearTestResults() {
++        if (!isBatchMode) return
++        val selectedIds = synchronized(multiSelectedIds) { multiSelectedIds.toList() }
++        if (selectedIds.isEmpty()) {
++            safeSnackbar(R.string.batch_no_selection_hint)
++            return
++        }
++        runOnDefaultDispatcher {
++            selectedIds.chunked(500).forEach { chunk ->
++                SagerDatabase.proxyDao.clearTestResultsByIds(chunk.toLongArray())
++            }
++            onMainDispatcher {
++                adapter.groupFragments.values.forEach { it.adapter?.clearTestResults() }
++                safeSnackbar(getString(R.string.batch_clear_results_completed, selectedIds.size))
++            }
++        }
++    }
++
++    // 补丁 58：只清空已选节点的流量统计（服务运行中同步清 :bg 的节点计数，每批 500）
++    fun batchClearTrafficStatistics() {
++        if (!isBatchMode) return
++        val selectedIds = synchronized(multiSelectedIds) { multiSelectedIds.toList() }
++        if (selectedIds.isEmpty()) {
++            safeSnackbar(R.string.batch_no_selection_hint)
++            return
++        }
++        val trafficService = (activity as? MainActivity)?.connection?.service
++        runOnDefaultDispatcher {
++            val profiles = selectedIds.mapNotNull { SagerDatabase.proxyDao.getById(it) }
++            if (profiles.isEmpty()) {
++                onMainDispatcher { safeSnackbar(R.string.batch_no_selection_hint) }
++                return@runOnDefaultDispatcher
++            }
++            val toClear = mutableListOf<ProxyEntity>()
++            for (profile in profiles) {
++                if (profile.tx != 0L || profile.rx != 0L) {
++                    profile.tx = 0
++                    profile.rx = 0
++                    toClear.add(profile)
++                }
++            }
++            if (toClear.isNotEmpty()) {
++                ProfileManager.updateProfile(toClear)
++            }
++            profiles.map { it.id }.chunked(500).forEach { chunk ->
++                try {
++                    trafficService?.resetTraffic(chunk.toLongArray())
++                } catch (e: Exception) {
++                    Logs.w(e)
++                }
++            }
++            val clearedIds = profiles.mapTo(HashSet()) { it.id }
++            onMainDispatcher {
++                adapter.groupFragments.values.forEach { it.adapter?.clearTrafficStatistics(clearedIds) }
++                safeSnackbar(getString(R.string.batch_clear_traffic_completed, profiles.size))
++            }
++        }
+     }
+ 
+     fun batchDelete() {
+@@ -3211,18 +3401,15 @@ class ConfigurationFragment @JvmOverloads constructor(
+         val allIds = currentFrag?.adapter?.configurationIdList ?: emptyList()
+         val isAllSelected = allIds.isNotEmpty() && multiSelectedIds.containsAll(allIds)
+ 
++        // 补丁 58：顶栏只留「反选」和 ⋮ 更多（导出/测试/清理/删除都在更多菜单里）
+         listOf(
+             R.id.action_batch_select_all,
+-            R.id.action_batch_url_test,
+-            R.id.action_batch_speed_test,
+-            R.id.action_batch_delete
++            R.id.action_batch_misc,
+         ).forEach { id ->
+             toolbar.menu.findItem(id)?.let { item ->
+                 item.isVisible = true
+                 if (id == R.id.action_batch_select_all) {
+                     item.title = getString(R.string.invert_selection)
+-                } else if (id == R.id.action_batch_speed_test) {
+-                    item.title = getString(R.string.speed_test_group)
+                 }
+                 item.icon?.let { icon ->
+                     val tinted = icon.mutate()
+@@ -3231,6 +3418,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+                 }
+             }
+         }
++        styleActionBatchMiscMenu()
+     }
+ 
+     private fun restoreToolbarFromBatchMode() {
+@@ -3257,10 +3445,8 @@ class ConfigurationFragment @JvmOverloads constructor(
+ 
+         listOf(
+             R.id.action_batch_select_all,
+-            R.id.action_batch_url_test,
+-            R.id.action_batch_speed_test,
+-            R.id.action_batch_delete,
+-            R.id.action_reorder_save
++            R.id.action_batch_misc,
++            R.id.action_reorder_save,
+         ).forEach { id ->
+             toolbar.menu.findItem(id)?.isVisible = false
+         }
+@@ -3900,6 +4086,36 @@ class ConfigurationFragment @JvmOverloads constructor(
+                 return true
+             }
+ 
++            R.id.action_batch_export_clipboard -> {
++                batchExportClipboard()
++                return true
++            }
++
++            R.id.action_batch_export_file -> {
++                batchExportFile()
++                return true
++            }
++
++            R.id.action_batch_export_qr -> {
++                batchExportQr()
++                return true
++            }
++
++            R.id.action_batch_tcp_ping -> {
++                batchTcpPing()
++                return true
++            }
++
++            R.id.action_batch_clear_results -> {
++                batchClearTestResults()
++                return true
++            }
++
++            R.id.action_batch_clear_traffic -> {
++                batchClearTrafficStatistics()
++                return true
++            }
++
+             else -> return false
+         }
+         return true
+@@ -6816,8 +7032,9 @@ class ConfigurationFragment @JvmOverloads constructor(
+                 }
+             }
+ 
+-            fun clearTrafficStatistics() {
+-                for (profile in configurationList.values) {
++            fun clearTrafficStatistics(profileIds: Set<Long>? = null) {
++                for ((id, profile) in configurationList) {
++                    if (profileIds != null && id !in profileIds) continue
+                     if (profile.tx != 0L || profile.rx != 0L) {
+                         profile.tx = 0
+                         profile.rx = 0
+diff --git a/app/src/main/java/moe/matsuri/nb4a/ui/MenuScrimHelper.kt b/app/src/main/java/moe/matsuri/nb4a/ui/MenuScrimHelper.kt
+index f76255ae..5305ddd1 100644
+--- a/app/src/main/java/moe/matsuri/nb4a/ui/MenuScrimHelper.kt
++++ b/app/src/main/java/moe/matsuri/nb4a/ui/MenuScrimHelper.kt
+@@ -101,7 +101,7 @@ object MenuScrimHelper {
+             btn.attachSmoothPress(0.90f)
+ 
+             val id = btn.id
+-            if ((id == R.id.action_misc || id == R.id.action_add) &&
++            if ((id == R.id.action_misc || id == R.id.action_add || id == R.id.action_batch_misc) &&
+                 btn.getTag(R.id.motion_tag_toolbar_hooked) != true
+             ) {
+                 btn.setTag(R.id.motion_tag_toolbar_hooked, true)
+diff --git a/app/src/main/res/menu/add_profile_menu.xml b/app/src/main/res/menu/add_profile_menu.xml
+index 75e25c70..427bb5d4 100644
+--- a/app/src/main/res/menu/add_profile_menu.xml
++++ b/app/src/main/res/menu/add_profile_menu.xml
+@@ -122,25 +122,53 @@
+         app:showAsAction="always" />
+ 
+     <item
+-        android:id="@+id/action_batch_url_test"
+-        android:icon="@drawable/ic_electric_bolt_24"
+-        android:title="@string/connection_test_url_test"
+-        android:visible="false"
+-        app:showAsAction="always" />
+-
+-    <item
+-        android:id="@+id/action_batch_speed_test"
+-        android:icon="@drawable/ic_baseline_speed_24"
+-        android:title="@string/speed_test_group"
+-        android:visible="false"
+-        app:showAsAction="always" />
+-
+-    <item
+-        android:id="@+id/action_batch_delete"
+-        android:icon="@drawable/ic_action_delete"
+-        android:title="@string/delete"
++        android:id="@+id/action_batch_misc"
++        android:icon="@drawable/ic_baseline_more_vert_24"
++        android:title=""
+         android:visible="false"
+-        app:showAsAction="always" />
++        app:showAsAction="always">
++        <menu>
++            <group android:id="@+id/group_batch_ops">
++                <item
++                    android:id="@+id/action_batch_export"
++                    android:title="@string/batch_export_selected">
++                    <menu>
++                        <item
++                            android:id="@+id/action_batch_export_clipboard"
++                            android:title="@string/action_export_clipboard" />
++                        <item
++                            android:id="@+id/action_batch_export_file"
++                            android:title="@string/action_export_file" />
++                        <item
++                            android:id="@+id/action_batch_export_qr"
++                            android:title="@string/action_qr_code" />
++                    </menu>
++                </item>
++            </group>
++            <group android:id="@+id/group_batch_test">
++                <item
++                    android:id="@+id/action_batch_url_test"
++                    android:title="@string/batch_url_test" />
++                <item
++                    android:id="@+id/action_batch_tcp_ping"
++                    android:title="@string/batch_tcp_ping" />
++                <item
++                    android:id="@+id/action_batch_speed_test"
++                    android:title="@string/batch_speed_test" />
++                <item
++                    android:id="@+id/action_batch_clear_results"
++                    android:title="@string/connection_test_clear_results" />
++            </group>
++            <group android:id="@+id/group_batch_danger">
++                <item
++                    android:id="@+id/action_batch_clear_traffic"
++                    android:title="@string/clear_traffic_statistics" />
++                <item
++                    android:id="@+id/action_batch_delete"
++                    android:title="@string/batch_delete_selected" />
++            </group>
++        </menu>
++    </item>
+ 
+     <item
+         android:id="@+id/action_misc"
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 2783c226..b1fb39f4 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -2403,4 +2403,16 @@
+     <string name="settings_search_retry">试试其他关键词</string>
+     <string name="enable_traffic_charts">启用流量图表</string>
+     <string name="enable_traffic_charts_summary">开启后在左侧边栏显示「流量图表」并记录流量统计与实时图表；关闭后立即停止统计并隐藏入口（不影响通知栏实时网速、节点流量与节点检测）</string>
++    <string name="batch_export_selected">导出配置（所选）</string>
++    <string name="batch_export_selected_count">导出配置（已选 %d 项）</string>
++    <string name="msg_copied_selected">已将已选 %1$d 个配置导出到剪贴板</string>
++    <string name="batch_url_test">URL 测试所选</string>
++    <string name="batch_tcp_ping">TCP Ping 测试所选</string>
++    <string name="batch_speed_test">速度测试所选</string>
++    <string name="batch_clear_results_completed">已清理 %d 个节点的测试结果</string>
++    <string name="batch_clear_traffic_completed">已清空 %d 个节点的流量统计</string>
++    <string name="batch_delete_selected">删除所选节点</string>
++    <string name="batch_export_no_standard">所选节点都不支持标准链接导出</string>
++    <string name="batch_export_no_qr">所选节点都不支持二维码导出</string>
++    <string name="batch_export_first_qr">共选中 %d 个节点，已展示第 1 个节点的二维码</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
+index c1dfdcf3..6a3cad4d 100644
+--- a/app/src/main/res/values-zh-rHK/strings.xml
++++ b/app/src/main/res/values-zh-rHK/strings.xml
+@@ -379,4 +379,16 @@
+     <string name="settings_search_retry">試試其他關鍵字</string>
+     <string name="enable_traffic_charts">啟用流量圖表</string>
+     <string name="enable_traffic_charts_summary">開啟後在左側邊欄顯示「流量圖表」並記錄流量統計與即時圖表；關閉後立即停止統計並隱藏入口（不影響通知列即時網速、節點流量與節點檢測）</string>
++    <string name="batch_export_selected">匯出設定（所選）</string>
++    <string name="batch_export_selected_count">匯出設定（已選 %d 項）</string>
++    <string name="msg_copied_selected">已將已選 %1$d 個設定匯出到剪貼簿</string>
++    <string name="batch_url_test">URL 測試所選</string>
++    <string name="batch_tcp_ping">TCP Ping 測試所選</string>
++    <string name="batch_speed_test">速度測試所選</string>
++    <string name="batch_clear_results_completed">已清理 %d 個節點的測試結果</string>
++    <string name="batch_clear_traffic_completed">已清空 %d 個節點的流量統計</string>
++    <string name="batch_delete_selected">刪除所選節點</string>
++    <string name="batch_export_no_standard">所選節點都不支援標準連結匯出</string>
++    <string name="batch_export_no_qr">所選節點都不支援 QR 碼匯出</string>
++    <string name="batch_export_first_qr">共選中 %d 個節點，已顯示第 1 個節點的 QR 碼</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index 75008388..dd53cd9d 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -1129,4 +1129,16 @@
+     <string name="settings_search_retry">試試其他關鍵字</string>
+     <string name="enable_traffic_charts">啟用流量圖表</string>
+     <string name="enable_traffic_charts_summary">開啟後在左側邊欄顯示「流量圖表」並記錄流量統計與即時圖表；關閉後立即停止統計並隱藏入口（不影響通知列即時網速、節點流量與節點檢測）</string>
++    <string name="batch_export_selected">匯出設定（所選）</string>
++    <string name="batch_export_selected_count">匯出設定（已選 %d 項）</string>
++    <string name="msg_copied_selected">已將已選 %1$d 個設定匯出到剪貼簿</string>
++    <string name="batch_url_test">URL 測試所選</string>
++    <string name="batch_tcp_ping">TCP Ping 測試所選</string>
++    <string name="batch_speed_test">速度測試所選</string>
++    <string name="batch_clear_results_completed">已清理 %d 個節點的測試結果</string>
++    <string name="batch_clear_traffic_completed">已清空 %d 個節點的流量統計</string>
++    <string name="batch_delete_selected">刪除所選節點</string>
++    <string name="batch_export_no_standard">所選節點都不支援標準連結匯出</string>
++    <string name="batch_export_no_qr">所選節點都不支援 QR 碼匯出</string>
++    <string name="batch_export_first_qr">共選中 %d 個節點，已顯示第 1 個節點的 QR 碼</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index dbaeee16..b9ed04a2 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2482,4 +2482,16 @@
+     <string name="settings_search_retry">Try another keyword</string>
+     <string name="enable_traffic_charts">Enable Traffic Charts</string>
+     <string name="enable_traffic_charts_summary">Show Traffic Charts in the sidebar and record traffic statistics and live graphs; turn off to stop recording immediately and hide the sidebar entry (notification speed, per-node traffic and node checks are unaffected)</string>
++    <string name="batch_export_selected">Export selected</string>
++    <string name="batch_export_selected_count">Export selected (%d)</string>
++    <string name="msg_copied_selected">Copied %1$d selected profile(s) to clipboard</string>
++    <string name="batch_url_test">URL test selected</string>
++    <string name="batch_tcp_ping">TCP Ping selected</string>
++    <string name="batch_speed_test">Speed test selected</string>
++    <string name="batch_clear_results_completed">Cleared test results for %d profile(s)</string>
++    <string name="batch_clear_traffic_completed">Cleared traffic stats for %d profile(s)</string>
++    <string name="batch_delete_selected">Delete selected</string>
++    <string name="batch_export_no_standard">None of the selected profiles support standard link export</string>
++    <string name="batch_export_no_qr">None of the selected profiles support QR code export</string>
++    <string name="batch_export_first_qr">%d profiles selected, showing the QR code of the first one</string>
+ </resources>
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ui/BatchMultiSelectContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ui/BatchMultiSelectContractTest.kt
+index 5963da36..e8a85f62 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/ui/BatchMultiSelectContractTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/ui/BatchMultiSelectContractTest.kt
+@@ -111,6 +111,94 @@ class BatchMultiSelectContractTest {
+             "speedTest must support targetProfileIds",
+             content.contains("fun speedTest(targetProfileIds: Set<Long>?")
+         )
++        // 补丁 58
++        assertTrue(content.contains("fun batchExportClipboard()"))
++        assertTrue(content.contains("fun batchExportFile()"))
++        assertTrue(content.contains("fun batchExportQr()"))
++        val batchTcpPingSection = content
++            .substringAfter("fun batchTcpPing()")
++            .substringBefore("private fun getSelectedIdsInDisplayOrder()")
++        assertTrue(
++            "batchTcpPing must delegate to tcpPingTest(selected)",
++            batchTcpPingSection.contains("tcpPingTest(selected)")
++        )
++        assertFalse(
++            "batchTcpPing must not run the speed test",
++            batchTcpPingSection.contains("batchSpeedTest()")
++        )
++        assertTrue(content.contains("fun batchClearTestResults()"))
++        assertTrue(content.contains("fun batchClearTrafficStatistics()"))
++        assertTrue(content.contains("fun styleActionBatchMiscMenu()"))
++        val clearResults = content.substringAfter("fun batchClearTestResults()")
++            .substringBefore("fun batchClearTrafficStatistics()")
++        assertTrue(clearResults.contains("clearTestResultsByIds(chunk.toLongArray())"))
++        assertFalse(clearResults.contains("clearAllTestResults()"))
++        val clearTraffic = content.substringAfter("fun batchClearTrafficStatistics()")
++            .substringBefore("fun batchDelete()")
++        assertTrue(clearTraffic.contains("chunked(500)"))
++        assertTrue(clearTraffic.contains("clearTrafficStatistics(clearedIds)"))
++        val exportOrder = content.substringAfter("private fun getSelectedIdsInDisplayOrder()")
++            .substringBefore("fun batchExportClipboard()")
++        assertTrue(exportOrder.contains("configurationIdList"))
++    }
++
++    @Test
++    fun batchOverflowMenu_containsExportAndActionsWithHooksAndDao() {
++        val menuContent = sourceFile("src/main/res/menu/add_profile_menu.xml").readText()
++        val batchMiscSection = menuContent
++            .substringAfter("android:id=\"@+id/action_batch_misc\"")
++            .substringBefore("android:id=\"@+id/action_misc\"")
++        val submenuIds = listOf(
++            "action_batch_export",
++            "action_batch_export_clipboard",
++            "action_batch_export_file",
++            "action_batch_export_qr",
++            "action_batch_url_test",
++            "action_batch_tcp_ping",
++            "action_batch_speed_test",
++            "action_batch_clear_results",
++            "action_batch_clear_traffic",
++            "action_batch_delete",
++        )
++        for (id in submenuIds) {
++            assertTrue(
++                "action_batch_misc submenu must contain $id",
++                batchMiscSection.contains("android:id=\"@+id/$id\"")
++            )
++        }
++        val topLevelBeforeBatchMisc = menuContent.substringBefore("android:id=\"@+id/action_batch_misc\"")
++        assertFalse(topLevelBeforeBatchMisc.contains("action_batch_url_test"))
++        assertFalse(topLevelBeforeBatchMisc.contains("action_batch_speed_test"))
++        assertFalse(topLevelBeforeBatchMisc.contains("action_batch_delete"))
++
++        val scrimHelper = sourceFile("src/main/java/moe/matsuri/nb4a/ui/MenuScrimHelper.kt").readText()
++        assertTrue(scrimHelper.contains("R.id.action_batch_misc"))
++
++        val proxyEntity = sourceFile("src/main/java/io/nekohasekai/sagernet/database/ProxyEntity.kt").readText()
++        assertTrue(proxyEntity.contains("fun clearTestResultsByIds(profileIds: LongArray)"))
++        val profileManager = sourceFile("src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt").readText()
++        assertTrue(profileManager.contains("chunked(500)"))
++
++        val newKeys = listOf(
++            "batch_export_selected",
++            "batch_export_selected_count",
++            "msg_copied_selected",
++            "batch_url_test",
++            "batch_tcp_ping",
++            "batch_speed_test",
++            "batch_clear_results_completed",
++            "batch_clear_traffic_completed",
++            "batch_delete_selected",
++            "batch_export_no_standard",
++            "batch_export_no_qr",
++            "batch_export_first_qr",
++        )
++        for (dir in listOf("values", "values-zh-rCN", "values-zh-rTW", "values-zh-rHK")) {
++            val strings = sourceFile("src/main/res/$dir/strings.xml").readText()
++            for (key in newKeys) {
++                assertTrue("$dir/strings.xml must contain $key", strings.contains("name=\"$key\""))
++            }
++        }
+     }
+ 
+     @Test

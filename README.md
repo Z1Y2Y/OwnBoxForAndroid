@@ -267,6 +267,51 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
   正常；更新正常完成时取消按钮消失。
 
+## v26.12.12.7 / 2706（2026-12-31）：流量图表开关、多选更多菜单、路由追踪准确性、选择器启动同步、策略组检测提速与按组超时/并发（补丁 57–61 新增）
+
+**versionName 26.12.12.7 / versionCode 2706**（nb4a VERSION_NAME 26.12.12.6→26.12.12.7、VERSION_CODE 642→643；workflow `-PoverrideVersionCode=2706`；
+SINGBOX_VERSION v1.15.0-beta.6 不变）。上游评估到 **v26.12.12.97-preview**（`9abddacb`）。补丁数 57 → **62 块（00a–61）**。
+
+上游 .85–.97 取舍：
+- 采用（部分/改写）：.86 `e9f21d71` → 补丁 57；.97 `9abddacb` → 补丁 58（跳过 ProfileNameView、SmoothMenuPopup 宽度提示：我们树里没有这些文件）；
+  .88 `ae93b072` + .90 `889684ea` 净效果 → 补丁 59；.89 `da293490` 选择器部分 → 补丁 60（跳过「隐藏卡片流量」开关 UI）；.95 `7970bd5e` → 补丁 61（含 MyBox 扩展）。
+- 跳过：.85、.87（UA）、.91、.92（CI）、.93 / .94 / .96（UI）、.89 的 UI 开关、.97 的 ProfileNameView / SmoothMenuPopup。
+
+| 补丁 | 文件 | formal 提交 | 情况 |
+|---|---|---|---|
+| 57（新增） | `57-traffic-charts-switch.patch` | `81804f99`（另含 nb4a 版本号，不在补丁内） | 高级设置新增「启用流量图表」（默认开，key `trafficHistoryEnabled`），通过 `SWITCH_TRAFFIC_HISTORY` 广播即时生效、不重连。关闭：隐藏侧栏「流量图表」，停止 TrafficStatsRecorder / LiveStatsRecorder / 实时图表采样 / 内核应用与工具箱流量排空，先冲刷已记录增量再清会话与实时数据；重新开启时重新对齐基线（不补关闭期间）。不受开关影响：节点流量计数与持久化、transmittingIds、routeTrafficTotals → RouteNodeHealth（补丁 34/36/56）、ActiveOutboundTracker、通知网速、补丁 53 功耗分级。改写自上游 .86 `e9f21d71`（我们没有 ChartSampling/TrafficCadence） |
+| 58（新增） | `58-multi-select-more-menu-batch-export.patch` | `4fa22b39` | 多选工具栏只留「反选」+ ⋮ 更多：导出所选（剪贴板/文件/二维码，按显示顺序，标题显示数量）、URL 测试/TCP 测试/测速所选、清除测试结果（仅所选，Dao `clearTestResultsByIds` 每批 500）、清除流量统计（仅所选，:bg resetTraffic 每批 500）、删除所选（危险项着色）；`batchTcpPing` 真正跑 TCP 测试（原来调用了测速）；退出多选关闭菜单并恢复标题（补丁 38 的导出标题保持）。改写自上游 .97 `9abddacb` |
+| 59（新增） | `59-route-trace-fakedns-resolve.patch` | `a371b753` | 路由追踪准确性（上游 .88 `ae93b072` + .90 `889684ea` 净效果，只取路由追踪）：FakeIP DNS 下不做隐式解析；命中 resolve 规则才按该规则的 server/strategy 解析（新 `BoxInstance.rulesContext`）；纯 IP 规则（含纯 IP 规则集 / geoip:*）无真实 IP 时报「跳过：无真实 IP」；解析失败返回 resolve_failed 而不是猜出站；无条件 resolve 规则汇总并视为非终止。改正 FakeDNS / 解析目标地址设置说明（上游改到的所有语言）。未取 .88 ConfigBuilder 隐式 resolve 插入（.90 已删，净零），契约测试保证自定义 IP 规则不隐式解析 |
+| 60（新增） | `60-selector-startup-sync.patch` | `da68a25a` | 选择器模式内核启动后立即选中当前配置的 tag（`resolveInitialSelectorTag`：仅 selector、tag 非空），内核不再沿用 cache.db 里上次的节点，界面、落地信息、底栏延迟与补丁 56 主节点提醒一致；`selector_OnProxySelected` 回调报告的节点已在运行时直接返回、不改写 DataStore（避免覆盖连接中用户刚点的节点）——**部分撤销补丁 54（上游 .79）加的更严守卫**。上游 .89 `da293490` 选择器部分 |
+| 61（新增） | `61-strategy-probe-speedup-tuning.patch` | `aaedbf68` | 见下方「补丁 61 详情」 |
+
+### 补丁 61 详情：策略组检测提速 + 按组「检测超时 / 检测并发数」（上游 .95 `7970bd5e` 移植 + MyBox urltest 扩展）
+
+- **autoselect（优先级 / 故障转移组，以及旧策略为空的最低延迟组）**，libcore/protocol/autoselect：
+  - 新选项 `probe_concurrency`（1–16）；`probe_timeout_ms` 改由按组设置给出（1–15 秒）。所有批量检测（`runProbeBatchLocked`、`verifyActiveHealth`、启动分批 `startupPhases`）按 `effectiveConcurrency()`。
+  - 一轮检测后，对失败的**非当前**成员做一次快速复测（`retryFailedMembers`）：只复测从未测过或之前可用的成员（`scorer.shouldRetryFailedMember`），**已知连续不可用的成员不当场复测**；复测并发 `min(并发, max(4, 并发/2))`、单次上限 `min(检测超时, 2.5 秒)`；本轮全失败且本机离线时不复测；被父 context 取消的复测结果丢弃、保留首轮失败。我们的 autoselect 原来没有复测轮（上游有 latency.go 复测轮、我们没有该文件），这里按上游行为补上。
+  - 「自动选择统计」页面在内核检测中每秒刷新（原 3 秒），更快结束「正在检查…」。
+- **MyBox 扩展：最低延迟（leastPing，非粘性，建为 sing-box urltest）**，libcore/protocol/urltest：同样支持 `probe_timeout_ms` / `probe_concurrency`（`ProbeSettings`、`URLTestOutboundsWithSettings`），单节点探测超时 = 设置值，批次守卫 = 超时 + 1 秒（默认 5 s / 6 s 不变）；嵌套 urltest 组用各自设置；loadbalance 与其它调用方仍走默认（`URLTestOutboundsWithMeta` 不变）。
+- **默认值偏离上游（用户决定）**：留空或 0 = **保持 MyBox 现有默认**——检测超时 5 秒（故障转移 3 秒），并发 autoselect 8、urltest 6；**不跟随全局 URL 测试超时/并发**（上游 .95 默认跟随全局，超时 4 秒/并发 ≤12）。复测轮与 1 秒刷新与上游一致。
+- **设置 UI**：策略组编辑页「高级设置 → 健康检查与切换」新增「检测超时」「检测并发数」，摘要显示当前生效值或默认值（默认并发按当前策略显示 6 或 8）；只对用 autoselect 或 urltest 的组显示，**粘性分应用的延迟组及 leastLoad / random / roundRobin / consistentHash（loadbalance）隐藏**。字符串 values / zh-rCN / zh-rHK / zh-rTW。
+- **数据**：BalancerBean v13（`probeTimeoutSec`、`probeConcurrency`），只有设了值才写 v13，未设置的组仍写 v12，旧正式版可读。
+- 测试：Go `probe_tuning_test.go`（默认 8/5 s、钳制、峰值并发、只复测冷启动/曾可用、复测 ≤2.5 s 且失败记录、离线不复测）、`probe_settings_test.go`（默认 5 s/6、钳制、JSON、批次峰值与守卫、组用自己的设置）；Kotlin ConfigBuilderAutoSelectTest（默认不输出、故障转移 3000、覆盖与钳制、按路由分发：urltest/autoselect 输出、loadbalance 不输出）、ConfigBuilderLoadBalanceTest、BalancerBeanMigrationTest（v13 往返、未设置仍为 v12 长度、v12 读为 0）、BalancerSettingsSafetyContractTest（两个新 key）。
+- 交互审查：补丁 40（手动 URL 测试复测，Kotlin TestInstance）与组内检测无共享代码；补丁 53 功耗分级不改组检测并发/超时；补丁 56 主节点提醒读 ActiveOutboundTracker 的实际叶子，复测轮最多让「首轮无任何成功」时的最终切换晚 ≤2.5 秒（首轮有成功时仍提前切换）；补丁 60 只涉及 selector。现有 autoselect / urltest / loadbalance Go 测试全部通过。
+
+workflow 期望由 `8bfd9c67` 另提交。
+
+## 校验结果（26.12.12.7 / 2706，2026-12-31）
+
+- formal HEAD `8bfd9c67`（`7b59bc9b` 之上 `81804f99` → `4fa22b39` → `a371b753` → `da68a25a` → `aaedbf68` + workflow 期望 `8bfd9c67`，快进推送，非强推）。
+- **重放校验**：全新 v26.12.12（`2febdba1`）按 00a → … → 56 → 57 → 58 → 59 → 60 → 61 顺序（不含 00）逐块 `git apply`，**62 块全部干净贴上、零 .rej**；
+  补丁 57–61 涉及的 62 个文件中 59 个与 formal `8bfd9c67` 逐字节一致，其余 3 个（Constants.kt、values / values-zh-rCN strings.xml）只差已知的正式版身份
+  （com.ownbox.app→com.ownbox.fork、OwnBox→MyBox 品牌字符串，不在补丁集里）。
+- **本地 Go**：`go build ./...`、`go vet`、`go test ./protocol/autoselect ./protocol/urltest ./protocol/loadbalance` 通过（sing-box v1.15.0-beta.6 + 版本化补丁）。Kotlin 首次在 CI 编译。
+- **CI**：Formal Artifact Only run **52939804490**（head `8bfd9c67`）通过（含 `app:testPreviewDebugUnitTest`、签名/身份 versionName 26.12.12.7、versionCode 2706/ABI 自检）。
+- **APK**：artifact `MyBox-26.12.12.7-arm64-v8a`（id `18319858484`），26,607,750 字节，SHA256 `ba270dd1909681a34614be2278ffedcf5628be48d8cca69876350a5af7112cb1`（与 CI sha256sums.txt 一致）。
+- 未真机测试。重点：策略组「检测超时/并发」留空时行为同 2705；设 2 秒/12 并发后自动选择统计页检测明显变快；粘性或 loadbalance 策略下两项隐藏；
+  流量图表开关关闭后路由节点/主节点提醒照常；选择器模式重启后内核节点与界面一致。
+
 ## v26.12.12.6 / 2705（2026-12-30）：路由节点闸门改用共享直连检测、主节点/路由节点提醒去重、强制门户判不通（补丁 56 重新生成）
 
 **versionName 26.12.12.6 不变 / versionCode 2705**（nb4a VERSION_CODE 641→642；workflow `-PoverrideVersionCode=2705`，

@@ -1,0 +1,901 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+index b86ea6e6..50518dc3 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+@@ -235,6 +235,7 @@ object Key {
+     const val APP_TLS_VERSION = "appTLSVersion"
+     const val ENABLE_CLASH_API = "enableClashAPI"
+     const val ENABLE_CONNECTIONS_MONITOR = "enableConnectionsMonitor"
++    const val TRAFFIC_HISTORY = "trafficHistoryEnabled"
+ 
+     const val ENABLE_TLS_FRAGMENT = "enableTLSFragment"
+ 
+@@ -289,6 +290,9 @@ object Action {
+     const val SERVICE = "io.nekohasekai.sagernet.SERVICE"
+     const val CLOSE = "io.nekohasekai.sagernet.CLOSE"
+     const val RELOAD = "io.nekohasekai.sagernet.RELOAD"
++    // 补丁 57：「启用流量图表」开关，热切换 :bg 里的流量历史记录（不重连）
++    const val SWITCH_TRAFFIC_HISTORY = "io.nekohasekai.sagernet.SWITCH_TRAFFIC_HISTORY"
++    const val EXTRA_ENABLED = "enabled"
+     const val RESTART = "io.nekohasekai.sagernet.RESTART"
+ 
+     // const val SWITCH_WAKE_LOCK = "io.nekohasekai.sagernet.SWITCH_WAKELOCK"
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt b/app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt
+index 33bfd066..5875c4fc 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt
+@@ -409,6 +409,16 @@ class SagerNet : Application(),
+             )
+         }
+ 
++        // 补丁 57：写入开关并通知 :bg 立即启停流量历史（统计/图表），不重连。
++        fun updateTrafficHistoryEnabled(enabled: Boolean) {
++            DataStore.trafficHistoryEnabled = enabled
++            application.sendBroadcast(
++                Intent(Action.SWITCH_TRAFFIC_HISTORY)
++                    .setPackage(application.packageName)
++                    .putExtra(Action.EXTRA_ENABLED, enabled)
++            )
++        }
++
+         var underlyingNetwork: Network? = null
+ 
+         fun resolveActivePhysicalNetwork(): Network? {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
+index c9a5042d..def447a6 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
+@@ -141,6 +141,19 @@ class BaseService {
+                     }
+                 }
+ 
++                Action.SWITCH_TRAFFIC_HISTORY -> {
++                    // 补丁 57：只启停流量历史（统计/实时图表）。节点计数、路由/主节点健康、
++                    // 活动出站跟踪与通知网速都在 TrafficLooper 里照常运行。
++                    val enabled = intent.getBooleanExtra(Action.EXTRA_ENABLED, DataStore.trafficHistoryEnabled)
++                    Logs.i("BaseService: SWITCH_TRAFFIC_HISTORY received, enabled=$enabled")
++                    val looper = proxy?.looper
++                    if (looper != null) {
++                        looper.updateTrafficHistoryEnabled(enabled)
++                    } else if (!enabled) {
++                        LiveStatsRecorder.clear()
++                    }
++                }
++
+                 Action.SWITCH_PERFORMANCE_MODE -> {
+                     val enabled = DataStore.performancePriorityMode
+                     Logs.i("BaseService: SWITCH_PERFORMANCE_MODE received, enabled=$enabled")
+@@ -674,6 +687,8 @@ class BaseService {
+         private fun drainActiveBoxAppTraffic() {
+             val currentData = data ?: return
+             if (currentData.state != State.Connected) return
++            // 补丁 57：关闭流量图表时不取核心的应用/工具箱流量增量
++            if (currentData.proxy?.looper?.recordHistory == false) return
+             currentData.proxy?.box?.let { box ->
+                 runCatching { box.drainAppTrafficDeltaJSON() }.getOrNull()?.let { json ->
+                     TrafficStatsRecorder.recordAppDeltasJson(json)
+@@ -690,6 +705,7 @@ class BaseService {
+         }
+ 
+         override fun flushTrafficStats() {
++            if (data?.proxy?.looper?.recordHistory == false) return
+             drainActiveBoxAppTraffic()
+             TrafficStatsRecorder.flushToDb(force = true)
+         }
+@@ -1365,6 +1381,7 @@ class BaseService {
+                     }
+                     addAction(Action.RESET_UPSTREAM_CONNECTIONS)
+                     addAction(Action.SWITCH_PERFORMANCE_MODE)
++                    addAction(Action.SWITCH_TRAFFIC_HISTORY)
+                     addAction(Intent.ACTION_SCREEN_ON)
+                     addAction(Intent.ACTION_SCREEN_OFF)
+                     addAction(Intent.ACTION_USER_PRESENT)
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/LiveStats.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/LiveStats.kt
+index 05ac4e00..20fca333 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/LiveStats.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/LiveStats.kt
+@@ -74,7 +74,7 @@ object LiveStatsRecorder {
+ 
+     private class Marker(val t: Long, val kind: Int, val text: String)
+ 
+-    private val session = Random.nextLong(1L, Long.MAX_VALUE)
++    private var session = Random.nextLong(1L, Long.MAX_VALUE)
+     private val series = LiveSeries(CAPACITY, LiveStatsBatch.FIELDS)
+     private val point = FloatArray(LiveStatsBatch.FIELDS)
+     private val markers = ArrayList<Marker>()
+@@ -85,6 +85,26 @@ object LiveStatsRecorder {
+     private var restartedAt = 0L
+     private var currentNodeName = ""
+ 
++    /**
++     * 补丁 57：关闭「启用流量图表」时清空实时图表。换一个 session，
++     * 让已打开的图表页按新会话整段重取，而不是接着旧序号。
++     */
++    @Synchronized
++    fun clear() {
++        series.clear()
++        markers.clear()
++        serial = 0L
++        lastTick = 0L
++        lastCpuMs = 0L
++        restartedAt = 0L
++        currentNodeName = ""
++        var next = Random.nextLong(1L, Long.MAX_VALUE)
++        if (next == session) {
++            next = if (session == Long.MAX_VALUE - 1L) 1L else session + 1L
++        }
++        session = next
++    }
++
+     /** Record one tick of the running core; rates are in bytes/sec. */
+     @Synchronized
+     fun record(proxyDown: Long, proxyUp: Long, directDown: Long, directUp: Long, box: BoxInstance?) {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt
+index 285e5602..f53e1623 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt
+@@ -183,7 +183,10 @@ object StrategySnapshotHelper {
+         if (updated) {
+             val leafName = ActiveOutboundTracker.getActiveLeafNodeDisplay(proxy.profile)
+                 ?: proxy.profile.displayName()
+-            if (prevLeafId <= 0L && proxy.profile.type == ProxyEntity.TYPE_BALANCER) {
++            // 补丁 57：流量图表关闭时不记切换标记
++            if (proxy.looper?.recordHistory == false) {
++                // no-op
++            } else if (prevLeafId <= 0L && proxy.profile.type == ProxyEntity.TYPE_BALANCER) {
+                 LiveStatsRecorder.updateCurrentLeafOnInit(proxy.profile.displayName(), leafName)
+             } else {
+                 LiveStatsRecorder.switched(toName = leafName, fromName = prevLeafName)
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficHistoryGate.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficHistoryGate.kt
+new file mode 100644
+index 00000000..c4ecb150
+--- /dev/null
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficHistoryGate.kt
+@@ -0,0 +1,69 @@
++package io.nekohasekai.sagernet.bg.proto
++
++/**
++ * 补丁 57：「启用流量图表」开关的 :bg 侧状态。
++ *
++ * 只管“流量历史”（TrafficStatsRecorder 统计落库、LiveStatsRecorder 实时图表采样、
++ * 核心应用/工具箱流量增量的提取）。开关在服务运行中切换时不重连：
++ * - 关闭 → 下一轮循环先把开启期间已记下的增量落库，再清掉会话与实时图表（[Tick.CLEAR]），之后每轮 [Tick.OFF]；
++ * - 重新开启 → 下一轮循环把各计数基线对齐到当前值（[Tick.REBASELINE]），关闭期间的流量不补记，之后 [Tick.ON]。
++ *
++ * 节点流量计数、路由/主节点健康的流量输入、活动出站跟踪与通知网速不受这里控制，
++ * 每轮都照常计算（见 [TrafficLoopHealthInputs]）。
++ */
++internal class TrafficHistoryGate(initialEnabled: Boolean) {
++
++    enum class Tick { ON, REBASELINE, CLEAR, OFF }
++
++    @Volatile
++    var enabled: Boolean = initialEnabled
++        private set
++
++    private var pending: Tick? = null
++
++    /** @return true when the value changed. */
++    @Synchronized
++    fun setEnabled(value: Boolean): Boolean {
++        if (value == enabled) return false
++        enabled = value
++        pending = if (value) Tick.REBASELINE else Tick.CLEAR
++        return true
++    }
++
++    /** Called once at the start of every loop tick. */
++    @Synchronized
++    fun beginTick(): Tick {
++        val p = pending
++        pending = null
++        return when {
++            enabled && p == Tick.REBASELINE -> Tick.REBASELINE
++            enabled -> Tick.ON
++            p == Tick.CLEAR -> Tick.CLEAR
++            else -> Tick.OFF
++        }
++    }
++}
++
++/**
++ * 补丁 57：每轮循环交给路由/主节点健康（补丁 34/36/56）与主界面的流量输入。
++ * 与流量图表开关无关，开关关闭时也必须每轮生成。
++ */
++internal class TrafficLoopHealthInputs(
++    val transmittingIds: ArrayList<Long>,
++    val routeTrafficTotals: HashMap<Long, LongArray>,
++) {
++    companion object {
++        fun build(items: Map<Long, TrafficUpdater.TrafficLooperData>): TrafficLoopHealthInputs {
++            val transmittingIds = arrayListOf<Long>()
++            // 补丁 34：各节点累计收发字节，给路由节点健康做纯内存的“有 tx 没 rx”判断（不额外唤醒）
++            val routeTrafficTotals = HashMap<Long, LongArray>(items.size)
++            items.forEach { (id, item) ->
++                if (id > 0L) {
++                    if (item.hasTrafficDelta) transmittingIds.add(id)
++                    routeTrafficTotals[id] = longArrayOf(item.tx, item.rx)
++                }
++            }
++            return TrafficLoopHealthInputs(transmittingIds, routeTrafficTotals)
++        }
++    }
++}
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt
+index f347c21b..b4287b26 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt
+@@ -48,6 +48,18 @@ class TrafficLooper
+         performanceModeCached = enabled
+     }
+ 
++    // 补丁 57：「启用流量图表」。关闭时只停流量历史（统计/实时图表），
++    // 节点计数、路由/主节点健康输入、活动出站跟踪与通知网速照常。
++    private val historyGate = TrafficHistoryGate(DataStore.trafficHistoryEnabled)
++    val recordHistory: Boolean
++        get() = historyGate.enabled
++
++    fun updateTrafficHistoryEnabled(enabled: Boolean) {
++        if (!historyGate.setEnabled(enabled)) return
++        if (!enabled) LiveStatsRecorder.clear()
++        triggerWakeup()
++    }
++
+     suspend fun postLastSnapshotSpeed() {
+         val speed = lastSpeedSnapshot ?: return
+         data.notification?.apply {
+@@ -88,7 +100,7 @@ class TrafficLooper
+                 Logs.w("TrafficLooper stop timed out waiting for loop job")
+             }
+         }
+-        runCatching {
++        if (recordHistory) runCatching {
+             if (data.proxy?.isInitialized() == true) {
+                 data.proxy?.box?.drainAppTrafficDeltaJSON()?.let { json ->
+                     TrafficStatsRecorder.recordAppDeltasJson(json)
+@@ -103,7 +115,11 @@ class TrafficLooper
+                 Logs.w("TrafficLooper stop timed out flushing traffic stats")
+             }
+         }
+-        LiveStatsRecorder.stopped(restart = data.isRestarting)
++        if (recordHistory) {
++            LiveStatsRecorder.stopped(restart = data.isRestarting)
++        } else {
++            LiveStatsRecorder.clear()
++        }
+         // finally traffic post
+         if (!DataStore.profileTrafficStatistics) return
+         val postCompleted = withTimeoutOrNull(2000L) {
+@@ -150,11 +166,16 @@ class TrafficLooper
+     }
+ 
+     fun start() {
+-        val startName = data.proxy?.profile?.let { prof ->
+-            ActiveOutboundTracker.getActiveLeafNodeDisplay(prof) ?: prof.displayName()
+-        }.orEmpty()
+-        LiveStatsRecorder.started(startName)
+-        TrafficStatsRecorder.onSessionStart()
++        if (recordHistory) {
++            val startName = data.proxy?.profile?.let { prof ->
++                ActiveOutboundTracker.getActiveLeafNodeDisplay(prof) ?: prof.displayName()
++            }.orEmpty()
++            LiveStatsRecorder.started(startName)
++            TrafficStatsRecorder.onSessionStart()
++        } else {
++            TrafficStatsRecorder.clearSession()
++            LiveStatsRecorder.clear()
++        }
+         job = sc.launch { loop() }
+     }
+ 
+@@ -219,7 +240,7 @@ class TrafficLooper
+             idMap[memberId]?.ignore = false
+         }
+ 
+-        if (wasSwitch) {
++        if (wasSwitch && recordHistory) {
+             fun resolveDisplay(targetId: Long): String =
+                 currentConfig?.trafficMap?.values?.asSequence()
+                     ?.flatten()
+@@ -281,6 +302,28 @@ class TrafficLooper
+         }
+     }
+ 
++    // 补丁 57：节点本会话流量（策略组父项扣掉组员，避免重复计入），给统计与重新开启时对齐基线共用
++    private fun historyTargetsOf(
++        id: Long,
++        item: TrafficUpdater.TrafficLooperData,
++        balancerMemberMap: Map<Long, List<Long>>,
++        balancerParentIds: Set<Long>,
++    ): Pair<Long, Long> {
++        val curRx = (item.rx - item.rxBase).coerceAtLeast(0L)
++        val curTx = (item.tx - item.txBase).coerceAtLeast(0L)
++        if (id !in balancerParentIds) return curRx to curTx
++        var membersCurRx = 0L
++        var membersCurTx = 0L
++        for (mId in balancerMemberMap[id].orEmpty()) {
++            if (mId != id && mId !in balancerParentIds) {
++                val mItem = idMap[mId] ?: continue
++                membersCurRx += (mItem.rx - mItem.rxBase).coerceAtLeast(0L)
++                membersCurTx += (mItem.tx - mItem.txBase).coerceAtLeast(0L)
++            }
++        }
++        return (curRx - membersCurRx).coerceAtLeast(0L) to (curTx - membersCurTx).coerceAtLeast(0L)
++    }
++
+     private suspend fun loop() {
+         val baseDelayMs = DataStore.speedInterval.toLong()
+         val showDirectSpeed = DataStore.showDirectSpeed
+@@ -446,9 +489,47 @@ class TrafficLooper
+                 val hasActiveRate = mainRxRate > 0L || mainTxRate > 0L ||
+                     itemBypass.rxRate > 0L || itemBypass.txRate > 0L
+                 lastActiveTraffic = hasActiveRate || hasAnyByteDelta
++
++                // 补丁 57：流量历史开关。CLEAR = 刚关闭：先把开启期间的增量落库再清会话；
++                // REBASELINE = 刚重新开启：基线对齐到当前值，关闭期间的流量不补记。
++                val historyTick = historyGate.beginTick()
++                if (historyTick == TrafficHistoryGate.Tick.CLEAR) {
++                    runCatching { proxy.box.drainAppTrafficDeltaJSON() }.getOrNull()?.let { json ->
++                        TrafficStatsRecorder.recordAppDeltasJson(json)
++                    }
++                    runCatching { proxy.box.consumeToolboxTrafficDeltasJSON() }.getOrNull()?.let { json ->
++                        TrafficStatsRecorder.recordToolboxDeltasJson(json)
++                    }
++                    runCatching { TrafficStatsRecorder.flushToDb(force = true) }
++                    TrafficStatsRecorder.clearSession()
++                    LiveStatsRecorder.clear()
++                    prevProfileBytes.clear()
++                    profileMetaCache.clear()
++                } else if (historyTick == TrafficHistoryGate.Tick.REBASELINE) {
++                    prevMainRx = mainRx
++                    prevMainTx = mainTx
++                    prevBypassRx = itemBypass.rx
++                    prevBypassTx = itemBypass.tx
++                    prevProfileBytes.clear()
++                    profileMetaCache.clear()
++                    val rebaselineParentIds = balancerMemberMap.keys
++                    idMap.forEach { (id, item) ->
++                        if (id > 0L) {
++                            prevProfileBytes[id] = historyTargetsOf(id, item, balancerMemberMap, rebaselineParentIds)
++                        }
++                    }
++                    runCatching { proxy.box.drainAppTrafficDeltaJSON() }
++                    runCatching { proxy.box.consumeToolboxTrafficDeltasJSON() }
++                    lastAppDrainMs = now
++                    TrafficStatsRecorder.onSessionStart()
++                    LiveStatsRecorder.started(
++                        ActiveOutboundTracker.getActiveLeafNodeDisplay(proxy.profile) ?: proxy.profile.displayName()
++                    )
++                }
++                val historyActive = historyTick == TrafficHistoryGate.Tick.ON
+                 // Patch 53: skip the core memory/connection queries for the live
+                 // chart while the screen is off and nothing is flowing.
+-                if (isInteractive || isForegroundUI || lastActiveTraffic) {
++                if (historyActive && (isInteractive || isForegroundUI || lastActiveTraffic)) {
+                     LiveStatsRecorder.record(
+                         proxyDown = mainRxRate,
+                         proxyUp = mainTxRate,
+@@ -458,92 +539,75 @@ class TrafficLooper
+                     )
+                 }
+ 
+-                val dProxyRx = if (mainRx >= prevMainRx) mainRx - prevMainRx else 0L
+-                val dProxyTx = if (mainTx >= prevMainTx) mainTx - prevMainTx else 0L
+-                prevMainRx = mainRx
+-                prevMainTx = mainTx
+-
+-                val curBypassRx = itemBypass.rx
+-                val curBypassTx = itemBypass.tx
+-                val dDirectRx = if (curBypassRx >= prevBypassRx) curBypassRx - prevBypassRx else 0L
+-                val dDirectTx = if (curBypassTx >= prevBypassTx) curBypassTx - prevBypassTx else 0L
+-                prevBypassRx = curBypassRx
+-                prevBypassTx = curBypassTx
+-
+-                TrafficStatsRecorder.recordTrafficDelta(dProxyRx, dProxyTx, dDirectRx, dDirectTx)
+-
+-                val balancerParentIds = balancerMemberMap.keys
+-                val memberParentName = HashMap<Long, String>()
+-                balancerMemberMap.forEach { (bId, mIds) ->
+-                    val parentName = currentConfig.trafficMap.values.asSequence()
+-                        .flatten()
+-                        .firstOrNull { it.id == bId }
+-                        ?.displayName()
+-                        .orEmpty()
+-                    if (parentName.isNotBlank()) {
+-                        for (mId in mIds) {
+-                            if (mId != bId && mId !in balancerParentIds) {
+-                                memberParentName[mId] = parentName
++                if (historyActive) {
++                    val dProxyRx = if (mainRx >= prevMainRx) mainRx - prevMainRx else 0L
++                    val dProxyTx = if (mainTx >= prevMainTx) mainTx - prevMainTx else 0L
++                    prevMainRx = mainRx
++                    prevMainTx = mainTx
++
++                    val curBypassRx = itemBypass.rx
++                    val curBypassTx = itemBypass.tx
++                    val dDirectRx = if (curBypassRx >= prevBypassRx) curBypassRx - prevBypassRx else 0L
++                    val dDirectTx = if (curBypassTx >= prevBypassTx) curBypassTx - prevBypassTx else 0L
++                    prevBypassRx = curBypassRx
++                    prevBypassTx = curBypassTx
++
++                    TrafficStatsRecorder.recordTrafficDelta(dProxyRx, dProxyTx, dDirectRx, dDirectTx)
++
++                    val balancerParentIds = balancerMemberMap.keys
++                    val memberParentName = HashMap<Long, String>()
++                    balancerMemberMap.forEach { (bId, mIds) ->
++                        val parentName = currentConfig.trafficMap.values.asSequence()
++                            .flatten()
++                            .firstOrNull { it.id == bId }
++                            ?.displayName()
++                            .orEmpty()
++                        if (parentName.isNotBlank()) {
++                            for (mId in mIds) {
++                                if (mId != bId && mId !in balancerParentIds) {
++                                    memberParentName[mId] = parentName
++                                }
+                             }
+                         }
+                     }
+-                }
+ 
+-                idMap.forEach { (id, item) ->
+-                    if (id > 0L) {
+-                        val curRx = (item.rx - item.rxBase).coerceAtLeast(0L)
+-                        val curTx = (item.tx - item.txBase).coerceAtLeast(0L)
+-                        val targetRx: Long
+-                        val targetTx: Long
+-                        if (id in balancerParentIds) {
+-                            var membersCurRx = 0L
+-                            var membersCurTx = 0L
+-                            for (mId in balancerMemberMap[id].orEmpty()) {
+-                                if (mId != id && mId !in balancerParentIds) {
+-                                    val mItem = idMap[mId] ?: continue
+-                                    membersCurRx += (mItem.rx - mItem.rxBase).coerceAtLeast(0L)
+-                                    membersCurTx += (mItem.tx - mItem.txBase).coerceAtLeast(0L)
+-                                }
+-                            }
+-                            targetRx = (curRx - membersCurRx).coerceAtLeast(0L)
+-                            targetTx = (curTx - membersCurTx).coerceAtLeast(0L)
+-                        } else {
+-                            targetRx = curRx
+-                            targetTx = curTx
+-                        }
+-                        val prev = prevProfileBytes[id]
+-                        val dRx = if (prev == null) targetRx else if (targetRx >= prev.first) targetRx - prev.first else 0L
+-                        val dTx = if (prev == null) targetTx else if (targetTx >= prev.second) targetTx - prev.second else 0L
+-                        prevProfileBytes[id] = targetRx to targetTx
+-                        if (dRx > 0L || dTx > 0L) {
+-                            val meta = profileMetaCache.getOrPut(id) {
+-                                val cachedEnt = currentConfig.trafficMap.values.asSequence()
+-                                    .flatten()
+-                                    .firstOrNull { it.id == id }
+-                                    ?: SagerDatabase.proxyDao.getById(id)
+-                                val baseType = cachedEnt?.displayType().orEmpty()
+-                                val parentName = memberParentName[id]
+-                                val displayTypeWithParent = when {
+-                                    !parentName.isNullOrBlank() && baseType.isNotBlank() -> "$baseType · $parentName"
+-                                    !parentName.isNullOrBlank() -> parentName
+-                                    else -> baseType
++                    idMap.forEach { (id, item) ->
++                        if (id > 0L) {
++                            val (targetRx, targetTx) = historyTargetsOf(id, item, balancerMemberMap, balancerParentIds)
++                            val prev = prevProfileBytes[id]
++                            val dRx = if (prev == null) targetRx else if (targetRx >= prev.first) targetRx - prev.first else 0L
++                            val dTx = if (prev == null) targetTx else if (targetTx >= prev.second) targetTx - prev.second else 0L
++                            prevProfileBytes[id] = targetRx to targetTx
++                            if (dRx > 0L || dTx > 0L) {
++                                val meta = profileMetaCache.getOrPut(id) {
++                                    val cachedEnt = currentConfig.trafficMap.values.asSequence()
++                                        .flatten()
++                                        .firstOrNull { it.id == id }
++                                        ?: SagerDatabase.proxyDao.getById(id)
++                                    val baseType = cachedEnt?.displayType().orEmpty()
++                                    val parentName = memberParentName[id]
++                                    val displayTypeWithParent = when {
++                                        !parentName.isNullOrBlank() && baseType.isNotBlank() -> "$baseType · $parentName"
++                                        !parentName.isNullOrBlank() -> parentName
++                                        else -> baseType
++                                    }
++                                    cachedEnt?.displayName().orEmpty() to displayTypeWithParent
+                                 }
+-                                cachedEnt?.displayName().orEmpty() to displayTypeWithParent
++                                TrafficStatsRecorder.recordProfileDelta(id, meta.first, meta.second, dRx, dTx)
+                             }
+-                            TrafficStatsRecorder.recordProfileDelta(id, meta.first, meta.second, dRx, dTx)
+                         }
+                     }
+-                }
+ 
+-                if (now - lastAppDrainMs >= appDrainIntervalMs) {
+-                    lastAppDrainMs = now
+-                    runCatching {
+-                        proxy.box.drainAppTrafficDeltaJSON()
+-                    }.getOrNull()?.let { json ->
+-                        TrafficStatsRecorder.recordAppDeltasJson(json)
++                    if (now - lastAppDrainMs >= appDrainIntervalMs) {
++                        lastAppDrainMs = now
++                        runCatching {
++                            proxy.box.drainAppTrafficDeltaJSON()
++                        }.getOrNull()?.let { json ->
++                            TrafficStatsRecorder.recordAppDeltasJson(json)
++                        }
+                     }
+-                }
+-                TrafficStatsRecorder.flushToDb(force = false, intervalMs = statsFlushIntervalMs)
++                    TrafficStatsRecorder.flushToDb(force = false, intervalMs = statsFlushIntervalMs)
++                } // 补丁 57：historyActive
+ 
+                 if (profileTrafficStatistics && now - lastFlushTime >= profileFlushIntervalMs) {
+                     lastFlushTime = now
+@@ -564,16 +628,11 @@ class TrafficLooper
+                         }
+                     }
+                 }
+-                // 真正在跑流量的节点
+-                val transmittingIds = arrayListOf<Long>()
+-                // 补丁 34：各节点累计收发字节，给路由节点健康做纯内存的“有 tx 没 rx”判断（不额外唤醒）
+-                val routeTrafficTotals = HashMap<Long, LongArray>(idMap.size)
+-                idMap.forEach { (id, item) ->
+-                    if (id > 0L) {
+-                        if (item.hasTrafficDelta) transmittingIds.add(id)
+-                        routeTrafficTotals[id] = longArrayOf(item.tx, item.rx)
+-                    }
+-                }
++                // 真正在跑流量的节点 + 补丁 34 路由节点健康的各节点累计收发字节；
++                // 补丁 57：与流量图表开关无关，每轮都生成
++                val healthInputs = TrafficLoopHealthInputs.build(idMap)
++                val transmittingIds = healthInputs.transmittingIds
++                val routeTrafficTotals = healthInputs.routeTrafficTotals
+                 val loopSnapshot = LoopSnapshot(
+                     speed = SpeedDisplayData(
+                         mainTxRate,
+@@ -607,7 +666,9 @@ class TrafficLooper
+                     LandingIpManager.clearCache()
+                     val leafName = ActiveOutboundTracker.getActiveLeafNodeDisplay(proxy.profile)
+                         ?: proxy.profile.displayName()
+-                    if (prevLeafId <= 0L && proxy.profile.type == ProxyEntity.TYPE_BALANCER) {
++                    if (!historyActive) {
++                        // 补丁 57：流量图表关闭，不记切换标记
++                    } else if (prevLeafId <= 0L && proxy.profile.type == ProxyEntity.TYPE_BALANCER) {
+                         LiveStatsRecorder.updateCurrentLeafOnInit(proxy.profile.displayName(), leafName)
+                     } else {
+                         LiveStatsRecorder.switched(toName = leafName, fromName = prevLeafName)
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+index 4703a8b5..d69c347f 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt
+@@ -123,6 +123,7 @@ object DataStore : OnPreferenceDataStoreChangeListener {
+     var appTLSVersion by configurationStore.string(Key.APP_TLS_VERSION)
+     var enableClashAPI by configurationStore.boolean(Key.ENABLE_CLASH_API) { true }
+     var enableConnectionsMonitor by configurationStore.boolean(Key.ENABLE_CONNECTIONS_MONITOR) { false }
++    var trafficHistoryEnabled by configurationStore.boolean(Key.TRAFFIC_HISTORY) { true }
+     var showBottomBar by configurationStore.boolean(Key.SHOW_BOTTOM_BAR)
+     var confirmProfileDelete by configurationStore.boolean(Key.CONFIRM_PROFILE_DELETE) { true }
+     var groupLayoutMode by configurationStore.stringToInt(Key.GROUP_LAYOUT_MODE) { 0 }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+index b904a87f..f3dcfc1f 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt
+@@ -585,8 +585,13 @@ class MainActivity : ThemedActivity(),
+         }
+     }
+ 
+-    fun refreshNavMenu(clashApi: Boolean = DataStore.enableClashAPI) {
++    fun refreshNavMenu(
++        clashApi: Boolean = DataStore.enableClashAPI,
++        trafficCharts: Boolean = DataStore.trafficHistoryEnabled,
++    ) {
+         navigation.menu.findItem(R.id.nav_dashboard)?.isVisible = clashApi
++        // 补丁 57：关闭「启用流量图表」时隐藏侧栏「流量图表」入口
++        navigation.menu.findItem(R.id.nav_live_graphs)?.isVisible = trafficCharts
+         rebuildDrawerItems()
+     }
+ 
+@@ -1497,7 +1502,15 @@ class MainActivity : ThemedActivity(),
+             }
+             R.id.nav_tools -> displayFragment(ToolsFragment())
+             R.id.nav_logcat -> displayFragment(LogcatFragment())
+-            R.id.nav_live_graphs -> displayFragment(LiveGraphsFragment())
++            R.id.nav_live_graphs -> {
++                // 补丁 57：流量图表已关闭（入口已隐藏）时不打开空页面，转到设置
++                if (!DataStore.trafficHistoryEnabled) {
++                    displayFragment(SettingsFragment())
++                    setCheckedItem(R.id.nav_settings)
++                    return true
++                }
++                displayFragment(LiveGraphsFragment())
++            }
+             R.id.nav_docs -> displayFragment(DocsFragment())
+ 
+             R.id.nav_about -> displayFragment(AboutFragment())
+@@ -1800,8 +1813,8 @@ class MainActivity : ThemedActivity(),
+             if (isDestroyed || isFinishing) return@runOnMainDispatcher
+             when (key) {
+                 Key.SERVICE_MODE -> onBinderDied()
+-                Key.ENABLE_CLASH_API, Key.ENABLE_CONNECTIONS_MONITOR -> {
+-                    refreshNavMenu(DataStore.enableClashAPI)
++                Key.ENABLE_CLASH_API, Key.ENABLE_CONNECTIONS_MONITOR, Key.TRAFFIC_HISTORY -> {
++                    refreshNavMenu(DataStore.enableClashAPI, DataStore.trafficHistoryEnabled)
+                 }
+                 Key.PROFILE_ID -> {
+                     runOnDefaultDispatcher {
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt
+index ecb809d3..cc7acef7 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/AdvancedSettingsFragment.kt
+@@ -39,6 +39,17 @@ class AdvancedSettingsFragment : BaseSettingsPreferenceFragment() {
+             true
+         }
+ 
++        // 补丁 57：「启用流量图表」热切换，不需要重连
++        findPreference<SwitchPreferenceCompat>(Key.TRAFFIC_HISTORY)?.setOnPreferenceChangeListener { _, newValue ->
++            val enabled = newValue as Boolean
++            SagerNet.updateTrafficHistoryEnabled(enabled)
++            (activity as? MainActivity)?.refreshNavMenu(
++                clashApi = DataStore.enableClashAPI,
++                trafficCharts = enabled,
++            )
++            true
++        }
++
+         findPreference<Preference>(Key.NETWORK_CHANGE_RESET_CONNECTIONS)?.onPreferenceChangeListener = reloadListener
+         findPreference<Preference>(Key.WAKE_RESET_CONNECTIONS)?.onPreferenceChangeListener = reloadListener
+         findPreference<Preference>(Key.GLOBAL_ALLOW_INSECURE)?.onPreferenceChangeListener = reloadListener
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/SettingsSearch.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/SettingsSearch.kt
+index 3341e991..a13e4723 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/settings/SettingsSearch.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/settings/SettingsSearch.kt
+@@ -73,6 +73,7 @@ internal class SettingsIndex(private val res: Resources) {
+         "appLanguage" -> "语言 語言 language"
+         "profileCardStyle" -> "经典 描边 節點卡片 节点卡片 card style"
+         "notificationPermission" -> "通知权限 通知權限 notification permission"
++        "trafficHistoryEnabled" -> "流量图表 流量统计 流量圖表 流量統計 实时图表 历史流量 traffic chart graph stats history"
+         else -> ""
+     }
+ 
+diff --git a/app/src/main/java/moe/matsuri/nb4a/NativeInterface.kt b/app/src/main/java/moe/matsuri/nb4a/NativeInterface.kt
+index 6911daa5..d44620ed 100644
+--- a/app/src/main/java/moe/matsuri/nb4a/NativeInterface.kt
++++ b/app/src/main/java/moe/matsuri/nb4a/NativeInterface.kt
+@@ -457,7 +457,9 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
+                         }
+                         val prevLeafName = ActiveOutboundTracker.activeLeafProfileName
+                         ActiveOutboundTracker.updateActiveLeaf(id, ent.displayName())
+-                        LiveStatsRecorder.switched(toName = ent.displayName(), fromName = prevLeafName)
++                        if (data.proxy?.looper?.recordHistory != false) {
++                            LiveStatsRecorder.switched(toName = ent.displayName(), fromName = prevLeafName)
++                        }
+                         data.proxy?.looper?.triggerWakeup()
+                         LandingIpManager.clearCache()
+                         val newTitle = ActiveOutboundTracker.formatNotificationTitle(activeProfile!!)
+diff --git a/app/src/main/res/values-fa/strings.xml b/app/src/main/res/values-fa/strings.xml
+index 9d46403a..9f790128 100644
+--- a/app/src/main/res/values-fa/strings.xml
++++ b/app/src/main/res/values-fa/strings.xml
+@@ -704,5 +704,7 @@
+     <string name="settings_search_results">نتایج (%1$d)</string>
+     <string name="settings_search_empty">تنظیمی پیدا نشد</string>
+     <string name="settings_search_retry">کلیدواژه دیگری را امتحان کنید</string>
++    <string name="enable_traffic_charts">فعال‌سازی نمودار ترافیک</string>
++    <string name="enable_traffic_charts_summary">«نمودار ترافیک» را در منوی کناری نمایش می‌دهد و آمار و نمودار زندهٔ ترافیک را ثبت می‌کند؛ با خاموش کردن، ثبت آمار متوقف و ورودی منو پنهان می‌شود (سرعت لحظه‌ای در اعلان حفظ می‌شود).</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-ja/strings.xml b/app/src/main/res/values-ja/strings.xml
+index e76105d0..ab852005 100644
+--- a/app/src/main/res/values-ja/strings.xml
++++ b/app/src/main/res/values-ja/strings.xml
+@@ -642,5 +642,7 @@
+     <string name="settings_search_results">検索結果（%1$d）</string>
+     <string name="settings_search_empty">一致する設定がありません</string>
+     <string name="settings_search_retry">別のキーワードをお試しください</string>
++    <string name="enable_traffic_charts">トラフィックグラフを有効化</string>
++    <string name="enable_traffic_charts_summary">サイドバーに「トラフィックグラフ」を表示し、通信量統計とリアルタイムグラフを記録します。オフにすると記録を停止してサイドバーから非表示にします（通知バーのリアルタイム速度には影響しません）。</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
+index 508fb5fb..2c74d07d 100644
+--- a/app/src/main/res/values-ko/strings.xml
++++ b/app/src/main/res/values-ko/strings.xml
+@@ -636,5 +636,7 @@
+     <string name="settings_search_results">검색 결과 (%1$d)</string>
+     <string name="settings_search_empty">일치하는 설정이 없습니다</string>
+     <string name="settings_search_retry">다른 키워드를 입력해 보세요</string>
++    <string name="enable_traffic_charts">트래픽 차트 사용</string>
++    <string name="enable_traffic_charts_summary">사이드바에 트래픽 차트를 표시하고 트래픽 통계 및 실시간 그래프를 기록합니다. 끄면 즉시 기록을 중지하고 사이드바에서 숨깁니다(알림 표시줄 실시간 속도에는 영향 없음).</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
+index 6c1e55b8..3b776fcf 100644
+--- a/app/src/main/res/values-ru/strings.xml
++++ b/app/src/main/res/values-ru/strings.xml
+@@ -701,5 +701,7 @@
+     <string name="settings_search_results">Результаты (%1$d)</string>
+     <string name="settings_search_empty">Подходящих настроек нет</string>
+     <string name="settings_search_retry">Попробуйте другое слово</string>
++    <string name="enable_traffic_charts">Графики трафика</string>
++    <string name="enable_traffic_charts_summary">Показывать «Графики трафика» в боковом меню и вести статистику и графики в реальном времени; при отключении запись останавливается и пункт скрывается (скорость в уведомлении сохраняется).</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 064f049d..2783c226 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -2401,4 +2401,6 @@
+     <string name="settings_search_results">搜索结果（%1$d）</string>
+     <string name="settings_search_empty">没有找到相关设置</string>
+     <string name="settings_search_retry">试试其他关键词</string>
++    <string name="enable_traffic_charts">启用流量图表</string>
++    <string name="enable_traffic_charts_summary">开启后在左侧边栏显示「流量图表」并记录流量统计与实时图表；关闭后立即停止统计并隐藏入口（不影响通知栏实时网速、节点流量与节点检测）</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
+index b1fe5aef..c1dfdcf3 100644
+--- a/app/src/main/res/values-zh-rHK/strings.xml
++++ b/app/src/main/res/values-zh-rHK/strings.xml
+@@ -377,4 +377,6 @@
+     <string name="settings_search_results">搜尋結果（%1$d）</string>
+     <string name="settings_search_empty">找不到相關設定</string>
+     <string name="settings_search_retry">試試其他關鍵字</string>
++    <string name="enable_traffic_charts">啟用流量圖表</string>
++    <string name="enable_traffic_charts_summary">開啟後在左側邊欄顯示「流量圖表」並記錄流量統計與即時圖表；關閉後立即停止統計並隱藏入口（不影響通知列即時網速、節點流量與節點檢測）</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index 3fb3bd88..75008388 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -1127,4 +1127,6 @@
+     <string name="settings_search_results">搜尋結果（%1$d）</string>
+     <string name="settings_search_empty">找不到相關設定</string>
+     <string name="settings_search_retry">試試其他關鍵字</string>
++    <string name="enable_traffic_charts">啟用流量圖表</string>
++    <string name="enable_traffic_charts_summary">開啟後在左側邊欄顯示「流量圖表」並記錄流量統計與即時圖表；關閉後立即停止統計並隱藏入口（不影響通知列即時網速、節點流量與節點檢測）</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 68bcdc24..dbaeee16 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2480,4 +2480,6 @@
+     <string name="settings_search_results">Results (%1$d)</string>
+     <string name="settings_search_empty">No matching settings</string>
+     <string name="settings_search_retry">Try another keyword</string>
++    <string name="enable_traffic_charts">Enable Traffic Charts</string>
++    <string name="enable_traffic_charts_summary">Show Traffic Charts in the sidebar and record traffic statistics and live graphs; turn off to stop recording immediately and hide the sidebar entry (notification speed, per-node traffic and node checks are unaffected)</string>
+ </resources>
+diff --git a/app/src/main/res/xml/settings_advanced.xml b/app/src/main/res/xml/settings_advanced.xml
+index d7623ea6..7469bac2 100644
+--- a/app/src/main/res/xml/settings_advanced.xml
++++ b/app/src/main/res/xml/settings_advanced.xml
+@@ -38,6 +38,13 @@
+             app:summary="@string/enable_connections_monitor_summary"
+             app:title="@string/enable_connections_monitor" />
+ 
++        <SwitchPreferenceCompat
++            app:defaultValue="true"
++            app:icon="@drawable/ic_baseline_show_chart_24"
++            app:key="trafficHistoryEnabled"
++            app:summary="@string/enable_traffic_charts_summary"
++            app:title="@string/enable_traffic_charts" />
++
+         <SwitchPreferenceCompat
+             app:defaultValue="false"
+             app:icon="@drawable/solar_transfer_horizontal_linear"
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/bg/proto/TrafficChartsToggleHealthTest.kt b/app/src/test/java/io/nekohasekai/sagernet/bg/proto/TrafficChartsToggleHealthTest.kt
+new file mode 100644
+index 00000000..a7cd6f0f
+--- /dev/null
++++ b/app/src/test/java/io/nekohasekai/sagernet/bg/proto/TrafficChartsToggleHealthTest.kt
+@@ -0,0 +1,115 @@
++package io.nekohasekai.sagernet.bg.proto
++
++import io.nekohasekai.sagernet.route.RouteNodeTrafficWatch
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import java.io.File
++
++/**
++ * 补丁 57：关闭「启用流量图表」只停流量历史；
++ * 路由/主节点健康（补丁 34/36/56）每轮仍要拿到各节点累计收发字节。
++ */
++class TrafficChartsToggleHealthTest {
++
++    private fun source(relative: String): String =
++        sequenceOf(File(relative), File("app", relative), File("../app", relative))
++            .firstOrNull { it.exists() }?.readText()
++            ?: error("Could not locate $relative from ${File(".").absolutePath}")
++
++    @Test
++    fun gateTransitions_clearOnceWhenDisabled_rebaselineOnceWhenReEnabled() {
++        val gate = TrafficHistoryGate(initialEnabled = true)
++        assertEquals(TrafficHistoryGate.Tick.ON, gate.beginTick())
++        assertFalse(gate.setEnabled(true)) // unchanged
++        assertTrue(gate.setEnabled(false))
++        assertFalse(gate.enabled)
++        assertEquals(TrafficHistoryGate.Tick.CLEAR, gate.beginTick())
++        assertEquals(TrafficHistoryGate.Tick.OFF, gate.beginTick())
++        assertEquals(TrafficHistoryGate.Tick.OFF, gate.beginTick())
++        assertTrue(gate.setEnabled(true))
++        assertEquals(TrafficHistoryGate.Tick.REBASELINE, gate.beginTick())
++        assertEquals(TrafficHistoryGate.Tick.ON, gate.beginTick())
++
++        // off → on → off before the loop ticks: the last choice wins
++        gate.setEnabled(false)
++        gate.setEnabled(true)
++        gate.setEnabled(false)
++        assertEquals(TrafficHistoryGate.Tick.CLEAR, gate.beginTick())
++
++        val startsOff = TrafficHistoryGate(initialEnabled = false)
++        assertEquals(TrafficHistoryGate.Tick.OFF, startsOff.beginTick())
++    }
++
++    @Test
++    fun routeAndMainNodeHealthStillReceiveTrafficTotalsWithChartsDisabled() {
++        val gate = TrafficHistoryGate(initialEnabled = false)
++        val watch = RouteNodeTrafficWatch()
++        val busy = TrafficUpdater.TrafficLooperData(tag = "proxy")
++        val stalled = TrafficUpdater.TrafficLooperData(tag = "route-node")
++        val bypass = TrafficUpdater.TrafficLooperData(tag = "bypass")
++        val items = linkedMapOf(-1L to bypass, 11L to busy, 22L to stalled)
++
++        var now = 0L
++        repeat(8) { tick ->
++            // the loop applies byte deltas every tick, whatever the chart switch says
++            busy.tx += 2_000L
++            busy.rx += 50_000L
++            busy.hasTrafficDelta = true
++            stalled.tx += 2_000L // sends, never receives
++            stalled.hasTrafficDelta = true
++            assertEquals(TrafficHistoryGate.Tick.OFF, gate.beginTick())
++            val inputs = TrafficLoopHealthInputs.build(items)
++            assertEquals(setOf(11L, 22L), inputs.routeTrafficTotals.keys)
++            assertEquals(listOf(11L, 22L), inputs.transmittingIds)
++            assertEquals(busy.tx, inputs.routeTrafficTotals.getValue(11L)[0])
++            assertEquals(busy.rx, inputs.routeTrafficTotals.getValue(11L)[1])
++            watch.update(now, inputs.routeTrafficTotals)
++            if (tick < 7) now += 6_000L
++        }
++        // main node with replies is healthy; the route node with tx but no rx is detected
++        assertTrue(watch.hadRxWithin(11L, now, 10_000L))
++        assertFalse(watch.hadRxWithin(22L, now, 60_000L))
++        assertTrue(watch.isStalled(22L, now, 15_000L))
++    }
++
++    @Test
++    fun trafficLooperKeepsHealthCountersAndSpeedOutsideTheHistoryGate() {
++        val looper = source("src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt")
++        val loop = looper.substringAfter("private suspend fun loop()")
++        val updateAll = loop.indexOf("trafficUpdater!!.updateAll()")
++        val gateTick = loop.indexOf("historyGate.beginTick()")
++        val historyEnd = loop.indexOf("} // 补丁 57：historyActive")
++        val healthBuild = loop.indexOf("TrafficLoopHealthInputs.build(idMap)")
++        val tracker = loop.indexOf("ActiveOutboundTracker.checkAndUpdate(data)")
++        val routeTick = loop.indexOf("RouteNodeHealth.onServiceLoopTick(")
++        val notify = loop.indexOf("postNotificationSpeedUpdate(snapshot.speed)")
++        assertTrue(updateAll in 0 until gateTick)
++        assertTrue(gateTick in 0 until historyEnd)
++        assertTrue(historyEnd in 0 until healthBuild)
++        assertTrue(healthBuild < tracker)
++        assertTrue(tracker < routeTick)
++        assertTrue(routeTick < notify)
++        // route totals and per-node persistence are not gated by the chart switch
++        val afterHistory = loop.substring(historyEnd, notify)
++        assertFalse(afterHistory.contains("if (historyActive) {"))
++        assertTrue(afterHistory.contains("ProfileManager.updateTraffic(id, item.rx, item.tx)"))
++        assertTrue(afterHistory.contains("trafficTotals = snapshot.routeTrafficTotals"))
++        // history writers only run while the switch is on
++        val historyBlock = loop.substring(gateTick, historyEnd)
++        assertTrue(historyBlock.contains("if (historyActive) {"))
++        assertTrue(historyBlock.contains("TrafficStatsRecorder.recordTrafficDelta("))
++        assertTrue(historyBlock.contains("TrafficStatsRecorder.flushToDb(force = false"))
++        assertTrue(historyBlock.contains("if (historyActive && (isInteractive || isForegroundUI || lastActiveTraffic))"))
++        assertEquals(1, Regex("LiveStatsRecorder\\.record\\(").findAll(loop).count())
++
++        val service = source("src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt")
++        assertTrue(service.contains("addAction(Action.SWITCH_TRAFFIC_HISTORY)"))
++        assertTrue(service.contains("looper.updateTrafficHistoryEnabled(enabled)"))
++        val main = source("src/main/java/io/nekohasekai/sagernet/ui/MainActivity.kt")
++        assertTrue(main.contains("navigation.menu.findItem(R.id.nav_live_graphs)?.isVisible = trafficCharts"))
++        val xml = source("src/main/res/xml/settings_advanced.xml")
++        assertTrue(xml.contains("app:key=\"trafficHistoryEnabled\""))
++    }
++}

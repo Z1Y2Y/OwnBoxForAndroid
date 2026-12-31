@@ -1,0 +1,991 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteTraceActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteTraceActivity.kt
+index 93c21688..102e1f9d 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/RouteTraceActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/RouteTraceActivity.kt
+@@ -343,6 +343,7 @@ class RouteTraceActivity : ThemedActivity(), SagerConnection.Callback {
+         "invalid" -> getString(if (dnsMode) R.string.toolbox_route_trace_invalid_dns else R.string.toolbox_route_trace_invalid_route)
+         "stopped" -> getString(R.string.toolbox_not_connected_hint)
+         "failed" -> getString(R.string.toolbox_route_trace_request_failed)
++        "resolve_failed" -> getString(R.string.toolbox_route_trace_resolve_failed)
+         else -> error
+     }
+ 
+@@ -427,7 +428,11 @@ class RouteTraceActivity : ThemedActivity(), SagerConnection.Callback {
+                     payload = st.payload,
+                     targetTag = st.outbound.ifBlank { st.action },
+                     matched = st.matched,
+-                    skipped = st.skipped,
++                    skipped = when (st.skipped) {
++                        "no-ip" -> getString(R.string.toolbox_route_trace_no_ip)
++                        "non-terminal:resolve" -> getString(R.string.toolbox_route_trace_continue)
++                        else -> st.skipped
++                    },
+                     durationUs = st.durationUs,
+                     primary = primary,
+                     secondary = secondary,
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/utils/ToolboxModels.kt b/app/src/main/java/io/nekohasekai/sagernet/utils/ToolboxModels.kt
+index 4a9dd472..d7fc0402 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/utils/ToolboxModels.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/utils/ToolboxModels.kt
+@@ -1097,6 +1097,12 @@ object ToolboxModels {
+         val sb = StringBuilder()
+         sb.appendLine("路由规则追踪 (${res.network.uppercase()}:${res.port})")
+         sb.appendLine("目标: ${res.target}")
++        if (res.error == "resolve_failed" || res.resolveError.isNotBlank()) {
++            return sb.append("域名解析失败，无法确定分流结果。").toString()
++        }
++        if (res.steps.any { it.skipped == "no-ip" }) {
++            sb.appendLine("匹配时没有真实 IP，已跳过需要 IP 的规则。")
++        }
+         if (res.resolvedIps.isNotEmpty()) {
+             sb.appendLine("解析 IP: ${res.resolvedIps.joinToString(", ")}${if (res.isFakeIp) " (Fake-IP)" else ""}")
+         }
+diff --git a/app/src/main/res/values-ar/strings.xml b/app/src/main/res/values-ar/strings.xml
+index 92443be5..2d8264e8 100644
+--- a/app/src/main/res/values-ar/strings.xml
++++ b/app/src/main/res/values-ar/strings.xml
+@@ -80,7 +80,7 @@
+     <string name="require_transproxy">تفعيل ترانسبروكسی الوارد</string>
+     <string name="port_local_dns">منفذ DNS المحلي</string>
+     <string name="dns_hosts">إعادة كتابة المجال</string>
+-    <string name="fakedns_message">قد يتسبب في الحاجة إلى إعادة تشغيل التطبيقات الأخرى لإعادة الاتصال بالشبكة بعد توقف البروکسی</string>
++    <string name="fakedns_message">يُرجع عنوان IP مؤقتًا ويستعيد اسم النطاق عند الاتصال. قد تحتاج إلى إعادة تشغيل بعض التطبيقات بعد إيقاف الوكيل.</string>
+     <string name="enable_fakedns">تفعيل DNS وهمي</string>
+     <string name="dns_routing_message">حل المجالات في مسارات الالتفاف باستخدام Direct DNS. كن على علم بتسريبات DNS المحتملة</string>
+     <string name="enable_dns_routing">تمكين توجيه DNS</string>
+diff --git a/app/src/main/res/values-be/strings.xml b/app/src/main/res/values-be/strings.xml
+index ba1c5970..521d83b1 100644
+--- a/app/src/main/res/values-be/strings.xml
++++ b/app/src/main/res/values-be/strings.xml
+@@ -36,7 +36,7 @@
+     <string name="inbound_settings">Уключыць Transproxy Уваходныя</string>
+     <string name="port_local_dns">Лакальны порт DNS</string>
+     <string name="dns_hosts">Перапісаць дамен</string>
+-    <string name="fakedns_message">Можа выклікаць перазапуск іншых прыкладанняў для паўторнага падлучэння да сеткі пасля спынення проксі</string>
++    <string name="fakedns_message">Вяртае часовы IP і аднаўляе дамен пры падключэнні. Пасля спынення проксі можа спатрэбіцца перазапуск некаторых праграм.</string>
+     <string name="enable_fakedns">Уключыць FakeDNS</string>
+     <string name="dns_routing_message">Выкарыстоўвайце прамы DNS для маршрутаў па -за проксі. У гэтым выпадку верагодна ўцечка DNS</string>
+     <string name="enable_dns_routing">Уключыць маршрутызацыю DNS</string>
+diff --git a/app/src/main/res/values-es/strings.xml b/app/src/main/res/values-es/strings.xml
+index 8a2b033a..89938477 100644
+--- a/app/src/main/res/values-es/strings.xml
++++ b/app/src/main/res/values-es/strings.xml
+@@ -89,7 +89,7 @@
+     <string name="enable_dns_routing">Activar enrutamiento DNS</string>
+     <string name="dns_routing_message">Resuelve dominios en rutas de omisión con el DNS directo. Tenga en cuenta las posibles fugas de DNS</string> 
+     <string name="enable_fakedns">Activar DNS falso</string> 
+-    <string name="fakedns_message">Puede hacer que sea necesario reiniciar otras aplicaciones para volver a conectarse a la red después de detener el proxy</string> 
++    <string name="fakedns_message">Devuelve una IP temporal y recupera el dominio al conectar. Es posible que debas reiniciar algunas aplicaciones tras detener el proxy.</string> 
+     <string name="dns_hosts">Reescritura de dominio</string> 
+     <string name="port_local_dns">Puerto DNS local</string> 
+     <string name="require_transproxy">Activar transproxy entrante</string> 
+@@ -417,7 +417,7 @@
+     <string name="destination_override">Anular destino</string> 
+     <string name="destination_override_summary">Usa el dominio rastreado para sobrescribir la dirección de destino, no solo para el enrutamiento</string> 
+     <string name="resolve_destination">Resolver destino</string> 
+-    <string name="resolve_destination_summary">Si la dirección de destino es un dominio, se distribuye según la estrategia IPv6.</string> 
++    <string name="resolve_destination_summary">Consulta la IP real del dominio según los ajustes de IPv6 para aplicar las reglas de IP. Usar esta opción con FakeDNS puede generar más consultas y cambiar la ruta.</string> 
+     <string name="pcap" translatable="false">Pcap</string>
+     <string name="pcap_notice">Los archivos Pcap se guardarán en %s</string>
+     <string name="naive_insecure_concurrency">Concurrencia insegura</string> 
+diff --git a/app/src/main/res/values-fa/strings.xml b/app/src/main/res/values-fa/strings.xml
+index 9f790128..a7d4d9f3 100644
+--- a/app/src/main/res/values-fa/strings.xml
++++ b/app/src/main/res/values-fa/strings.xml
+@@ -96,7 +96,7 @@
+     <string name="enable_dns_routing">فعال‌کردن مسیریابی DNS</string>
+     <string name="dns_routing_message">بررسی دامنه‌ها در دورزدن مسیرها با DNS مستقیم. احتمال افشای نشانی DNS وجود دارد.</string>
+     <string name="enable_fakedns">فعال کردن FakeDNS</string>
+-    <string name="fakedns_message">ممکن است نیاز باشد که برنامه‌های دیگر را برای اتصال مجدد، دوباره راه‌اندازی کنید.</string>
++    <string name="fakedns_message">یک IP موقت برمی‌گرداند و هنگام اتصال نام دامنه را بازیابی می‌کند. پس از توقف پروکسی، شاید لازم باشد بعضی برنامه‌ها را دوباره اجرا کنید.</string>
+     <string name="dns_hosts">بازنویسی دامنه</string>
+     <string name="dns_hosts_dialog_message">در هر خط یک مورد. خطوطی که با # شروع می‌شوند نظر هستند. مثال:\nexample.com 1.1.1.1\nwww.example.com 1.1.1.1 1.1.1.2</string>
+     <string name="port_local_dns">پورت DNS محلی</string>
+@@ -446,7 +446,7 @@
+     <string name="destination_override">بازنویسی مقصد</string>
+     <string name="destination_override_summary">از دامنه ردیابی‌شده برای بازنویسی آدرس مقصد استفاده کنید، نه فقط برای مسیریابی.</string>
+     <string name="resolve_destination">بررسی مقصد</string>
+-    <string name="resolve_destination_summary">اگر آدرس مقصد یک دامنه باشد، بر اساس استراتژی IPv6 (تعارض با FakeDNS) از بین می‌رود.</string>
++    <string name="resolve_destination_summary">برای بررسی قوانین IP، نشانی واقعی دامنه را از قبل طبق تنظیمات IPv6 پیدا می‌کند. استفاده هم‌زمان با FakeDNS ممکن است تعداد درخواست‌ها را بیشتر کند و مسیر را تغییر دهد.</string>
+     <string name="pcap" translatable="false">Pcap</string>
+     <string name="pcap_notice">فایل‌های Pcap در %s ذخیره می‌شوند.</string>
+     <string name="naive_insecure_concurrency">همزمانی ناامن</string>
+@@ -706,5 +706,8 @@
+     <string name="settings_search_retry">کلیدواژه دیگری را امتحان کنید</string>
+     <string name="enable_traffic_charts">فعال‌سازی نمودار ترافیک</string>
+     <string name="enable_traffic_charts_summary">«نمودار ترافیک» را در منوی کناری نمایش می‌دهد و آمار و نمودار زندهٔ ترافیک را ثبت می‌کند؛ با خاموش کردن، ثبت آمار متوقف و ورودی منو پنهان می‌شود (سرعت لحظه‌ای در اعلان حفظ می‌شود).</string>
++    <string name="toolbox_route_trace_no_ip">چون IP واقعی در دسترس نبود، این قانون نادیده گرفته شد</string>
++    <string name="toolbox_route_trace_resolve_failed">یافتن نشانی دامنه ناموفق بود و مسیر مشخص نیست.</string>
++    <string name="toolbox_route_trace_continue">بررسی قوانین بعدی ادامه می‌یابد</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-in/strings.xml b/app/src/main/res/values-in/strings.xml
+index 114fdbb1..3d8775cb 100644
+--- a/app/src/main/res/values-in/strings.xml
++++ b/app/src/main/res/values-in/strings.xml
+@@ -26,7 +26,7 @@
+     <string name="require_transproxy">Aktifkan Inbound Transproksi</string>
+     <string name="port_local_dns">Port DNS lokal</string>
+     <string name="dns_hosts">Tulis ulang DNS</string>
+-    <string name="fakedns_message">Dapat menyebabkan aplikasi lain harus dimulai ulang untuk menyambung kembali ke jaringan setelah proksi dihentikan</string>
++    <string name="fakedns_message">Mengembalikan IP sementara dan memulihkan nama domain saat terhubung. Beberapa aplikasi mungkin perlu dimulai ulang setelah proksi dihentikan.</string>
+     <string name="enable_fakedns">Aktifkan FakeDNS</string>
+     <string name="dns_routing_message">Selesaikan domain di rute bypass dengan Direct DNS. Waspadai potensi kebocoran DNS</string>
+     <string name="enable_dns_routing">Aktifkan DNS Routing</string>
+diff --git a/app/src/main/res/values-ja/strings.xml b/app/src/main/res/values-ja/strings.xml
+index ab852005..ccf5c99c 100644
+--- a/app/src/main/res/values-ja/strings.xml
++++ b/app/src/main/res/values-ja/strings.xml
+@@ -78,7 +78,7 @@
+     <string name="port_local_dns">ローカルDNSポート</string>
+     <string name="dns_hosts">ドメインの書き換え</string>
+     <string name="dns_hosts_dialog_message">1 行に 1 つ。# で始まる行はコメントです。例:\nexample.com 1.1.1.1\nwww.example.com 1.1.1.1 1.1.1.2</string>
+-    <string name="fakedns_message">プロキシが停止した後、ネットワークに再接続するために他のアプリケーションを再起動する必要がある場合があります。</string>
++    <string name="fakedns_message">一時的な IP を返し、接続時に元のドメインに戻します。プロキシ停止後、一部のアプリでは再起動が必要になる場合があります。</string>
+     <string name="enable_fakedns">FakeDNSを有効化</string>
+     <string name="enable_dns_routing">DNSルーティングを有効化</string>
+     <string name="direct_dns">ダイレクトDNS</string>
+@@ -419,7 +419,7 @@
+     <string name="destination_override">宛先を上書き</string>
+     <string name="destination_override_summary">スニッフィングしたドメインを使って宛先アドレスを上書きします (ルーティングだけでなく)</string>
+     <string name="resolve_destination">宛先を解決</string>
+-    <string name="resolve_destination_summary">宛先アドレスがドメインの場合、IPv6 戦略に基づいて送出されます (FakeDNS と競合します)</string>
++    <string name="resolve_destination_summary">IP ルールと照合するため、IPv6 設定に従ってドメインの実 IP を事前に取得します。FakeDNS と併用すると、問い合わせが増え、経路が変わる場合があります。</string>
+     <string name="pcap_notice">Pcap ファイルは %s に保存されます</string>
+     <string name="naive_insecure_concurrency">安全でない同時接続</string>
+     <string name="naive_insecure_concurrency_summary">悪いネットワーク状況下での堅牢性を高めるため、N 個の同時トンネル接続を使用します。接続数が増えるとトンネリングが検出されやすくなり、安全性が低下します。本プロジェクトはトラフィック解析に対する最強のセキュリティを目指しています。安全でない方法で使用すると、その目的が損なわれます。\n\nどうしても使用する必要がある場合は、まず N=2 を試して問題が解決するか確認してください。ここで 4 接続を超えて使用することは強くお勧めしません。</string>
+@@ -644,5 +644,8 @@
+     <string name="settings_search_retry">別のキーワードをお試しください</string>
+     <string name="enable_traffic_charts">トラフィックグラフを有効化</string>
+     <string name="enable_traffic_charts_summary">サイドバーに「トラフィックグラフ」を表示し、通信量統計とリアルタイムグラフを記録します。オフにすると記録を停止してサイドバーから非表示にします（通知バーのリアルタイム速度には影響しません）。</string>
++    <string name="toolbox_route_trace_no_ip">実 IP がないため、このルールをスキップしました</string>
++    <string name="toolbox_route_trace_resolve_failed">ドメイン名を解決できなかったため、経路を判定できません。</string>
++    <string name="toolbox_route_trace_continue">後続のルールを確認します</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
+index 2c74d07d..7a8c1880 100644
+--- a/app/src/main/res/values-ko/strings.xml
++++ b/app/src/main/res/values-ko/strings.xml
+@@ -95,7 +95,7 @@
+     <string name="enable_dns_routing">DNS 라우팅 활성화</string>
+     <string name="dns_routing_message">바이패스 경로의 도메인을 직접 DNS로 확인합니다. DNS 유출 가능성에 주의하세요</string>
+     <string name="enable_fakedns">FakeDNS 활성화</string>
+-    <string name="fakedns_message">프록시 중지 후 네트워크에 다시 연결하기 위해 다른 앱을 재시작해야 할 수 있습니다</string>
++    <string name="fakedns_message">임시 IP를 반환하고 연결할 때 원래 도메인을 복원합니다. 프록시를 중지한 후 일부 앱은 다시 시작해야 할 수 있습니다.</string>
+     <string name="dns_hosts">도메인 재작성</string>
+     <string name="dns_hosts_dialog_message">한 줄에 하나씩 입력합니다. #으로 시작하면 주석입니다. 예:\nexample.com 1.1.1.1\nwww.example.com 1.1.1.1 1.1.1.2</string>
+     <string name="port_local_dns">로컬 DNS 포트</string>
+@@ -413,7 +413,7 @@
+     <string name="destination_override">목적지 재정의</string>
+     <string name="destination_override_summary">스니핑한 도메인을 사용하여 목적지 주소를 덮어씁니다 (라우팅뿐만 아니라)</string>
+     <string name="resolve_destination">목적지 확인</string>
+-    <string name="resolve_destination_summary">목적지 주소가 도메인인 경우 IPv6 전략에 따라 전달됩니다 (FakeDNS와 충돌)</string>
++    <string name="resolve_destination_summary">IP 규칙을 적용할 수 있도록 IPv6 설정에 따라 실제 IP를 미리 조회합니다. FakeDNS와 함께 사용하면 조회 횟수가 늘고 라우팅 결과가 달라질 수 있습니다.</string>
+     <string name="pcap_notice">Pcap 파일은 %s에 저장됩니다</string>
+     <string name="naive_insecure_concurrency">안전하지 않은 동시 연결</string>
+     <string name="naive_insecure_concurrency_summary">열악한 네트워크 환경에서 더 견고하도록 N개의 동시 터널 연결을 사용합니다. 연결이 많을수록 터널링이 더 쉽게 탐지되고 보안이 약해집니다. 이 프로젝트는 트래픽 분석에 대한 가장 강력한 보안을 추구합니다. 안전하지 않은 방식으로 사용하면 그 목적이 무색해집니다. \n\n반드시 사용해야 한다면 먼저 N=2로 문제가 해결되는지 확인하세요. 여기서 4개를 초과하는 연결 사용은 강력히 권장하지 않습니다.</string>
+@@ -638,5 +638,8 @@
+     <string name="settings_search_retry">다른 키워드를 입력해 보세요</string>
+     <string name="enable_traffic_charts">트래픽 차트 사용</string>
+     <string name="enable_traffic_charts_summary">사이드바에 트래픽 차트를 표시하고 트래픽 통계 및 실시간 그래프를 기록합니다. 끄면 즉시 기록을 중지하고 사이드바에서 숨깁니다(알림 표시줄 실시간 속도에는 영향 없음).</string>
++    <string name="toolbox_route_trace_no_ip">실제 IP가 없어 이 규칙을 건너뛰었습니다</string>
++    <string name="toolbox_route_trace_resolve_failed">도메인 조회에 실패하여 경로를 확인할 수 없습니다.</string>
++    <string name="toolbox_route_trace_continue">다음 규칙을 계속 확인합니다</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-nb-rNO/strings.xml b/app/src/main/res/values-nb-rNO/strings.xml
+index ac1be24b..c63519db 100644
+--- a/app/src/main/res/values-nb-rNO/strings.xml
++++ b/app/src/main/res/values-nb-rNO/strings.xml
+@@ -276,7 +276,7 @@
+     <string name="require_transproxy">Aktiver Transproxy Inbound</string>
+     <string name="port_local_dns">Lokal DNS port</string>
+     <string name="dns_hosts">Omskriving av domenet</string>
+-    <string name="fakedns_message">Kan føre til at andre applikasjoner må startes på nytt for å koble til nettverket igjen etter at proxy er stoppet</string>
++    <string name="fakedns_message">Returnerer en midlertidig IP-adresse og gjenoppretter domenenavnet ved tilkobling. Noen apper må kanskje startes på nytt når proxyen stoppes.</string>
+     <string name="enable_fakedns">Aktiver FakeDNS</string>
+     <string name="dns_routing_message">Løs domener i bypass -ruter med direkte DNS. Vær oppmerksom på potensielle DNS lekkasjer</string>
+     <string name="enable_dns_routing">Aktiver DNS -ruting</string>
+diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
+index 3b776fcf..3891972f 100644
+--- a/app/src/main/res/values-ru/strings.xml
++++ b/app/src/main/res/values-ru/strings.xml
+@@ -167,7 +167,7 @@
+ <string name="expand_button_title">Дополнительно</string>
+ <string name="exposed_dropdown_menu_content_description">Показать раскрывающееся меню</string>
+ <string name="extra_headers">Дополнительные заголовки</string>
+-<string name="fakedns_message">Может вызвать необходимость перезапуска других приложений для повторного подключения к сети после остановки прокси</string>
++<string name="fakedns_message">Возвращает временный IP и восстанавливает домен при подключении. После остановки прокси может потребоваться перезапуск некоторых приложений.</string>
+ <string name="file_manager_missing">На вашем устройстве отсутствует стандартный селектор файлов Android, установите его, например Material Files.</string>
+ <string name="follow_system">Использовать системную тему</string>
+ <string name="force_resolve">Принудительно разрешать доменные имена</string>
+@@ -366,7 +366,7 @@
+ <string name="reset_settings">Восстановить настройки по умолчанию</string>
+ <string name="reset_settings_message">Восстановить настройки по умолчанию, такие данные, как узлы и группы, будут сохранены. Для полной очистки данных, очистите данные приложения непосредственно в системных настройках.</string>
+ <string name="resolve_destination">Определить адрес назначения</string>
+-<string name="resolve_destination_summary">Если адрес назначения является доменом, то он передается в соответствии с правилом IPv6.</string>
++<string name="resolve_destination_summary">Заранее определяет реальный IP домена с учётом настроек IPv6 для проверки правил по IP. При совместном использовании с FakeDNS число запросов может вырасти, а маршрут — измениться.</string>
+ <string name="route_add">Создать маршрут</string>
+ <string name="route_asset_no_update">Обновлений нет</string>
+ <string name="route_asset_status">Локальная версия: %s</string>
+@@ -703,5 +703,8 @@
+     <string name="settings_search_retry">Попробуйте другое слово</string>
+     <string name="enable_traffic_charts">Графики трафика</string>
+     <string name="enable_traffic_charts_summary">Показывать «Графики трафика» в боковом меню и вести статистику и графики в реальном времени; при отключении запись останавливается и пункт скрывается (скорость в уведомлении сохраняется).</string>
++    <string name="toolbox_route_trace_no_ip">Правило пропущено, так как реальный IP неизвестен</string>
++    <string name="toolbox_route_trace_resolve_failed">Не удалось определить IP домена. Маршрут неизвестен.</string>
++    <string name="toolbox_route_trace_continue">Проверка следующих правил</string>
+ </resources>
+ 
+diff --git a/app/src/main/res/values-tr/strings.xml b/app/src/main/res/values-tr/strings.xml
+index f7ad85f0..9874f158 100644
+--- a/app/src/main/res/values-tr/strings.xml
++++ b/app/src/main/res/values-tr/strings.xml
+@@ -93,7 +93,7 @@
+     <string name="require_transproxy">Transproxy Gelenini Etkinleştir</string>
+     <string name="port_local_dns">Yerel DNS Bağlantı Noktası</string>
+     <string name="dns_hosts">Etki alanı yeniden yazma</string>
+-    <string name="fakedns_message">Proxy durdurulduktan sonra ağa yeniden bağlanmak için diğer uygulamaların yeniden başlatılmasına neden olabilir</string>
++    <string name="fakedns_message">Geçici bir IP döndürür ve bağlantı kurulurken alan adını geri yükler. Proxy durdurulduktan sonra bazı uygulamaları yeniden başlatmanız gerekebilir.</string>
+     <string name="enable_fakedns">Sahte DNS aktivasyonu</string>
+     <string name="dns_routing_message">Doğrudan DNS ile geçiş yollarındaki etki alanlarını çözümleyin. Potansiyel DNS sızıntılarının farkında olun</string>
+     <string name="certificates">Sertifikalar</string>
+@@ -374,7 +374,7 @@
+     <string name="wireguard_psk">Eş Ön Paylaşımlı Anahtarı</string>
+     <string name="wireguard_public_key">Eş Umumi Anahtarı</string>
+     <string name="wireguard_local_address">Yerel Adres</string>
+-    <string name="resolve_destination_summary">Eğer hedef adres bir alan adıysa, IPv6 stratejisine göre iletilir.</string>
++    <string name="resolve_destination_summary">IP kurallarını uygulamak için alan adının gerçek IP adresini IPv6 ayarlarına göre önceden sorgular. FakeDNS ile birlikte kullanıldığında sorgu sayısı artabilir ve yönlendirme değişebilir.</string>
+     <string name="resolve_destination">Hedefi Çözümle</string>
+     <string name="destination_override_summary">Sadece yönlendirme için değil, hedef adresi geçersiz kılmak için de yakalanmış alan adını kullan</string>
+     <string name="destination_override">Hedefi Geçersiz Kıl</string>
+diff --git a/app/src/main/res/values-uk/strings.xml b/app/src/main/res/values-uk/strings.xml
+index 91ac7d30..2fa39203 100644
+--- a/app/src/main/res/values-uk/strings.xml
++++ b/app/src/main/res/values-uk/strings.xml
+@@ -93,7 +93,7 @@
+     <string name="enable_dns_routing">Увімкнути маршрутизацію DNS</string>
+     <string name="dns_routing_message">Вирішуйте домени в обхідних маршрутах за допомогою Direct DNS. Будьте в курсі можливих витоків DNS</string>
+     <string name="enable_fakedns">Увімкнути FakeDNS</string>
+-    <string name="fakedns_message">Може призвести до перезапуску інших програм для повторного підключення до мережі після зупинки проксі</string>
++    <string name="fakedns_message">Повертає тимчасову IP-адресу та відновлює домен під час підключення. Після зупинки проксі може знадобитися перезапуск деяких програм.</string>
+     <string name="dns_hosts">Переписування домену</string>
+     <string name="port_local_dns">Локальний порт DNS</string>
+     <string name="require_transproxy">Увімкнути вхідний сигнал Transproxy</string>
+@@ -434,7 +434,7 @@
+     <string name="destination_override">Перевизначити призначення</string>
+     <string name="destination_override_summary">Використовувати перехоплений домен для перезапису адреси призначення, а не лише для маршрутизації</string>
+     <string name="resolve_destination">Визначати призначення</string>
+-    <string name="resolve_destination_summary">Якщо адреса призначення є доменом, вона передається далі на основі стратегії IPv6 (конфліктує з FakeDNS)</string>
++    <string name="resolve_destination_summary">Заздалегідь визначає реальну IP-адресу домену згідно з налаштуваннями IPv6 для перевірки правил за IP. Використання з FakeDNS може збільшити кількість запитів і змінити маршрут.</string>
+     <string name="pcap" translatable="false">Pcap</string>
+     <string name="pcap_notice">Файли Pcap будуть збережені в %s</string>
+     <string name="naive_insecure_concurrency">Небезпечна паралельність</string>
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index b1fb39f4..2c57970e 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -529,7 +529,7 @@
+     <string name="enable_dns_routing">启用 DNS 路由</string>
+     <string name="dns_routing_message">使用直连 DNS 解析绕过路由中的 domains. 注意潜在的 DNS 泄漏</string>
+     <string name="enable_fakedns">启用 FakeDNS</string>
+-    <string name="fakedns_message">可能导致其他应用程序在代理停止后需要重新启动以重新连接到网络</string>
++    <string name="fakedns_message">用临时 IP 保留域名信息，连接时再还原域名。停止代理后，部分应用可能需要重启才能联网。</string>
+     <string name="dns_hosts">域名重写</string>
+     <string name="dns_hosts_dialog_message">一行一个，# 开头代表注释。示例：\nexample.com 1.1.1.1\nwww.example.com 1.1.1.1 1.1.1.2</string>
+     <string name="apps">应用</string>
+@@ -580,7 +580,7 @@
+     <string name="wireguard_local_address">本地地址</string>
+     <string name="wireguard_public_key">节点公钥</string>
+     <string name="wireguard_psk">节点预共享密钥</string>
+-    <string name="resolve_destination_summary">如果目标地址是一个域, 则根据 IPv6 策略传出（与 FakeDNS 冲突）</string>
++    <string name="resolve_destination_summary">按 IPv6 设置提前查询域名的真实 IP，供 IP 规则匹配。与 FakeDNS 同时开启时，可能增加查询次数并改变分流结果。</string>
+     <string name="resolve_destination">解析目标地址</string>
+     <string name="destination_override_summary">使用探测的域来覆盖目标地址, 而不是仅用于路由</string>
+     <string name="destination_override">覆盖目标地址</string>
+@@ -2415,4 +2415,7 @@
+     <string name="batch_export_no_standard">所选节点都不支持标准链接导出</string>
+     <string name="batch_export_no_qr">所选节点都不支持二维码导出</string>
+     <string name="batch_export_first_qr">共选中 %d 个节点，已展示第 1 个节点的二维码</string>
++    <string name="toolbox_route_trace_no_ip">未获取到真实 IP，已跳过该规则</string>
++    <string name="toolbox_route_trace_resolve_failed">域名解析失败，无法确定分流结果。</string>
++    <string name="toolbox_route_trace_continue">继续匹配后续规则</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index dd53cd9d..800aa16e 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -445,7 +445,7 @@
+     <string name="generating">正在產生…</string>
+     <string name="pcap_notice">Pcap 檔案將被儲存至 %s</string>
+     <string name="profile_traffic_statistics">設定檔流量統計資料</string>
+-    <string name="resolve_destination_summary">如果目的地位址是一個網域，則基於 IPv6 策略傳出。</string>
++    <string name="resolve_destination_summary">依 IPv6 設定預先查詢網域的真實 IP，供 IP 規則比對。與 FakeDNS 同時啟用時，可能增加查詢次數並改變分流結果。</string>
+     <string name="destination_override_summary">使用被偵測到的網域複寫目的地位址，而不是僅用於路由</string>
+     <string name="route_opt_block_analysis">封鎖分析</string>
+     <string name="route_play_store">%s Google Play商店規則</string>
+@@ -484,7 +484,7 @@
+     <string name="card_style_classic">經典</string>
+     <string name="card_style_stroke">描邊</string>
+     <string name="enable_fakedns">啟用 FakeDNS</string>
+-    <string name="fakedns_message">可能導致其他應用程式在代理停止後需要重新啟動以重新連線到網路</string>
++    <string name="fakedns_message">以暫時 IP 保留網域資訊，連線時再還原網域。停止代理後，部分應用程式可能需要重新啟動才能連網。</string>
+     <string name="kcp_header_type">偽裝頭型別</string>
+     <string name="kcp_mtu">mKCP MTU</string>
+     <string name="kcp_tti">mKCP TTI</string>
+@@ -1141,4 +1141,7 @@
+     <string name="batch_export_no_standard">所選節點都不支援標準連結匯出</string>
+     <string name="batch_export_no_qr">所選節點都不支援 QR 碼匯出</string>
+     <string name="batch_export_first_qr">共選中 %d 個節點，已顯示第 1 個節點的 QR 碼</string>
++    <string name="toolbox_route_trace_no_ip">未取得真實 IP，已略過這條規則</string>
++    <string name="toolbox_route_trace_resolve_failed">網域解析失敗，無法判斷分流結果。</string>
++    <string name="toolbox_route_trace_continue">繼續比對後續規則</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index b9ed04a2..785b0de3 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -235,8 +235,7 @@
+     <string name="dns_routing_message">Resolve domains in bypass routes with Direct DNS. Be aware of
+         potential DNS leaks</string>
+     <string name="enable_fakedns">Enable FakeDNS</string>
+-    <string name="fakedns_message">May cause other applications need to be restarted to reconnect to
+-        the network after proxy stopped</string>
++    <string name="fakedns_message">Returns a temporary IP and restores the domain when connecting. Some apps may need to restart after the proxy stops.</string>
+     <string name="dns_hosts">Domain rewrite</string>
+     <string name="dns_hosts_dialog_message">One per line. Lines starting with # are comments. Example:\nexample.com 1.1.1.1\nwww.example.com 1.1.1.1 1.1.1.2</string>
+     <string name="port_local_dns">Local DNS Port</string>
+@@ -739,8 +738,7 @@
+     <string name="destination_override_summary">Use the sniffed domain to overwrite the destination
+         address, not just for routing</string>
+     <string name="resolve_destination">Resolve Destination</string>
+-    <string name="resolve_destination_summary">If the destination address is a domain, it is then
+-        passed out based on the IPv6 strategy (conflicts with FakeDNS)</string>
++    <string name="resolve_destination_summary">Look up real IPs before routing using your IPv6 settings so IP rules can match. Using this with FakeDNS may add DNS queries and change routing decisions.</string>
+     <string name="pcap" translatable="false">Pcap</string>
+     <string name="pcap_notice">Pcap files will be saved to %s</string>
+     <string name="naive_insecure_concurrency">Insecure Concurrency</string>
+@@ -2494,4 +2492,7 @@
+     <string name="batch_export_no_standard">None of the selected profiles support standard link export</string>
+     <string name="batch_export_no_qr">None of the selected profiles support QR code export</string>
+     <string name="batch_export_first_qr">%d profiles selected, showing the QR code of the first one</string>
++    <string name="toolbox_route_trace_no_ip">Skipped this rule because no real IP was available</string>
++    <string name="toolbox_route_trace_resolve_failed">Could not resolve the domain. The route could not be determined.</string>
++    <string name="toolbox_route_trace_continue">Continue checking subsequent rules</string>
+ </resources>
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/ToolboxStage4ContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/ToolboxStage4ContractTest.kt
+index b4f30a81..ef09bb87 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/ToolboxStage4ContractTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/ToolboxStage4ContractTest.kt
+@@ -41,6 +41,24 @@ class ToolboxStage4ContractTest {
+         assertTrue(ToolboxModels.formatRouteTraceReport(parsed!!).contains("proxy-us"))
+     }
+ 
++    @Test
++    fun routeTraceDistinguishesSkippedIpRulesFromFailedLookups() {
++        val skipped = requireNotNull(ToolboxModels.parseRouteTraceResult(
++            """{"target":"test.example","steps":[{"skipped":"no-ip"}],"finalFallback":true,"finalOutbound":"proxy"}""",
++        ))
++        val report = ToolboxModels.formatRouteTraceReport(skipped)
++        assertTrue(report.contains("跳过"))
++        assertTrue(report.contains("proxy"))
++
++        val failed = requireNotNull(ToolboxModels.parseRouteTraceResult(
++            """{"target":"test.example","error":"resolve_failed","resolveError":"timeout"}""",
++        ))
++        assertEquals("resolve_failed", failed.error)
++        val failureReport = ToolboxModels.formatRouteTraceReport(failed)
++        assertTrue(failureReport.contains("解析失败"))
++        assertTrue(!failureReport.contains("默认兜底"))
++    }
++
+     @Test
+     fun parseDnsTraceAndRuleSetLookup() {
+         val dnsRaw = """
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt
+index b0fe3e76..d0b67633 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/fmt/ConfigBuilderRouteIssuesTest.kt
+@@ -298,4 +298,17 @@ class ConfigBuilderRouteIssuesTest {
+         assertTrue(text.contains("val remoteDomainResolver = resolveDnsServerDomainResolver("))
+         assertTrue(text.contains("val subDomainResolver = resolveDnsServerDomainResolver("))
+     }
++
++    // 补丁 59（上游 .88/.90 净效果）：自定义 IP 规则不隐式解析域名，只保留显式「解析目标地址」与智能分流的 resolve
++    @Test
++    fun customIpRulesDoNotImplicitlyResolveDomains() {
++        val text = resolveSourceFile("src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt").readText()
++        assertFalse(text.contains("maybeInsertCustomRouteResolveBeforePublicIpRule"))
++        assertFalse(text.contains("useFakeDns && !DataStore.resolveDestination"))
++        val explicit = text.substringAfter("if (DataStore.resolveDestination) {").substringBefore("}")
++        assertTrue(explicit.contains("action = \"resolve\""))
++        val smart = text.substringAfter("val smartGeoipTag =").substringBefore("route.rules.addAll(0, topRouteRules)")
++        assertTrue(smart.indexOf("action = \"resolve\"") in 0 until smart.indexOf("route.rules.add(geoipRule)"))
++        assertFalse(smart.contains("else if (!globalMode"))
++    }
+ }
+diff --git a/libcore/box.go b/libcore/box.go
+index cf079509..4e486058 100644
+--- a/libcore/box.go
++++ b/libcore/box.go
+@@ -586,6 +586,8 @@ type BoxInstance struct {
+ 	toolboxRulePending   map[string]*toolboxTrafficCounter
+ 	toolboxHourlyPending map[int]*toolboxTrafficCounter
+ 
++	// 补丁 59：路由追踪按规则里的 resolve.server 找 DNS 传输（上游 .88）
++	rulesContext   context.Context
+ 	routeOptions   *option.RouteOptions
+ 	dnsOptions     *option.DNSOptions
+ 	ruleSetPaths   map[string]string
+@@ -813,6 +815,7 @@ func newSingBoxInstance(config string, localTransport LocalDNSTransport, platfor
+ 		diagnosticID:    diagnosticID,
+ 		diagnosticTag:   diagnosticTag,
+ 		isURLTest:       !platformLog,
++		rulesContext:    ctx,
+ 		routeOptions:    savedRouteOptions,
+ 		dnsOptions:      savedDNSOptions,
+ 		ruleSetPaths:    savedRuleSetPaths,
+diff --git a/libcore/toolbox_route_trace.go b/libcore/toolbox_route_trace.go
+index c5cd9100..3972003e 100644
+--- a/libcore/toolbox_route_trace.go
++++ b/libcore/toolbox_route_trace.go
+@@ -6,6 +6,7 @@ import (
+ 	"fmt"
+ 	"net/netip"
+ 	"os"
++	"reflect"
+ 	"regexp"
+ 	"strconv"
+ 	"strings"
+@@ -16,6 +17,7 @@ import (
+ 	"github.com/sagernet/sing-box/common/srs"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/service"
+ )
+ 
+ const routeTraceMaxSteps = 1000
+@@ -416,7 +418,16 @@ func summarizeDefaultRule(d option.DefaultRule) (string, string) {
+ 		parts = append(parts, "net="+strings.Join(d.Network, ","))
+ 	}
+ 	if len(parts) == 0 {
+-		parts = append(parts, "other")
++		if isUnconditionalDefaultRule(d) && d.RuleAction.Action == C.RuleActionTypeResolve {
++			kind = "resolve"
++			if srv := strings.TrimSpace(d.RuleAction.ResolveOptions.Server); srv != "" {
++				parts = append(parts, "resolve · "+srv)
++			} else {
++				parts = append(parts, "resolve")
++			}
++		} else {
++			parts = append(parts, "other")
++		}
+ 	}
+ 	if d.Invert {
+ 		parts = append(parts, "[invert]")
+@@ -431,6 +442,100 @@ func previewStrings(list []string, limit int) string {
+ 	return strings.Join(list[:limit], ",") + ",…"
+ }
+ 
++func (b *BoxInstance) hasFakeIPServer() bool {
++	if b == nil || b.dnsOptions == nil {
++		return false
++	}
++	for _, s := range b.dnsOptions.Servers {
++		if strings.EqualFold(s.Type, C.DNSTypeFakeIP) {
++			return true
++		}
++	}
++	return false
++}
++
++func isUnconditionalDefaultRule(d option.DefaultRule) bool {
++	empty := option.RawDefaultRule{Invert: d.RawDefaultRule.Invert}
++	return reflect.DeepEqual(d.RawDefaultRule, empty)
++}
++
++func headlessRulesMatchOnlyIP(rules []option.HeadlessRule) bool {
++	if len(rules) == 0 {
++		return false
++	}
++	for _, rule := range rules {
++		switch rule.Type {
++		case "", C.RuleTypeDefault:
++			d := rule.DefaultOptions
++			hasDomain := len(d.Domain) > 0 || len(d.DomainSuffix) > 0 || len(d.DomainKeyword) > 0 || len(d.DomainRegex) > 0
++			hasIP := len(d.IPCIDR) > 0
++			if hasDomain || !hasIP {
++				return false
++			}
++		case C.RuleTypeLogical:
++			if !headlessRulesMatchOnlyIP(rule.LogicalOptions.Rules) {
++				return false
++			}
++		default:
++			return false
++		}
++	}
++	return true
++}
++
++func (b *BoxInstance) ruleSetMatchesOnlyIP(tag string) bool {
++	if b != nil {
++		if inline, ok := b.inlineRuleSets[tag]; ok {
++			return headlessRulesMatchOnlyIP(inline.Rules)
++		}
++		if p, ok := b.ruleSetPaths[tag]; ok && p != "" {
++			if rules, err := loadHeadlessRulesFromFile(p); err == nil {
++				return headlessRulesMatchOnlyIP(rules)
++			}
++		}
++	}
++	lower := strings.ToLower(strings.TrimSpace(tag))
++	return lower != "geoip:private" && lower != "geoip-private" && (strings.HasPrefix(lower, "geoip:") || strings.HasPrefix(lower, "geoip-"))
++}
++
++func (b *BoxInstance) resolveRouteTraceDomain(ctx context.Context, host string, options option.RouteActionResolve) ([]netip.Addr, bool, float64, error) {
++	if b == nil || b.dnsRouter == nil {
++		return nil, false, 0, fmt.Errorf("DNS router unavailable")
++	}
++	opts := adapter.DNSQueryOptions{Strategy: C.DomainStrategy(options.Strategy)}
++	if options.Server != "" {
++		if b.rulesContext != nil {
++			if mgr := service.FromContext[adapter.DNSTransportManager](b.rulesContext); mgr != nil {
++				opts.Transport, _ = mgr.Transport(options.Server)
++			}
++		}
++		if opts.Transport == nil {
++			return nil, false, 0, fmt.Errorf("DNS server not found: %s", options.Server)
++		}
++	}
++	resolveStart := time.Now()
++	resolveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
++	addrs, err := b.dnsRouter.Lookup(resolveCtx, host, opts)
++	cancel()
++	elapsedMs := float64(time.Since(resolveStart).Microseconds()) / 1000.0
++	if err != nil {
++		return nil, false, elapsedMs, err
++	}
++	if len(addrs) == 0 {
++		return nil, false, elapsedMs, fmt.Errorf("empty DNS result")
++	}
++	ips := make([]netip.Addr, 0, len(addrs))
++	isFake := false
++	for _, a := range addrs {
++		u := a.Unmap()
++		ips = append(ips, u)
++		if isFakeIPAddr(u) {
++			isFake = true
++		}
++	}
++	return ips, isFake, elapsedMs, nil
++}
++
+ func (b *BoxInstance) matchRuleSetTag(tag string, host string, ips []netip.Addr, network string, port int) bool {
+ 	if b == nil {
+ 		return false
+@@ -454,6 +559,8 @@ func (b *BoxInstance) evalRouteRule(rule option.Rule, host string, ips []netip.A
+ 		d := rule.DefaultOptions
+ 		hasMatchable := false
+ 		allOK := true
++		hasFailedIP := false
++		hasFailedNonIP := false
+ 
+ 		if len(d.Network) > 0 {
+ 			hasMatchable = true
+@@ -466,6 +573,7 @@ func (b *BoxInstance) evalRouteRule(rule option.Rule, host string, ips []netip.A
+ 			}
+ 			if !ok {
+ 				allOK = false
++				hasFailedNonIP = true
+ 			}
+ 		}
+ 		if len(d.Domain) > 0 || len(d.DomainSuffix) > 0 || len(d.DomainKeyword) > 0 || len(d.DomainRegex) > 0 {
+@@ -476,6 +584,7 @@ func (b *BoxInstance) evalRouteRule(rule option.Rule, host string, ips []netip.A
+ 				matchDomainRegex(host, d.DomainRegex)
+ 			if !hit {
+ 				allOK = false
++				hasFailedNonIP = true
+ 			}
+ 		}
+ 		if len(d.IPCIDR) > 0 {
+@@ -495,6 +604,7 @@ func (b *BoxInstance) evalRouteRule(rule option.Rule, host string, ips []netip.A
+ 			}
+ 			if !ipHit {
+ 				allOK = false
++				hasFailedIP = true
+ 			}
+ 		}
+ 		if d.IPIsPrivate {
+@@ -508,18 +618,24 @@ func (b *BoxInstance) evalRouteRule(rule option.Rule, host string, ips []netip.A
+ 			}
+ 			if !privHit {
+ 				allOK = false
++				hasFailedIP = true
+ 			}
+ 		}
+ 		if len(d.Port) > 0 || len(d.PortRange) > 0 {
+ 			hasMatchable = true
+ 			if !matchPortList(port, d.Port, d.PortRange) {
+ 				allOK = false
++				hasFailedNonIP = true
+ 			}
+ 		}
+ 		if len(d.RuleSet) > 0 {
+ 			hasMatchable = true
+ 			rsHit := false
++			allIPOnly := true
+ 			for _, tag := range d.RuleSet {
++				if !b.ruleSetMatchesOnlyIP(tag) {
++					allIPOnly = false
++				}
+ 				if b.matchRuleSetTag(tag, host, ips, network, port) {
+ 					rsHit = true
+ 					break
+@@ -527,12 +643,23 @@ func (b *BoxInstance) evalRouteRule(rule option.Rule, host string, ips []netip.A
+ 			}
+ 			if !rsHit {
+ 				allOK = false
++				if allIPOnly {
++					hasFailedIP = true
++				} else {
++					hasFailedNonIP = true
++				}
+ 			}
+ 		}
+ 
+ 		if !hasMatchable {
++			if isUnconditionalDefaultRule(d) {
++				return !d.Invert, ""
++			}
+ 			return false, "context-only"
+ 		}
++		if len(ips) == 0 && host != "" && !allOK && hasFailedIP && !hasFailedNonIP && !d.Invert {
++			return false, "no-ip"
++		}
+ 		res := allOK
+ 		if d.Invert {
+ 			res = !res
+@@ -659,39 +786,38 @@ func (b *BoxInstance) runRouteTrace(ctx context.Context, params routeTraceParams
+ 		return res
+ 	}
+ 
+-	ips := make([]netip.Addr, 0, 4)
++	rules := b.routeOptions.Rules
++	res.TotalRules = len(rules)
++	var ips []netip.Addr
++	// No lookup requested is a normal no-ip skip. A failed lookup cannot
++	// establish an outbound, even if the configuration has a default route.
++	resolve := func(options option.RouteActionResolve) bool {
++		resolved, isFake, elapsedMs, err := b.resolveRouteTraceDomain(ctx, host, options)
++		res.ResolveTimeMs += elapsedMs
++		if err != nil {
++			res.ResolveError = err.Error()
++			res.Error = "resolve_failed"
++			return false
++		}
++		ips = resolved
++		for _, ip := range ips {
++			res.ResolvedIPs = append(res.ResolvedIPs, ip.String())
++		}
++		res.IsFakeIP = isFake
++		res.DstIP = ips[0].String()
++		return true
++	}
+ 	if parsedIP.IsValid() {
+ 		ips = append(ips, parsedIP.Unmap())
+ 		res.DstIP = parsedIP.Unmap().String()
+ 		res.IsFakeIP = isFakeIPAddr(parsedIP)
+ 	} else {
+ 		res.Host = host
+-		if b.dnsRouter != nil {
+-			resolveStart := time.Now()
+-			resolveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+-			addrs, err := b.dnsRouter.Lookup(resolveCtx, host, adapter.DNSQueryOptions{})
+-			cancel()
+-			res.ResolveTimeMs = float64(time.Since(resolveStart).Microseconds()) / 1000.0
+-			if err != nil {
+-				res.ResolveError = err.Error()
+-			} else {
+-				for _, a := range addrs {
+-					u := a.Unmap()
+-					ips = append(ips, u)
+-					res.ResolvedIPs = append(res.ResolvedIPs, u.String())
+-					if isFakeIPAddr(u) {
+-						res.IsFakeIP = true
+-					}
+-				}
+-				if len(ips) > 0 {
+-					res.DstIP = ips[0].String()
+-				}
+-			}
++		if !b.hasFakeIPServer() && b.dnsRouter != nil && !resolve(option.RouteActionResolve{}) {
++			return res
+ 		}
+ 	}
+ 
+-	rules := b.routeOptions.Rules
+-	res.TotalRules = len(rules)
+ 	matchStart := time.Now()
+ 
+ 	matchedOutbound := ""
+@@ -720,6 +846,12 @@ func (b *BoxInstance) runRouteTrace(ctx context.Context, params routeTraceParams
+ 			outTag = b.resolveOutboundReferenceTag(action.BypassOptions.Outbound)
+ 		}
+ 		hit, skipped := b.evalRouteRule(rule, res.Host, ips, netName, port)
++		if hit && actName == C.RuleActionTypeResolve && res.Host != "" && len(ips) == 0 {
++			if !resolve(action.ResolveOptions) {
++				res.MatchTimeMs = float64(time.Since(matchStart).Microseconds()) / 1000.0
++				return res
++			}
++		}
+ 		if hit && !isTerminal {
+ 			skipped = "non-terminal:" + actName
+ 			hit = false
+diff --git a/libcore/toolbox_stage4_test.go b/libcore/toolbox_stage4_test.go
+index fffd2a44..3d2fac62 100644
+--- a/libcore/toolbox_stage4_test.go
++++ b/libcore/toolbox_stage4_test.go
+@@ -7,6 +7,7 @@ import (
+ 	"path/filepath"
+ 	"testing"
+ 
++	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/common/srs"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/option"
+@@ -253,3 +254,233 @@ func TestStage4RouteTraceResolvesParameterizedOutboundReferences(t *testing.T) {
+ 		t.Fatalf("expected final trace outbound %q, got %+v", wantTag, rFinal)
+ 	}
+ }
++
++type fakeRouteTraceDNSRouter struct {
++	adapter.DNSRouter
++	lookupFn func(ctx context.Context, domain string, options adapter.DNSQueryOptions) ([]netip.Addr, error)
++}
++
++func (f *fakeRouteTraceDNSRouter) Lookup(ctx context.Context, domain string, options adapter.DNSQueryOptions) ([]netip.Addr, error) {
++	return f.lookupFn(ctx, domain, options)
++}
++
++func TestStage4RouteTraceFakeIPAndResolve(t *testing.T) {
++	geoipRule := option.Rule{
++		Type: C.RuleTypeDefault,
++		DefaultOptions: option.DefaultRule{
++			RawDefaultRule: option.RawDefaultRule{
++				RuleSet: []string{"geoip-cn"},
++			},
++			RuleAction: option.RuleAction{
++				Action: C.RuleActionTypeRoute,
++				RouteOptions: option.RouteActionOptions{
++					Outbound: option.OutboundReference{Tag: "bypass"},
++				},
++			},
++		},
++	}
++	geositeRule := option.Rule{
++		Type: C.RuleTypeDefault,
++		DefaultOptions: option.DefaultRule{
++			RawDefaultRule: option.RawDefaultRule{
++				RuleSet: []string{"geosite-cn"},
++			},
++			RuleAction: option.RuleAction{
++				Action: C.RuleActionTypeRoute,
++				RouteOptions: option.RouteActionOptions{
++					Outbound: option.OutboundReference{Tag: "bypass"},
++				},
++			},
++		},
++	}
++	resolveRule := option.Rule{
++		Type: C.RuleTypeDefault,
++		DefaultOptions: option.DefaultRule{
++			RuleAction: option.RuleAction{
++				Action: C.RuleActionTypeResolve,
++				ResolveOptions: option.RouteActionResolve{
++					RouteOnly: true,
++				},
++			},
++		},
++	}
++
++	inlineSets := map[string]option.PlainRuleSet{
++		"geosite-cn": {
++			Rules: []option.HeadlessRule{
++				{
++					Type: C.RuleTypeDefault,
++					DefaultOptions: option.DefaultHeadlessRule{
++						DomainSuffix: []string{"a.example"},
++					},
++				},
++			},
++		},
++		"geoip-cn": {
++			Rules: []option.HeadlessRule{
++				{
++					Type: C.RuleTypeDefault,
++					DefaultOptions: option.DefaultHeadlessRule{
++						IPCIDR: []*badoption.Prefixable{common.Ptr(badoption.Prefixable(netip.MustParsePrefix("223.5.5.0/24")))},
++					},
++				},
++			},
++		},
++	}
++	dnsStub := &fakeRouteTraceDNSRouter{
++		lookupFn: func(ctx context.Context, domain string, options adapter.DNSQueryOptions) ([]netip.Addr, error) {
++			if domain == "www.c.example" {
++				return []netip.Addr{netip.MustParseAddr("223.5.5.5")}, nil
++			}
++			return nil, nil
++		},
++	}
++	fakeDNS := &option.DNSOptions{
++		RawDNSOptions: option.RawDNSOptions{
++			Servers: []option.DNSServerOptions{
++				{Tag: "dns-remote", Type: "https"},
++				{Tag: "dns-fake", Type: C.DNSTypeFakeIP},
++			},
++		},
++	}
++
++	// 1. FakeIP active without resolve rule: geoip-cn must be skipped with "no-ip" and fall back to proxy.
++	bNoResolve := &BoxInstance{
++		dnsRouter:      dnsStub,
++		dnsOptions:     fakeDNS,
++		inlineRuleSets: inlineSets,
++		routeOptions: &option.RouteOptions{
++			Final: option.OutboundReference{Tag: "proxy"},
++			Rules: []option.Rule{geositeRule, geoipRule},
++		},
++	}
++	rNoResolve := bNoResolve.runRouteTrace(context.Background(), routeTraceParams{Target: "www.c.example", Network: "tcp", Port: 443})
++	if !rNoResolve.FinalFallback || rNoResolve.FinalOutbound != "proxy" {
++		t.Fatalf("expected fallback to proxy under FakeIP without resolve, got %+v", rNoResolve)
++	}
++	if len(rNoResolve.ResolvedIPs) != 0 {
++		t.Fatalf("expected no pre-resolution under FakeIP without resolve, got %v", rNoResolve.ResolvedIPs)
++	}
++	if len(rNoResolve.Steps) < 2 || rNoResolve.Steps[1].Skipped != "no-ip" {
++		t.Fatalf("expected geoip-cn step skipped with no-ip, got %+v", rNoResolve.Steps)
++	}
++
++	// 2. FakeIP active with unconditional resolve rule before geoip-cn: resolves at resolve step, then hits geoip-cn -> bypass.
++	bWithResolve := &BoxInstance{
++		dnsRouter:      dnsStub,
++		dnsOptions:     fakeDNS,
++		inlineRuleSets: inlineSets,
++		routeOptions: &option.RouteOptions{
++			Final: option.OutboundReference{Tag: "proxy"},
++			Rules: []option.Rule{geositeRule, resolveRule, geoipRule},
++		},
++	}
++	rWithResolve := bWithResolve.runRouteTrace(context.Background(), routeTraceParams{Target: "www.c.example", Network: "tcp", Port: 443})
++	if rWithResolve.Matched == nil || rWithResolve.Matched.Index != 2 || rWithResolve.FinalOutbound != "bypass" {
++		t.Fatalf("expected geoip-cn bypass after resolve under FakeIP, got %+v", rWithResolve)
++	}
++	if len(rWithResolve.ResolvedIPs) != 1 || rWithResolve.ResolvedIPs[0] != "223.5.5.5" {
++		t.Fatalf("expected resolved IP 223.5.5.5, got %v", rWithResolve.ResolvedIPs)
++	}
++	if rWithResolve.Steps[1].Type != "resolve" || rWithResolve.Steps[1].Skipped != "non-terminal:resolve" {
++		t.Fatalf("expected resolve step recorded cleanly, got %+v", rWithResolve.Steps[1])
++	}
++
++	// 3. Without FakeIP: pre-resolves domain and matches geoip-cn -> bypass.
++	bNoFake := &BoxInstance{
++		dnsRouter: dnsStub,
++		dnsOptions: &option.DNSOptions{
++			RawDNSOptions: option.RawDNSOptions{
++				Servers: []option.DNSServerOptions{
++					{Tag: "dns-remote", Type: "https"},
++				},
++			},
++		},
++		inlineRuleSets: inlineSets,
++		routeOptions: &option.RouteOptions{
++			Final: option.OutboundReference{Tag: "proxy"},
++			Rules: []option.Rule{geositeRule, geoipRule},
++		},
++	}
++	rNoFake := bNoFake.runRouteTrace(context.Background(), routeTraceParams{Target: "www.c.example", Network: "tcp", Port: 443})
++	if rNoFake.Matched == nil || rNoFake.Matched.Index != 1 || rNoFake.FinalOutbound != "bypass" {
++		t.Fatalf("expected geoip-cn bypass without FakeIP, got %+v", rNoFake)
++	}
++
++	t.Run("scoped resolve respects domain and order", func(t *testing.T) {
++		scoped := resolveRule
++		scoped.DefaultOptions.Domain = []string{"www.a.example", "www.c.example"}
++		scoped.DefaultOptions.ResolveOptions.Strategy = option.DomainStrategy(C.DomainStrategyIPv4Only)
++		lookups := 0
++		b := &BoxInstance{
++			dnsOptions:     fakeDNS,
++			inlineRuleSets: inlineSets,
++			dnsRouter: &fakeRouteTraceDNSRouter{
++				lookupFn: func(ctx context.Context, domain string, opts adapter.DNSQueryOptions) ([]netip.Addr, error) {
++					lookups++
++					if domain != "www.c.example" || opts.Strategy != C.DomainStrategyIPv4Only {
++						t.Fatalf("unexpected lookup: %s, strategy=%v", domain, opts.Strategy)
++					}
++					return []netip.Addr{netip.MustParseAddr("223.5.5.5")}, nil
++				},
++			},
++			routeOptions: &option.RouteOptions{
++				Final: option.OutboundReference{Tag: "proxy"},
++				Rules: []option.Rule{geositeRule, scoped, geoipRule},
++			},
++		}
++		for _, tc := range []struct{ host, want string }{
++			{"www.a.example", "bypass"}, // Already routed by the domain rule.
++			{"other.example", "proxy"},  // Outside the manual resolve rule.
++			{"223.5.5.5", "bypass"},    // Literal IP needs no DNS lookup.
++			{"www.c.example", "bypass"},
++		} {
++			r := b.runRouteTrace(context.Background(), routeTraceParams{Target: tc.host})
++			if r.Error != "" || r.FinalOutbound != tc.want {
++				t.Fatalf("%s: want %s, got %+v", tc.host, tc.want, r)
++			}
++		}
++		if lookups != 1 {
++			t.Fatalf("want exactly one explicit DNS lookup, got %d", lookups)
++		}
++	})
++}
++
++func TestRouteTraceResolveFailureDoesNotGuessOutbound(t *testing.T) {
++	for _, tc := range []struct {
++		name     string
++		explicit bool
++		err      error
++	}{
++		{"initial lookup failed", false, context.DeadlineExceeded},
++		{"explicit lookup failed", true, context.DeadlineExceeded},
++		{"explicit lookup returned no IP", true, nil},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			b := &BoxInstance{
++				dnsRouter: &fakeRouteTraceDNSRouter{
++					lookupFn: func(context.Context, string, adapter.DNSQueryOptions) ([]netip.Addr, error) {
++						return nil, tc.err
++					},
++				},
++				routeOptions: &option.RouteOptions{Final: option.OutboundReference{Tag: "proxy"}},
++			}
++			if tc.explicit {
++				b.dnsOptions = &option.DNSOptions{RawDNSOptions: option.RawDNSOptions{
++					Servers: []option.DNSServerOptions{{Tag: "dns-fake", Type: C.DNSTypeFakeIP}},
++				}}
++				b.routeOptions.Rules = []option.Rule{{
++					Type: C.RuleTypeDefault,
++					DefaultOptions: option.DefaultRule{
++						RuleAction: option.RuleAction{Action: C.RuleActionTypeResolve},
++					},
++				}}
++			}
++			r := b.runRouteTrace(context.Background(), routeTraceParams{Target: "unresolved.example"})
++			if r.Error != "resolve_failed" || r.ResolveError == "" || r.Matched != nil ||
++				r.FinalFallback || r.FinalOutbound != "" || len(r.Chains) != 0 {
++				t.Fatalf("DNS failure must not report a route: %+v", r)
++			}
++		})
++	}
++}
