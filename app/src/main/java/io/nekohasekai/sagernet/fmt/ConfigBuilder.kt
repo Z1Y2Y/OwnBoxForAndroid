@@ -312,7 +312,9 @@ internal fun buildUrlTestOutbound(
     interruptExist: Boolean? = null,
     customTag: String? = null,
     healthyTags: List<String> = emptyList(),
-    unavailableTags: List<String> = emptyList()
+    unavailableTags: List<String> = emptyList(),
+    probeTimeoutSec: Int = 0,
+    probeConcurrency: Int = 0,
 ) =
     Outbound_URLTestOptions().apply {
         type = "urltest"
@@ -346,9 +348,23 @@ internal fun buildUrlTestOutbound(
         // interrupt_exist_connections=true would instantly kill Telegram upload streams on any
         // 5ms latency fluctuation. This must always be false — it is NOT overridden by memory mode.
         interrupt_exist_connections = false
+        // patch 61 (MyBox extension of upstream .95): per-group probe tuning.
+        // Unset (0) emits nothing, so libcore keeps its 5 s / 6 concurrent default.
+        probeTimeoutMsOrNull(probeTimeoutSec)?.let { probe_timeout_ms = it }
+        probeConcurrencyOrNull(probeConcurrency)?.let { probe_concurrency = it }
         if (healthyTags.isNotEmpty()) _hack_config_map["healthy_outbounds"] = healthyTags
         if (unavailableTags.isNotEmpty()) _hack_config_map["unavailable_outbounds"] = unavailableTags
     }
+
+// patch 61: per-group probe tuning helpers. 0/negative = keep the libcore default.
+internal fun probeTimeoutMsOrNull(probeTimeoutSec: Int): Int? =
+    probeTimeoutSec.takeIf { it > 0 }
+        ?.coerceIn(BalancerBean.PROBE_TIMEOUT_MIN_SEC, BalancerBean.PROBE_TIMEOUT_MAX_SEC)
+        ?.times(1000)
+
+internal fun probeConcurrencyOrNull(probeConcurrency: Int): Int? =
+    probeConcurrency.takeIf { it > 0 }
+        ?.coerceIn(BalancerBean.PROBE_CONCURRENCY_MIN, BalancerBean.PROBE_CONCURRENCY_MAX)
 
 // test3 (mybox-85, verbatim): leastPing balancer — sticky goes to loadbalance
 // (strategy leastPing, idle 30m), non-sticky goes to urltest.
@@ -361,7 +377,9 @@ internal fun buildLeastPingBalancerOutbound(
     stickyByApp: Boolean,
     stickyDiagnostic: Boolean = false,
     healthyTags: List<String> = emptyList(),
-    unavailableTags: List<String> = emptyList()
+    unavailableTags: List<String> = emptyList(),
+    probeTimeoutSec: Int = 0,
+    probeConcurrency: Int = 0,
 ): SingBoxOption {
     val interval = intervalSec.coerceAtLeast(10L)
     return if (stickyByApp) {
@@ -389,7 +407,9 @@ internal fun buildLeastPingBalancerOutbound(
             interruptExist = false,
             customTag = customTag,
             healthyTags = healthyTags,
-            unavailableTags = unavailableTags
+            unavailableTags = unavailableTags,
+            probeTimeoutSec = probeTimeoutSec,
+            probeConcurrency = probeConcurrency,
         )
     }
 }
@@ -467,6 +487,12 @@ internal fun buildAutoSelectOutbound(
         fallback_max_fails = balancer.fallbackMaxFails.coerceIn(1, 20)
         probe_timeout_ms = 3000
     }
+    // patch 61 (upstream .95 port): per-group probe timeout (1–15 s) and
+    // concurrency (1–16). Unset keeps the MyBox defaults (latency/priority 5 s
+    // via libcore, fallback 3 s above; concurrency 8 via libcore) — deliberately
+    // NOT upstream's follow-the-global-URL-test-settings default.
+    probeTimeoutMsOrNull(balancer.probeTimeoutSec)?.let { probe_timeout_ms = it }
+    probeConcurrencyOrNull(balancer.probeConcurrency)?.let { probe_concurrency = it }
 
     // test3 (2bbd9787): app-sticky hack — sticky_by_app is emitted whenever the
     // bean enables it (even when the sticky loadbalance branch is not taken, so
@@ -842,6 +868,8 @@ internal class ChainGraphContext(
                     stickyDiagnostic = isStickyDiagnosticBuild(),
                     healthyTags = memberHealth.first,
                     unavailableTags = memberHealth.second,
+                    probeTimeoutSec = balancerBean.probeTimeoutSec,
+                    probeConcurrency = balancerBean.probeConcurrency,
                 )
                 isLatencyMode && legacyNorm in setOf(
                     BalancerBean.STRATEGY_LEAST_LOAD,

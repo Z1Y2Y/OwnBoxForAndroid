@@ -193,6 +193,13 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
         DataStore.balancerFallbackMaxFails = fallbackMaxFails.coerceIn(1, 20)
 
         DataStore.balancerTestUrl = testUrl ?: ""
+        // patch 61: blank = keep the MyBox default probe timeout / concurrency.
+        DataStore.balancerProbeTimeoutSec = if (probeTimeoutSec > 0) {
+            probeTimeoutSec.coerceIn(BalancerBean.PROBE_TIMEOUT_MIN_SEC, BalancerBean.PROBE_TIMEOUT_MAX_SEC).toString()
+        } else ""
+        DataStore.balancerProbeConcurrency = if (probeConcurrency > 0) {
+            probeConcurrency.coerceIn(BalancerBean.PROBE_CONCURRENCY_MIN, BalancerBean.PROBE_CONCURRENCY_MAX).toString()
+        } else ""
         DataStore.balancerFrontProxy = frontProxy
         DataStore.balancerFrontProxyTmp = if (frontProxy > 0L) OutboundPreference.VALUE_SELECT_PROFILE.toInt() else 0
         DataStore.balancerLandingProxy = landingProxy
@@ -284,6 +291,10 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
         fallbackMaxFails = DataStore.balancerFallbackMaxFails.coerceIn(1, 20)
 
         testUrl = DataStore.balancerTestUrl.trim()
+        probeTimeoutSec = DataStore.balancerProbeTimeoutSec.trim().toIntOrNull()?.takeIf { it > 0 }
+            ?.coerceIn(BalancerBean.PROBE_TIMEOUT_MIN_SEC, BalancerBean.PROBE_TIMEOUT_MAX_SEC) ?: 0
+        probeConcurrency = DataStore.balancerProbeConcurrency.trim().toIntOrNull()?.takeIf { it > 0 }
+            ?.coerceIn(BalancerBean.PROBE_CONCURRENCY_MIN, BalancerBean.PROBE_CONCURRENCY_MAX) ?: 0
         frontProxy = if (DataStore.balancerFrontProxyTmp == OutboundPreference.VALUE_SELECT_PROFILE.toInt()) {
             DataStore.balancerFrontProxy
         } else {
@@ -807,6 +818,92 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
             "$effective · ${getString(R.string.balancer_fallback_max_fails_summary)}"
         }
 
+        // patch 61 (upstream .95 port + MyBox urltest extension): per-group probe
+        // timeout (1–15 s) and concurrency (1–16). Blank or 0 keeps the MyBox
+        // default: 5 s (fallback 3 s); 6 concurrent for 最低延迟 groups built as
+        // urltest, 8 for autoselect groups. Never the global URL-test settings.
+        fun usesUrlTestPath(): Boolean =
+            DataStore.balancerLegacyStrategy == BalancerBean.STRATEGY_LEAST_PING &&
+                DataStore.balancerSelectionMode == BalancerBean.SELECTION_LATENCY &&
+                !DataStore.balancerStickyByApp
+
+        fun probeSummaryProvider(
+            range: IntRange,
+            defaultSummary: () -> String,
+            unitSummary: (Int) -> String,
+        ) = Preference.SummaryProvider<EditTextPreference> { current ->
+            val parsed = current.text?.trim()?.toIntOrNull()
+            if (parsed != null && parsed in range) unitSummary(parsed) else defaultSummary()
+        }
+
+        fun bindProbePref(
+            key: String,
+            range: IntRange,
+            summary: Preference.SummaryProvider<EditTextPreference>,
+        ): EditTextPreference? {
+            val pref = findPreference<EditTextPreference>(key) ?: return null
+            pref.setOnBindEditTextListener(EditTextPreferenceModifiers.Number)
+            pref.summaryProvider = summary
+            pref.setOnPreferenceChangeListener { p, newValue ->
+                val raw = (newValue as? String)?.trim().orEmpty()
+                if (raw.isEmpty() || raw == "0") {
+                    // Blank / 0 = default: store "" ourselves and veto the raw "0".
+                    (p as? EditTextPreference)?.text = ""
+                    DataStore.dirty = true
+                    false
+                } else {
+                    val parsed = raw.toIntOrNull()
+                    if (parsed != null && parsed in range) {
+                        DataStore.dirty = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+            return pref
+        }
+
+        val probeTimeoutRange = BalancerBean.PROBE_TIMEOUT_MIN_SEC..BalancerBean.PROBE_TIMEOUT_MAX_SEC
+        val probeConcurrencyRange = BalancerBean.PROBE_CONCURRENCY_MIN..BalancerBean.PROBE_CONCURRENCY_MAX
+        val probeTimeoutSummary = probeSummaryProvider(
+            probeTimeoutRange,
+            defaultSummary = {
+                if (DataStore.balancerSelectionMode == BalancerBean.SELECTION_FALLBACK) {
+                    getString(R.string.balancer_probe_timeout_default_fallback, 3)
+                } else {
+                    getString(R.string.balancer_probe_timeout_default, 5)
+                }
+            },
+            unitSummary = { getString(R.string.balancer_unit_seconds, it) },
+        )
+        val probeConcurrencySummary = probeSummaryProvider(
+            probeConcurrencyRange,
+            defaultSummary = {
+                getString(R.string.balancer_probe_concurrency_default, if (usesUrlTestPath()) 6 else 8)
+            },
+            unitSummary = { it.toString() },
+        )
+        val probeTimeoutPref = bindProbePref("balancerProbeTimeoutSec", probeTimeoutRange, probeTimeoutSummary)
+        val probeConcurrencyPref = bindProbePref("balancerProbeConcurrency", probeConcurrencyRange, probeConcurrencySummary)
+
+        // Shown only for groups whose probes these settings drive: autoselect
+        // (blank legacy, incl. priority/fallback) and the urltest 最低延迟 path.
+        // Hidden for loadbalance (sticky-by-app latency groups and the
+        // leastLoad/random/roundRobin/consistentHash strategies).
+        fun updateProbeTuningUi(
+            legacy: String = DataStore.balancerLegacyStrategy,
+            sticky: Boolean = DataStore.balancerStickyByApp,
+        ) {
+            val latency = DataStore.balancerSelectionMode == BalancerBean.SELECTION_LATENCY
+            val usesLoadBalance = latency && (sticky || (legacy.isNotBlank() && legacy != BalancerBean.STRATEGY_LEAST_PING))
+            probeTimeoutPref?.isVisible = !usesLoadBalance
+            probeConcurrencyPref?.isVisible = !usesLoadBalance
+            // Re-set the providers so the default text follows mode/strategy changes.
+            probeTimeoutPref?.summaryProvider = probeTimeoutSummary
+            probeConcurrencyPref?.summaryProvider = probeConcurrencySummary
+        }
+
         // test4: the .24 traffic-distribution cluster (the "distribute traffic
         // among best configs" switch + load-balance mode/interval) only exists
         // while no .85 strategy is chosen. With a legacy choice the dropdown
@@ -857,6 +954,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
             // legacy keeps it: the autoselect path reads the bean value, and
             // the value itself is never rewritten, so behaviour is unchanged.
             interruptPref?.isVisible = legacy != BalancerBean.STRATEGY_LEAST_PING
+            updateProbeTuningUi(legacy)
         }
 
         fun updateSelectionAndBalanceUi(
@@ -911,6 +1009,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
             applyCategoryVisibility(balanceOn && !isFallback)
             balanceModePref?.isEnabled = balanceOn && !isFallback && noLegacyChoice()
             balanceIntervalPref?.isVisible = balanceOn && !isFallback && balMode != BalancerBean.BALANCE_PER_CONNECTION && noLegacyChoice()
+            updateProbeTuningUi()
         }
 
         // test3: legacy dropdown listener (restored from 4a70a4b5) — a new legacy
@@ -1006,6 +1105,7 @@ class BalancerSettingsActivity : ProfileSettingsActivity<BalancerBean>(R.layout.
                 DataStore.balancerPersistStickyByApp = false
             }
             persistStickyPref?.isEnabled = enabled
+            updateProbeTuningUi(sticky = enabled)
             true
         }
         persistStickyPref?.isEnabled = DataStore.balancerStickyByApp

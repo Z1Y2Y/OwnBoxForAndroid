@@ -41,6 +41,7 @@ type AutoSelectOptions struct {
 	FallbackAutoRevert        *bool                        `json:"fallback_auto_revert,omitempty"`
 	FallbackMaxFails          int                          `json:"fallback_max_fails,omitempty"`
 	ProbeTimeoutMs            int                          `json:"probe_timeout_ms,omitempty"`
+	ProbeConcurrency          int                          `json:"probe_concurrency,omitempty"`
 	StickyByApp               bool                         `json:"sticky_by_app,omitempty"`
 	StickyStorePath           string                       `json:"sticky_store_path,omitempty"`
 	PersistStickyByApp        bool                         `json:"persist_sticky_by_app,omitempty"`
@@ -62,6 +63,7 @@ type normalizedConfig struct {
 	fallbackAutoRevert   bool
 	fallbackMaxFails     int
 	probeTimeout         time.Duration
+	probeConcurrency     int
 	stickyByApp          bool
 }
 
@@ -143,6 +145,14 @@ func (o AutoSelectOptions) normalized() normalizedConfig {
 		pTimeout = time.Duration(clamped) * time.Millisecond
 	}
 
+	// patch 61 (upstream .95 port): per-group probe concurrency. 0/absent keeps
+	// the MyBox default (probeConcurrency = 8); upstream .95 instead follows the
+	// global URL-test concurrency, which MyBox deliberately does not do.
+	pConcurrency := probeConcurrency
+	if o.ProbeConcurrency > 0 {
+		pConcurrency = min(max(o.ProbeConcurrency, minProbeConcurrency), maxProbeConcurrency)
+	}
+
 	return normalizedConfig{
 		url:                  o.URL,
 		cacheKey:             o.CacheKey,
@@ -158,6 +168,7 @@ func (o AutoSelectOptions) normalized() normalizedConfig {
 		fallbackAutoRevert:   fallbackAutoRevert,
 		fallbackMaxFails:     fallbackMaxFails,
 		probeTimeout:         pTimeout,
+		probeConcurrency:     pConcurrency,
 		stickyByApp:          o.StickyByApp,
 	}
 }

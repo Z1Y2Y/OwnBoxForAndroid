@@ -20,7 +20,10 @@ import (
 
 const (
 	probeConcurrency        = 8
+	minProbeConcurrency     = 1
+	maxProbeConcurrency     = 16
 	probeTimeout            = 5 * time.Second
+	retryProbeTimeoutCap    = 2500 * time.Millisecond // patch 61 (.95): quick confirmation pass budget
 	minInterfaceDebounce    = 15 * time.Second
 	minWakeProbeCooldown    = 30 * time.Second
 	recentTrafficBlipWindow = 30 * time.Second
@@ -150,11 +153,25 @@ func (p *prober) allTargets() []string {
 	return append([]string(nil), p.scorer.order...)
 }
 
+func (p *prober) effectiveConcurrency() int {
+	if p != nil && p.cfg.probeConcurrency > 0 {
+		return p.cfg.probeConcurrency
+	}
+	return probeConcurrency
+}
+
+func (p *prober) effectiveProbeTimeout() time.Duration {
+	if p != nil && p.cfg.probeTimeout > 0 {
+		return p.cfg.probeTimeout
+	}
+	return probeTimeout
+}
+
 func (p *prober) startupPhases() ([]string, []string) {
 	if p.scorer == nil {
 		return nil, nil
 	}
-	return p.scorer.startupPhaseSplit(probeConcurrency)
+	return p.scorer.startupPhaseSplit(p.effectiveConcurrency())
 }
 
 func (p *prober) resetCheckScheduleLocked(now time.Time) {
@@ -482,11 +499,7 @@ func (p *prober) defaultProbe(ctx context.Context, tag string) (uint16, error) {
 	if ob == nil {
 		return 0, errors.New("outbound not found")
 	}
-	timeout := p.cfg.probeTimeout
-	if timeout <= 0 {
-		timeout = probeTimeout
-	}
-	return customUrltest.ProbeOutbound(ctx, ob, p.link, timeout)
+	return customUrltest.ProbeOutbound(ctx, ob, p.link, p.effectiveProbeTimeout())
 }
 
 func (p *prober) defaultConnectivityCheck(ctx context.Context) bool {
@@ -638,7 +651,7 @@ func (p *prober) verifyActiveHealth(ctx context.Context, focusTag string) {
 	recordedEarly := make(map[string]bool, len(others)+1)
 	var activeFailureRecorded atomic.Bool
 
-	b, _ := batch.New[probeOutcome](ctx, batch.WithConcurrencyNum[probeOutcome](probeConcurrency))
+	b, _ := batch.New[probeOutcome](ctx, batch.WithConcurrencyNum[probeOutcome](p.effectiveConcurrency()))
 	for _, tag := range others {
 		memberTag := tag
 		b.Go(memberTag, func() (probeOutcome, error) {
@@ -779,7 +792,7 @@ func (p *prober) runProbeBatchLocked(ctx context.Context, targets []string, now 
 	var activeFailureErr error
 	var activeFailureRecorded atomic.Bool
 
-	b, _ := batch.New[probeOutcome](ctx, batch.WithConcurrencyNum[probeOutcome](probeConcurrency))
+	b, _ := batch.New[probeOutcome](ctx, batch.WithConcurrencyNum[probeOutcome](p.effectiveConcurrency()))
 	for _, tag := range uniq {
 		memberTag := tag
 		b.Go(memberTag, func() (probeOutcome, error) {
@@ -854,6 +867,42 @@ func (p *prober) runProbeBatchLocked(ctx context.Context, targets []string, now 
 		return nil
 	}
 
+	// patch 61 (upstream .95): one quick confirmation pass for members that just
+	// failed but were never probed or were available before (possible transient
+	// blip). Members already known to be down are not re-tested in the same round,
+	// and the active member keeps its own blip confirmation above. Skip the pass
+	// when every probe failed and the device itself looks offline.
+	if ctx.Err() == nil {
+		retryIdx := make(map[string]int)
+		var retry []string
+		for i, out := range outcomes {
+			if (out.err == nil && out.delay > 0) || out.tag == activeAtStart {
+				continue
+			}
+			if !p.scorer.shouldRetryFailedMember(out.tag) {
+				continue
+			}
+			retryIdx[out.tag] = i
+			retry = append(retry, out.tag)
+		}
+		if len(retry) > 0 && (successCount > 0 || p.connectivityCheckFn == nil || p.connectivityCheckFn(ctx)) {
+			retried := p.retryFailedMembers(ctx, retry)
+			if p.isClosed() {
+				return nil
+			}
+			if ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil
+			}
+			for tag, out := range retried {
+				outcomes[retryIdx[tag]] = out
+				if out.err == nil && out.delay > 0 {
+					successCount++
+					delays[tag] = out.delay
+				}
+			}
+		}
+	}
+
 	// Outage immunity: when >= 2 targets tested and 100% failed, roll back only when local device/service is paused/offline.
 	if len(outcomes) >= 2 && successCount == 0 {
 		if p.connectivityCheckFn != nil && !p.connectivityCheckFn(ctx) {
@@ -914,6 +963,39 @@ func (p *prober) runProbeBatchLocked(ctx context.Context, targets []string, now 
 		p.onPersistFn()
 	}
 	return delays
+}
+
+// retryFailedMembers runs the patch 61 confirmation pass: bounded workers and a
+// per-attempt budget of min(probe timeout, 2.5 s). Outcomes cut short by the
+// parent context are dropped so the first-pass failure stands.
+func (p *prober) retryFailedMembers(ctx context.Context, tags []string) map[string]probeOutcome {
+	workers := p.effectiveConcurrency()
+	retryWorkers := min(workers, max(4, workers/2))
+	retryTimeout := min(p.effectiveProbeTimeout(), retryProbeTimeoutCap)
+	b, _ := batch.New[probeOutcome](ctx, batch.WithConcurrencyNum[probeOutcome](retryWorkers))
+	for _, tag := range tags {
+		memberTag := tag
+		b.Go(memberTag, func() (probeOutcome, error) {
+			attemptCtx, cancel := context.WithTimeout(ctx, retryTimeout)
+			defer cancel()
+			delay, err := p.probeFn(attemptCtx, memberTag)
+			return probeOutcome{tag: memberTag, delay: delay, err: err}, nil
+		})
+	}
+	resMap, _ := b.WaitAndGetResult()
+	out := make(map[string]probeOutcome, len(resMap))
+	for tag, r := range resMap {
+		if r.Err != nil {
+			continue
+		}
+		v := r.Value
+		if ctx.Err() != nil && v.err != nil &&
+			(errors.Is(v.err, context.Canceled) || errors.Is(v.err, context.DeadlineExceeded)) {
+			continue
+		}
+		out[tag] = v
+	}
+	return out
 }
 
 func (p *prober) recordProbeProgress(tag string, delay uint16, now time.Time) {

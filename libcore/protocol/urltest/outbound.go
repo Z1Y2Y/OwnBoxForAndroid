@@ -39,6 +39,11 @@ type URLTestOptions struct {
 	Tolerance                 *uint16                    `json:"tolerance,omitempty"`
 	IdleTimeout               badoption.Duration         `json:"idle_timeout,omitempty"`
 	InterruptExistConnections bool                       `json:"interrupt_exist_connections,omitempty"`
+	// patch 61 (MyBox extension of upstream .95): per-group probe tuning for the
+	// 最低延迟 (leastPing) urltest path. 0/absent keeps the MyBox defaults
+	// (5 s probe, 6 concurrent); the global URL-test settings are NOT followed.
+	ProbeTimeoutMs   int `json:"probe_timeout_ms,omitempty"`
+	ProbeConcurrency int `json:"probe_concurrency,omitempty"`
 }
 
 // BindOutboundReferences binds plain and parameterized outbound references into a
@@ -91,6 +96,7 @@ type URLTest struct {
 	checkAccess                  sync.Mutex
 	lastInterfaceCheck           atomic.Int64
 	interruptExternalConnections bool
+	probeSettings                ProbeSettings
 }
 
 func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options URLTestOptions) (adapter.Outbound, error) {
@@ -124,6 +130,7 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
 		tolerance:                    tolerance,
 		idleTimeout:                  idleTimeout,
 		interruptExternalConnections: options.InterruptExistConnections,
+		probeSettings:                NewProbeSettings(options.ProbeTimeoutMs, options.ProbeConcurrency),
 	}
 	return outbound, nil
 }
@@ -143,6 +150,7 @@ func (s *URLTest) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		if err != nil {
 			return err
 		}
+		grp.probeSettings = s.probeSettings
 		s.group = grp
 	case adapter.StartStateStarted:
 		s.group.PostStart()
@@ -499,6 +507,7 @@ type URLTestGroup struct {
 	healthMu                     sync.RWMutex
 	healthHints                  map[string]urlTestHealthHint
 	warnedAllUnavailable         atomic.Bool
+	probeSettings                ProbeSettings
 }
 
 type urlTestHealthHint struct {
@@ -1048,7 +1057,7 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
 		g.checking.Store(false)
 	}()
 
-	result, meta := URLTestOutboundsWithMeta(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force)
+	result, meta := URLTestOutboundsWithSettings(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force, g.probeSettings)
 	MergeProbeMeta(&g.metaAccess, &g.probeMeta, meta)
 	g.metaAccess.Lock()
 	g.lastCheckTime = time.Now()
@@ -1073,6 +1082,7 @@ type urlTestBatch struct {
 	access   sync.Mutex
 	result   map[string]uint16
 	meta     map[string]ProbeMeta
+	probe    ProbeSettings
 }
 
 func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, force bool) map[string]uint16 {
@@ -1118,11 +1128,11 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval 
 			}
 			b.checked[tag] = true
 			b.batch.Go(tag, func() (any, error) {
-				testCtx, cancel := context.WithTimeout(b.ctx, 6*time.Second)
+				testCtx, cancel := context.WithTimeout(b.ctx, b.probe.OverallTimeout())
 				defer cancel()
 				testChan := make(chan urlTestResult, 1)
 				go func() {
-					delay, testErr := ProbeOutbound(testCtx, detour, link, 5000*time.Millisecond)
+					delay, testErr := probeOutboundFn(testCtx, detour, link, b.probe.EffectiveTimeout())
 					testChan <- urlTestResult{delay, testErr}
 				}()
 				var testResult urlTestResult

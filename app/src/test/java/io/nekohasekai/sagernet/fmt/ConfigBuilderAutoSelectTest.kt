@@ -728,4 +728,97 @@ class ConfigBuilderAutoSelectTest {
             outbounds,
         )
     }
+
+    // patch 61 (upstream .95 port): per-group probe tuning on autoselect, with
+    // the MyBox defaults kept when unset (no global URL-test follow).
+    @Test
+    fun buildAutoSelectOutboundProbeTuningKeepsMyBoxDefaultsAndAppliesOverrides() {
+        val m1 = socksEntity(1L, "JP 01", status = 1, ping = 40)
+        fun build(bean: BalancerBean) = buildAutoSelectOutbound(
+            balancer = bean,
+            memberEntities = listOf(m1),
+            memberTags = listOf("tag-jp-1"),
+            customTag = "JP",
+        ).asMap()
+
+        val latency = build(BalancerBean().apply {
+            selectionMode = BalancerBean.SELECTION_LATENCY
+            initializeDefaultValues()
+        })
+        assertFalse(latency.containsKey("probe_timeout_ms"))
+        assertFalse(latency.containsKey("probe_concurrency"))
+
+        val fallback = build(BalancerBean().apply {
+            selectionMode = BalancerBean.SELECTION_FALLBACK
+            initializeDefaultValues()
+        })
+        assertEquals(3000, (fallback["probe_timeout_ms"] as Number).toInt())
+        assertFalse(fallback.containsKey("probe_concurrency"))
+
+        val priority = build(BalancerBean().apply {
+            selectionMode = BalancerBean.SELECTION_PRIORITY
+            probeTimeoutSec = 7
+            probeConcurrency = 14
+            initializeDefaultValues()
+        })
+        assertEquals(7000, (priority["probe_timeout_ms"] as Number).toInt())
+        assertEquals(14, (priority["probe_concurrency"] as Number).toInt())
+
+        val fallbackOverride = build(BalancerBean().apply {
+            selectionMode = BalancerBean.SELECTION_FALLBACK
+            probeTimeoutSec = 99
+            probeConcurrency = 99
+            initializeDefaultValues()
+        })
+        assertEquals(15000, (fallbackOverride["probe_timeout_ms"] as Number).toInt())
+        assertEquals(16, (fallbackOverride["probe_concurrency"] as Number).toInt())
+    }
+
+    @Test
+    fun probeTuningFollowsTheStrategyRouting() {
+        fun tuned(legacy: String, sticky: Boolean = false, selectionMode: String = BalancerBean.SELECTION_LATENCY): Map<String, Any?> {
+            val m1 = socksEntity(10L, "SG 01", status = 1, ping = 42)
+            val m2 = socksEntity(11L, "SG 02", status = 1, ping = 88)
+            val balancer = ProxyEntity(
+                id = 2L,
+                groupId = 10L,
+                type = ProxyEntity.TYPE_BALANCER,
+                balancerBean = BalancerBean().apply {
+                    name = "Strategy-Pool"
+                    balancerType = BalancerBean.TYPE_LIST
+                    proxies = mutableListOf(10L, 11L)
+                    this.selectionMode = selectionMode
+                    legacyStrategy = legacy
+                    stickyByApp = sticky
+                    probeTimeoutSec = 4
+                    probeConcurrency = 9
+                    testUrl = "https://cp.cloudflare.com/generate_204"
+                },
+            )
+            val result = assembleChainGraphForTest(
+                root = balancer,
+                entitiesById = mapOf(balancer.id to balancer, m1.id to m1, m2.id to m2),
+            )
+            return result.outbounds.first { it["tag"] == "Strategy-Pool" }
+        }
+
+        val leastPing = tuned(BalancerBean.STRATEGY_LEAST_PING)
+        assertEquals("urltest", leastPing["type"])
+        assertEquals(4000, (leastPing["probe_timeout_ms"] as Number).toInt())
+        assertEquals(9, (leastPing["probe_concurrency"] as Number).toInt())
+
+        val blank = tuned("")
+        assertEquals("autoselect", blank["type"])
+        assertEquals(4000, (blank["probe_timeout_ms"] as Number).toInt())
+        assertEquals(9, (blank["probe_concurrency"] as Number).toInt())
+
+        val roundRobin = tuned(BalancerBean.STRATEGY_ROUND_ROBIN)
+        assertEquals("loadbalance", roundRobin["type"])
+        assertFalse(roundRobin.containsKey("probe_timeout_ms"))
+        assertFalse(roundRobin.containsKey("probe_concurrency"))
+
+        val sticky = tuned(BalancerBean.STRATEGY_LEAST_PING, sticky = true)
+        assertEquals("loadbalance", sticky["type"])
+        assertFalse(sticky.containsKey("probe_timeout_ms"))
+    }
 }

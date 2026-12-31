@@ -199,7 +199,10 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
                 if (checkingNow || pinUpdating) continue
                 val snap = currentSnapshot
                 val countdownHitZero = snap != null && snap.nextCheckSec > 0 && remainingNextCheckSec(snap) <= 0
-                if (tickCount % 3 == 0 || countdownHitZero) {
+                // patch 61 (upstream .95): refresh every second while the core
+                // is checking so "checking…" ends promptly.
+                val coreChecking = snap?.checking == true
+                if (coreChecking || tickCount % 3 == 0 || countdownHitZero) {
                     refreshSnapshot()
                 } else if (snap != null) {
                     renderHeader(snap)

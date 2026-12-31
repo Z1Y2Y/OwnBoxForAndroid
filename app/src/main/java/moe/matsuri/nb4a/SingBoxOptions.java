@@ -4652,6 +4652,10 @@ public class SingBoxOptions {
 
         public Boolean interrupt_exist_connections;
 
+        public Integer probe_timeout_ms;
+
+        public Integer probe_concurrency;
+
     }
 
     public static class Outbound_AutoSelectOptions extends Outbound {
@@ -4685,6 +4689,8 @@ public class SingBoxOptions {
         public Integer fallback_max_fails;
 
         public Integer probe_timeout_ms;
+
+        public Integer probe_concurrency;
 
         public String cache_key;
 

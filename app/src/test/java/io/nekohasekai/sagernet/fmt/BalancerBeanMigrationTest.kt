@@ -402,6 +402,64 @@ class BalancerBeanMigrationTest {
         assertEquals(BalancerBean.COUNTRY_MATCH_IP, bean.countryMatchMode)
     }
 
+    // patch 61: v13 per-group probe tuning; untouched beans stay on the v12 layout.
+    @Test
+    fun `v13 round trip preserves probe tuning and untouched beans keep v12 size`() {
+        val plain = BalancerBean().apply {
+            initializeDefaultValues()
+            legacyStrategy = BalancerBean.STRATEGY_LEAST_PING
+            countryMatchMode = BalancerBean.COUNTRY_MATCH_IP
+        }
+        val plainClone = plain.clone()
+        assertEquals(0, plainClone.probeTimeoutSec)
+        assertEquals(0, plainClone.probeConcurrency)
+        assertEquals(BalancerBean.COUNTRY_MATCH_IP, plainClone.countryMatchMode)
+
+        val tuned = BalancerBean().apply {
+            initializeDefaultValues()
+            legacyStrategy = BalancerBean.STRATEGY_LEAST_PING
+            countryMatchMode = BalancerBean.COUNTRY_MATCH_IP
+            probeTimeoutSec = 7
+            probeConcurrency = 12
+        }
+        val tunedClone = tuned.clone()
+        assertEquals(7, tunedClone.probeTimeoutSec)
+        assertEquals(12, tunedClone.probeConcurrency)
+        assertEquals(BalancerBean.STRATEGY_LEAST_PING, tunedClone.legacyStrategy)
+        assertEquals(BalancerBean.COUNTRY_MATCH_IP, tunedClone.countryMatchMode)
+
+        // v13 appends exactly two ints after the v12 tail.
+        assertEquals(
+            KryoConverters.serialize(plain).size + 8,
+            KryoConverters.serialize(tuned).size,
+        )
+
+        val onlyConcurrency = BalancerBean().apply {
+            initializeDefaultValues()
+            probeConcurrency = 3
+        }.clone()
+        assertEquals(0, onlyConcurrency.probeTimeoutSec)
+        assertEquals(3, onlyConcurrency.probeConcurrency)
+
+        val negative = BalancerBean().apply {
+            probeTimeoutSec = -4
+            probeConcurrency = -2
+            initializeDefaultValues()
+        }
+        assertEquals(0, negative.probeTimeoutSec)
+        assertEquals(0, negative.probeConcurrency)
+    }
+
+    @Test
+    fun `v12 blob leaves probe tuning at defaults`() {
+        val bean = KryoConverters.deserialize(
+            BalancerBean().apply { probeTimeoutSec = 9; probeConcurrency = 9 },
+            buildV10Blob(version = 12, legacyStrategy = BalancerBean.STRATEGY_LEAST_PING),
+        )
+        assertEquals(0, bean.probeTimeoutSec)
+        assertEquals(0, bean.probeConcurrency)
+    }
+
     @Test
     fun `v11 round trip preserves legacy strategy sticky persist and front landing`() {
         val original = BalancerBean().apply {

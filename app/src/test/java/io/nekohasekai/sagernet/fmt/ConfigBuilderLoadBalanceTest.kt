@@ -152,6 +152,56 @@ class ConfigBuilderLoadBalanceTest {
         assertEquals(true, stickyMap["sticky_by_app"])
     }
 
+    // patch 61: per-group probe tuning reaches the urltest (最低延迟) outbound;
+    // unset values emit nothing so libcore keeps 5 s / 6 concurrent.
+    @Test
+    fun urlTestProbeTuningIsEmittedOnlyWhenSetAndClamped() {
+        val members = listOf("n1", "n2")
+        val defaults = buildLeastPingBalancerOutbound(
+            memberTags = members,
+            testUrl = null,
+            intervalSec = 300,
+            toleranceMs = 30,
+            customTag = "lp-group",
+            stickyByApp = false,
+        ).asMap()
+        assertFalse(defaults.containsKey("probe_timeout_ms"))
+        assertFalse(defaults.containsKey("probe_concurrency"))
+
+        val tuned = buildLeastPingBalancerOutbound(
+            memberTags = members,
+            testUrl = null,
+            intervalSec = 300,
+            toleranceMs = 30,
+            customTag = "lp-group",
+            stickyByApp = false,
+            probeTimeoutSec = 3,
+            probeConcurrency = 10,
+        ).asMap()
+        assertEquals("urltest", tuned["type"])
+        assertEquals(3000, (tuned["probe_timeout_ms"] as Number).toInt())
+        assertEquals(10, (tuned["probe_concurrency"] as Number).toInt())
+
+        val clamped = buildUrlTestOutbound(memberTags = members, probeTimeoutSec = 99, probeConcurrency = 99)
+        assertEquals(15000, clamped.probe_timeout_ms)
+        assertEquals(16, clamped.probe_concurrency)
+
+        // Sticky leastPing builds loadbalance, which ignores probe tuning.
+        val sticky = buildLeastPingBalancerOutbound(
+            memberTags = members,
+            testUrl = null,
+            intervalSec = 300,
+            toleranceMs = 30,
+            customTag = "lp-group",
+            stickyByApp = true,
+            probeTimeoutSec = 3,
+            probeConcurrency = 10,
+        ).asMap()
+        assertEquals("loadbalance", sticky["type"])
+        assertFalse(sticky.containsKey("probe_timeout_ms"))
+        assertFalse(sticky.containsKey("probe_concurrency"))
+    }
+
     @Test
     fun buildLoadBalanceOutboundStickyHackEmitsStorePathAndPersistFlags() {
         val members = listOf("n1", "n2")

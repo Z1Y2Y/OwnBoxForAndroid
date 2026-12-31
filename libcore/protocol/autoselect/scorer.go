@@ -226,6 +226,20 @@ func (s *scorer) recordTrafficVerified(tag string, ttfb time.Duration, now time.
 	st.lastCheckedAt = now
 }
 
+// shouldRetryFailedMember (patch 61, upstream .95) reports whether a member that
+// just failed deserves an immediate confirmation probe in the same round: only
+// members never probed yet (cold start) or previously available (a possible
+// transient blip). Members already known to be down are not re-tested twice.
+func (s *scorer) shouldRetryFailedMember(tag string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st := s.members[tag]
+	if st == nil {
+		return true
+	}
+	return st.checkCount == 0 || st.available
+}
+
 func (s *scorer) sampleCounts(tag string) (total, fails int, lastDelay uint16) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

@@ -122,6 +122,9 @@ class BalancerSettingsSafetyContractTest {
             "balancerBalanceMode",
             "balancerBalanceIntervalSec",
             "balancerTestUrl",
+            // patch 61: per-group probe timeout / concurrency (高级设置 → 健康检查与切换)
+            "balancerProbeTimeoutSec",
+            "balancerProbeConcurrency",
             "balancerFrontProxy",
             "balancerLandingProxy",
             "balancerUseFrontProxy",

@@ -175,8 +175,25 @@ func URLTestOutboundsWithMeta(
 	interval time.Duration,
 	force bool,
 ) (map[string]uint16, map[string]ProbeMeta) {
-	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](6))
+	return URLTestOutboundsWithSettings(ctx, outboundManager, history, logger, outbounds, link, interval, force, ProbeSettings{})
+}
+
+// URLTestOutboundsWithSettings is URLTestOutboundsWithMeta with per-group probe
+// tuning (patch 61). Zero settings keep the historical 5 s / 6 concurrent probe.
+func URLTestOutboundsWithSettings(
+	ctx context.Context,
+	outboundManager adapter.OutboundManager,
+	history *urltest.HistoryStorage,
+	logger log.Logger,
+	outbounds []adapter.Outbound,
+	link string,
+	interval time.Duration,
+	force bool,
+	settings ProbeSettings,
+) (map[string]uint16, map[string]ProbeMeta) {
+	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](settings.EffectiveConcurrency()))
 	testBatch := &urlTestBatch{
+		probe:    settings,
 		ctx:      ctx,
 		outbound: outboundManager,
 		history:  history,

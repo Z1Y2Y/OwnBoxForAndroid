@@ -95,6 +95,16 @@ public class BalancerBean extends InternalBean {
     // v9 fallback fields
     public boolean fallbackAutoRevert = true;
     public int fallbackMaxFails = 2;
+    // v13 (patch 61, upstream .95 port + MyBox urltest extension): per-group
+    // probe tuning for autoselect and urltest (最低延迟) groups. 0 = keep the
+    // MyBox default (5 s, fallback 3 s; concurrency 8 autoselect / 6 urltest);
+    // never the global URL-test settings.
+    public static final int PROBE_TIMEOUT_MIN_SEC = 1;
+    public static final int PROBE_TIMEOUT_MAX_SEC = 15;
+    public static final int PROBE_CONCURRENCY_MIN = 1;
+    public static final int PROBE_CONCURRENCY_MAX = 16;
+    public int probeTimeoutSec = 0;
+    public int probeConcurrency = 0;
 
     public static class PriorityTier {
         public long groupId = -1L;
@@ -459,6 +469,8 @@ public class BalancerBean extends InternalBean {
         if (frontProxy == 0L) frontProxy = -1L;
         if (landingProxy == 0L) landingProxy = -1L;
         if (fallbackMaxFails <= 0) fallbackMaxFails = 2;
+        if (probeTimeoutSec < 0) probeTimeoutSec = 0;
+        if (probeConcurrency < 0) probeConcurrency = 0;
     }
 
     @Override
@@ -473,7 +485,10 @@ public class BalancerBean extends InternalBean {
         // existed in the formal (com.ownbox.fork) database, so version>=10
         // keeps MyBox tail semantics; countryMatchMode defaults to SMART
         // for v10/v11 data written by earlier formal builds.
-        output.writeInt(12); // version
+        // v13 (patch 61) is only written when probe tuning is set, so untouched
+        // beans keep the v12 layout that older formal builds read.
+        boolean hasProbeTuning = probeTimeoutSec > 0 || probeConcurrency > 0;
+        output.writeInt(hasProbeTuning ? 13 : 12); // version
         output.writeInt(balancerType);
         output.writeLong(targetGroupId);
         output.writeString(strategy);
@@ -532,11 +547,18 @@ public class BalancerBean extends InternalBean {
         output.writeBoolean(useLandingProxy);
         // v12: upstream countryMatchMode, appended after the MyBox v11 tail.
         output.writeString(normalizeCountryMatchMode(countryMatchMode));
+        if (hasProbeTuning) {
+            // v13: per-group probe timeout (seconds) and concurrency, 0 = default.
+            output.writeInt(Math.max(probeTimeoutSec, 0));
+            output.writeInt(Math.max(probeConcurrency, 0));
+        }
     }
 
     @Override
     public void deserialize(ByteBufferInput input) {
         int version = input.readInt();
+        probeTimeoutSec = 0;
+        probeConcurrency = 0;
         if (version >= 1) {
             balancerType = input.readInt();
             targetGroupId = input.readLong();
@@ -625,6 +647,10 @@ public class BalancerBean extends InternalBean {
                         countryMatchMode = normalizeCountryMatchMode(input.readString());
                     } else {
                         countryMatchMode = COUNTRY_MATCH_SMART;
+                    }
+                    if (version >= 13) {
+                        probeTimeoutSec = Math.max(input.readInt(), 0);
+                        probeConcurrency = Math.max(input.readInt(), 0);
                     }
                 } else {
                     // v8/v9 beans predate the legacy field: no stored choice, so
