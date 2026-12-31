@@ -21,6 +21,14 @@ class AboutUpdateCheckTest {
         assertTrue(AboutFragment.AboutContent.compareVersionNames("v26.12.12.1-preview", "26.12.12") > 0)
     }
 
+    @Test
+    fun myBox27111IsNotOlderThanUpstream2711() {
+        // MyBox 27.1.1.1 (label follows upstream v27.1.1): neither channel may offer an "update".
+        assertTrue(AboutFragment.AboutContent.compareVersionNames("v27.1.1", "27.1.1.1") < 0)
+        assertTrue(AboutFragment.AboutContent.compareVersionNames("v27.1.1-preview", "27.1.1.1") < 0)
+        assertTrue(AboutFragment.AboutContent.compareVersionNames("v26.12.12.97-preview", "27.1.1.1") < 0)
+    }
+
 
     @Test
     fun compareVersionNames_ordersFormalAndPreviewReliably() {
