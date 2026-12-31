@@ -705,23 +705,18 @@ class TrafficLooper
             // Avoid periodic forced GC which causes CPU page faults and prevents deep sleep.
             // When screen is off, suspend polling up to 5 minutes to let SoC enter Doze/C-states;
             // when screen turns on, triggerWakeup() wakes this coroutine immediately.
-            // Patch 53: without the wake lock, a live notification backs off to 15 s
-            // while no traffic flows and the no-notification background tier is 30 s.
-            val performance = performanceModeCached
-            val nextDelay = when {
-                isForegroundUI -> baseDelayMs
-                !isInteractive -> if (performance) 60000L else 300000L
-                data.notification?.listenPostSpeed == true -> when {
-                    performance -> 3000L
-                    wakeLockEnabled || lastActiveTraffic -> 6000L
-                    else -> 15000L
-                }
-                else -> when {
-                    performance -> 5000L
-                    wakeLockEnabled -> 15000L
-                    else -> 30000L
-                }
-            }
+            // Patch 53: with a live notification the background poll is 2 s while traffic
+            // flows and 6 s when idle; the no-notification background tier is 30 s without
+            // the wake lock (15 s with it).
+            val nextDelay = TrafficLoopDelayPolicy.nextDelayMs(
+                baseDelayMs = baseDelayMs,
+                isForegroundUI = isForegroundUI,
+                isInteractive = isInteractive,
+                listenPostSpeed = data.notification?.listenPostSpeed == true,
+                performancePriorityMode = performanceModeCached,
+                wakeLockEnabled = wakeLockEnabled,
+                lastActiveTraffic = lastActiveTraffic,
+            )
             lastDelayMs = nextDelay
             withTimeoutOrNull(nextDelay) {
                 val deferred = CompletableDeferred<Unit>().also { wakeupSignal = it }
