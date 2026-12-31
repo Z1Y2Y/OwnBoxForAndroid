@@ -11,7 +11,7 @@
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
 - 正式版当前状态：**27.1.1.1 / 2707**（2027-01-01，只改版本标签，代码与 26.12.12.7 / 2706 同版重编 `b269d4a5` 完全相同；
   以后标签为 **27.1.1.x**；nb4a VERSION_NAME / PRE_VERSION_NAME 27.1.1.1、VERSION_CODE 644、LATEST_RELEASE_VERSION 27.1.1，
-  靠 `-PoverrideVersionCode=2707`），formal `e3efac4a` + workflow `4db39a95`。**底包仍冻结在 v26.12.12（`2febdba1`）**；
+  靠 `-PoverrideVersionCode=2707`），formal `e3efac4a` + workflow `4db39a95`，CI run 53000901789 成功，APK `MyBox-27.1.1.1-arm64-v8a`（26,607,857 字节，sha256 1d243db1…，未真机测试）。**底包仍冻结在 v26.12.12（`2febdba1`）**；
   上游评估到 **v27.1.1（`ee186074`）**＝ .97-preview + 文档/发布 CI/贡献者，无新功能代码；上游内置指南模块（`guides.xml`、
   `DocsCatalog` 重写）有意不取。补丁 62 块不变。
 - 上一状态：**26.12.12.7 / 2706**（nb4a VERSION_NAME 26.12.12.7、VERSION_CODE 643，靠

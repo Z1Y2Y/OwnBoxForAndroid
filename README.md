@@ -277,7 +277,8 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
 - **底包仍冻结在 v26.12.12（`2febdba1`）**，不换底包。
 - **上游评估到 v27.1.1（`ee186074`，code 730，sing-box beta.6）**：相对 v26.12.12.97-preview 只多文档/发布 CI/贡献者名单，没有新的功能代码（.97 已评估）。上游的内置指南模块（`guides.xml`、`DocsCatalog` 重写）**有意不取**。
 - formal：`e3efac4a`（nb4a + 单测）+ `4db39a95`（workflow 期望 27.1.1.1 / 2707），叠在 `b269d4a5` 之上（快进，不改写历史）。
-- CI 与 APK 校验结果见下一次提交补录。
+- **CI**：Formal Artifact Only run **53000901789**（head `4db39a95`）一次通过：LibCore 因 nb4a 变更缓存未命中、重新编译通过（含 sing-box 补丁回归与 libcore Go 测试）、`app:testPreviewDebugUnitTest` BUILD SUCCESSFUL 2m 10s、`app:assemblePreviewRelease` BUILD SUCCESSFUL 2m 29s、签名/身份/ABI 自检全过（versionName 27.1.1.1、versionCode 2707、signer `a9094d2fa0f54b4f35bbf9e86feb7a9a419b832894b21ef45bdcaff7838616bf`、arm64-v8a）。
+- **APK**：artifact `MyBox-27.1.1.1-arm64-v8a`（id `18344054014`，到期 `2027-01-08 00:48 CST`），**26,607,857 字节**，SHA256 `1d243db177e650cf2109a244986d7639350543af2ce524323e63fb31f6970248`（与 CI 的 sha256sums.txt 一致）；只有 `lib/arm64-v8a/libgojni.so`；DEX 里已无 `26.12.1.71-preview`，含 `27.1.1.1`。未真机测试（代码与 26.12.12.7 / 2706 相同）。
 
 ## 26.12.12.7 / 2706 同版重编（2026-12-31 晚，不改版本号）：亮屏后台通知栏测速轮询 有流量 2 s / 无流量 6 s（补丁 53 修订）
 
