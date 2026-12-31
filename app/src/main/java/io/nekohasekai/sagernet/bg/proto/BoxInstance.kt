@@ -256,6 +256,9 @@ abstract class BoxInstance(
         )
         try {
             box.start()
+            // 补丁 60（上游 .89）：选择器模式下内核会优先用 cache.db 里上次的节点，
+            // 启动后立刻同步到当前选中节点，使内核、主节点提醒（补丁 56）与界面一致。
+            syncInitialSelectorSelection()
             // PersistentKeepalive sends the first handshake on device.Up(). Wait for the
             // loopback UDP mapping to be listening or the first packet is lost until retry.
             amneziaWGAdapters.values.forEach { it.launch() }
@@ -384,4 +387,21 @@ abstract class BoxInstance(
         }.awaitAll()
     }
 
+    private fun syncInitialSelectorSelection() {
+        val expectedTag = resolveInitialSelectorTag(config, profile.id) ?: return
+        val synced = runCatching { box.selectOutbound(expectedTag) }
+            .onFailure {
+                Logs.w("Initial selector sync threw for profileId=${profile.id} tag=$expectedTag: ${it.readableMessage}")
+            }
+            .getOrDefault(false)
+        if (!synced) {
+            Logs.w("Initial selector sync failed for profileId=${profile.id} tag=$expectedTag")
+        }
+    }
+
+}
+
+internal fun resolveInitialSelectorTag(config: ConfigBuildResult, profileId: Long): String? {
+    if (config.selectorGroupId < 0L) return null
+    return config.profileTagMap[profileId]?.takeIf { it.isNotBlank() }
 }

@@ -472,7 +472,9 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
                     return@runOnDefaultDispatcher
                 }
 
-                if (data.proxy?.profile?.id == id && DataStore.currentProfile == id && DataStore.selectedProxy == id) {
+                // 补丁 60（上游 .89）：启动同步回调到当前节点时直接返回，
+                // 不在连接过程中把用户刚点的新节点（DataStore.selectedProxy）改回去。
+                if (data.proxy?.profile?.id == id) {
                     return@runOnDefaultDispatcher
                 }
                 // traffic & title
