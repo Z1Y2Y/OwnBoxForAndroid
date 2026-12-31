@@ -701,5 +701,7 @@
     <string name="settings_search_results">Результаты (%1$d)</string>
     <string name="settings_search_empty">Подходящих настроек нет</string>
     <string name="settings_search_retry">Попробуйте другое слово</string>
+    <string name="enable_traffic_charts">Графики трафика</string>
+    <string name="enable_traffic_charts_summary">Показывать «Графики трафика» в боковом меню и вести статистику и графики в реальном времени; при отключении запись останавливается и пункт скрывается (скорость в уведомлении сохраняется).</string>
 </resources>
 

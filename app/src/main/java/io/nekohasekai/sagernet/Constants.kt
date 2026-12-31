@@ -235,6 +235,7 @@ object Key {
     const val APP_TLS_VERSION = "appTLSVersion"
     const val ENABLE_CLASH_API = "enableClashAPI"
     const val ENABLE_CONNECTIONS_MONITOR = "enableConnectionsMonitor"
+    const val TRAFFIC_HISTORY = "trafficHistoryEnabled"
 
     const val ENABLE_TLS_FRAGMENT = "enableTLSFragment"
 
@@ -289,6 +290,9 @@ object Action {
     const val SERVICE = "io.nekohasekai.sagernet.SERVICE"
     const val CLOSE = "io.nekohasekai.sagernet.CLOSE"
     const val RELOAD = "io.nekohasekai.sagernet.RELOAD"
+    // 补丁 57：「启用流量图表」开关，热切换 :bg 里的流量历史记录（不重连）
+    const val SWITCH_TRAFFIC_HISTORY = "io.nekohasekai.sagernet.SWITCH_TRAFFIC_HISTORY"
+    const val EXTRA_ENABLED = "enabled"
     const val RESTART = "io.nekohasekai.sagernet.RESTART"
 
     // const val SWITCH_WAKE_LOCK = "io.nekohasekai.sagernet.SWITCH_WAKELOCK"

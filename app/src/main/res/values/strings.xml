@@ -2480,4 +2480,6 @@
     <string name="settings_search_results">Results (%1$d)</string>
     <string name="settings_search_empty">No matching settings</string>
     <string name="settings_search_retry">Try another keyword</string>
+    <string name="enable_traffic_charts">Enable Traffic Charts</string>
+    <string name="enable_traffic_charts_summary">Show Traffic Charts in the sidebar and record traffic statistics and live graphs; turn off to stop recording immediately and hide the sidebar entry (notification speed, per-node traffic and node checks are unaffected)</string>
 </resources>

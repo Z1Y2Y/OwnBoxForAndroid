@@ -48,6 +48,18 @@ class TrafficLooper
         performanceModeCached = enabled
     }
 
+    // 补丁 57：「启用流量图表」。关闭时只停流量历史（统计/实时图表），
+    // 节点计数、路由/主节点健康输入、活动出站跟踪与通知网速照常。
+    private val historyGate = TrafficHistoryGate(DataStore.trafficHistoryEnabled)
+    val recordHistory: Boolean
+        get() = historyGate.enabled
+
+    fun updateTrafficHistoryEnabled(enabled: Boolean) {
+        if (!historyGate.setEnabled(enabled)) return
+        if (!enabled) LiveStatsRecorder.clear()
+        triggerWakeup()
+    }
+
     suspend fun postLastSnapshotSpeed() {
         val speed = lastSpeedSnapshot ?: return
         data.notification?.apply {
@@ -88,7 +100,7 @@ class TrafficLooper
                 Logs.w("TrafficLooper stop timed out waiting for loop job")
             }
         }
-        runCatching {
+        if (recordHistory) runCatching {
             if (data.proxy?.isInitialized() == true) {
                 data.proxy?.box?.drainAppTrafficDeltaJSON()?.let { json ->
                     TrafficStatsRecorder.recordAppDeltasJson(json)
@@ -103,7 +115,11 @@ class TrafficLooper
                 Logs.w("TrafficLooper stop timed out flushing traffic stats")
             }
         }
-        LiveStatsRecorder.stopped(restart = data.isRestarting)
+        if (recordHistory) {
+            LiveStatsRecorder.stopped(restart = data.isRestarting)
+        } else {
+            LiveStatsRecorder.clear()
+        }
         // finally traffic post
         if (!DataStore.profileTrafficStatistics) return
         val postCompleted = withTimeoutOrNull(2000L) {
@@ -150,11 +166,16 @@ class TrafficLooper
     }
 
     fun start() {
-        val startName = data.proxy?.profile?.let { prof ->
-            ActiveOutboundTracker.getActiveLeafNodeDisplay(prof) ?: prof.displayName()
-        }.orEmpty()
-        LiveStatsRecorder.started(startName)
-        TrafficStatsRecorder.onSessionStart()
+        if (recordHistory) {
+            val startName = data.proxy?.profile?.let { prof ->
+                ActiveOutboundTracker.getActiveLeafNodeDisplay(prof) ?: prof.displayName()
+            }.orEmpty()
+            LiveStatsRecorder.started(startName)
+            TrafficStatsRecorder.onSessionStart()
+        } else {
+            TrafficStatsRecorder.clearSession()
+            LiveStatsRecorder.clear()
+        }
         job = sc.launch { loop() }
     }
 
@@ -219,7 +240,7 @@ class TrafficLooper
             idMap[memberId]?.ignore = false
         }
 
-        if (wasSwitch) {
+        if (wasSwitch && recordHistory) {
             fun resolveDisplay(targetId: Long): String =
                 currentConfig?.trafficMap?.values?.asSequence()
                     ?.flatten()
@@ -279,6 +300,28 @@ class TrafficLooper
                 }
             }
         }
+    }
+
+    // 补丁 57：节点本会话流量（策略组父项扣掉组员，避免重复计入），给统计与重新开启时对齐基线共用
+    private fun historyTargetsOf(
+        id: Long,
+        item: TrafficUpdater.TrafficLooperData,
+        balancerMemberMap: Map<Long, List<Long>>,
+        balancerParentIds: Set<Long>,
+    ): Pair<Long, Long> {
+        val curRx = (item.rx - item.rxBase).coerceAtLeast(0L)
+        val curTx = (item.tx - item.txBase).coerceAtLeast(0L)
+        if (id !in balancerParentIds) return curRx to curTx
+        var membersCurRx = 0L
+        var membersCurTx = 0L
+        for (mId in balancerMemberMap[id].orEmpty()) {
+            if (mId != id && mId !in balancerParentIds) {
+                val mItem = idMap[mId] ?: continue
+                membersCurRx += (mItem.rx - mItem.rxBase).coerceAtLeast(0L)
+                membersCurTx += (mItem.tx - mItem.txBase).coerceAtLeast(0L)
+            }
+        }
+        return (curRx - membersCurRx).coerceAtLeast(0L) to (curTx - membersCurTx).coerceAtLeast(0L)
     }
 
     private suspend fun loop() {
@@ -446,9 +489,47 @@ class TrafficLooper
                 val hasActiveRate = mainRxRate > 0L || mainTxRate > 0L ||
                     itemBypass.rxRate > 0L || itemBypass.txRate > 0L
                 lastActiveTraffic = hasActiveRate || hasAnyByteDelta
+
+                // 补丁 57：流量历史开关。CLEAR = 刚关闭：先把开启期间的增量落库再清会话；
+                // REBASELINE = 刚重新开启：基线对齐到当前值，关闭期间的流量不补记。
+                val historyTick = historyGate.beginTick()
+                if (historyTick == TrafficHistoryGate.Tick.CLEAR) {
+                    runCatching { proxy.box.drainAppTrafficDeltaJSON() }.getOrNull()?.let { json ->
+                        TrafficStatsRecorder.recordAppDeltasJson(json)
+                    }
+                    runCatching { proxy.box.consumeToolboxTrafficDeltasJSON() }.getOrNull()?.let { json ->
+                        TrafficStatsRecorder.recordToolboxDeltasJson(json)
+                    }
+                    runCatching { TrafficStatsRecorder.flushToDb(force = true) }
+                    TrafficStatsRecorder.clearSession()
+                    LiveStatsRecorder.clear()
+                    prevProfileBytes.clear()
+                    profileMetaCache.clear()
+                } else if (historyTick == TrafficHistoryGate.Tick.REBASELINE) {
+                    prevMainRx = mainRx
+                    prevMainTx = mainTx
+                    prevBypassRx = itemBypass.rx
+                    prevBypassTx = itemBypass.tx
+                    prevProfileBytes.clear()
+                    profileMetaCache.clear()
+                    val rebaselineParentIds = balancerMemberMap.keys
+                    idMap.forEach { (id, item) ->
+                        if (id > 0L) {
+                            prevProfileBytes[id] = historyTargetsOf(id, item, balancerMemberMap, rebaselineParentIds)
+                        }
+                    }
+                    runCatching { proxy.box.drainAppTrafficDeltaJSON() }
+                    runCatching { proxy.box.consumeToolboxTrafficDeltasJSON() }
+                    lastAppDrainMs = now
+                    TrafficStatsRecorder.onSessionStart()
+                    LiveStatsRecorder.started(
+                        ActiveOutboundTracker.getActiveLeafNodeDisplay(proxy.profile) ?: proxy.profile.displayName()
+                    )
+                }
+                val historyActive = historyTick == TrafficHistoryGate.Tick.ON
                 // Patch 53: skip the core memory/connection queries for the live
                 // chart while the screen is off and nothing is flowing.
-                if (isInteractive || isForegroundUI || lastActiveTraffic) {
+                if (historyActive && (isInteractive || isForegroundUI || lastActiveTraffic)) {
                     LiveStatsRecorder.record(
                         proxyDown = mainRxRate,
                         proxyUp = mainTxRate,
@@ -458,92 +539,75 @@ class TrafficLooper
                     )
                 }
 
-                val dProxyRx = if (mainRx >= prevMainRx) mainRx - prevMainRx else 0L
-                val dProxyTx = if (mainTx >= prevMainTx) mainTx - prevMainTx else 0L
-                prevMainRx = mainRx
-                prevMainTx = mainTx
+                if (historyActive) {
+                    val dProxyRx = if (mainRx >= prevMainRx) mainRx - prevMainRx else 0L
+                    val dProxyTx = if (mainTx >= prevMainTx) mainTx - prevMainTx else 0L
+                    prevMainRx = mainRx
+                    prevMainTx = mainTx
 
-                val curBypassRx = itemBypass.rx
-                val curBypassTx = itemBypass.tx
-                val dDirectRx = if (curBypassRx >= prevBypassRx) curBypassRx - prevBypassRx else 0L
-                val dDirectTx = if (curBypassTx >= prevBypassTx) curBypassTx - prevBypassTx else 0L
-                prevBypassRx = curBypassRx
-                prevBypassTx = curBypassTx
+                    val curBypassRx = itemBypass.rx
+                    val curBypassTx = itemBypass.tx
+                    val dDirectRx = if (curBypassRx >= prevBypassRx) curBypassRx - prevBypassRx else 0L
+                    val dDirectTx = if (curBypassTx >= prevBypassTx) curBypassTx - prevBypassTx else 0L
+                    prevBypassRx = curBypassRx
+                    prevBypassTx = curBypassTx
 
-                TrafficStatsRecorder.recordTrafficDelta(dProxyRx, dProxyTx, dDirectRx, dDirectTx)
+                    TrafficStatsRecorder.recordTrafficDelta(dProxyRx, dProxyTx, dDirectRx, dDirectTx)
 
-                val balancerParentIds = balancerMemberMap.keys
-                val memberParentName = HashMap<Long, String>()
-                balancerMemberMap.forEach { (bId, mIds) ->
-                    val parentName = currentConfig.trafficMap.values.asSequence()
-                        .flatten()
-                        .firstOrNull { it.id == bId }
-                        ?.displayName()
-                        .orEmpty()
-                    if (parentName.isNotBlank()) {
-                        for (mId in mIds) {
-                            if (mId != bId && mId !in balancerParentIds) {
-                                memberParentName[mId] = parentName
-                            }
-                        }
-                    }
-                }
-
-                idMap.forEach { (id, item) ->
-                    if (id > 0L) {
-                        val curRx = (item.rx - item.rxBase).coerceAtLeast(0L)
-                        val curTx = (item.tx - item.txBase).coerceAtLeast(0L)
-                        val targetRx: Long
-                        val targetTx: Long
-                        if (id in balancerParentIds) {
-                            var membersCurRx = 0L
-                            var membersCurTx = 0L
-                            for (mId in balancerMemberMap[id].orEmpty()) {
-                                if (mId != id && mId !in balancerParentIds) {
-                                    val mItem = idMap[mId] ?: continue
-                                    membersCurRx += (mItem.rx - mItem.rxBase).coerceAtLeast(0L)
-                                    membersCurTx += (mItem.tx - mItem.txBase).coerceAtLeast(0L)
+                    val balancerParentIds = balancerMemberMap.keys
+                    val memberParentName = HashMap<Long, String>()
+                    balancerMemberMap.forEach { (bId, mIds) ->
+                        val parentName = currentConfig.trafficMap.values.asSequence()
+                            .flatten()
+                            .firstOrNull { it.id == bId }
+                            ?.displayName()
+                            .orEmpty()
+                        if (parentName.isNotBlank()) {
+                            for (mId in mIds) {
+                                if (mId != bId && mId !in balancerParentIds) {
+                                    memberParentName[mId] = parentName
                                 }
                             }
-                            targetRx = (curRx - membersCurRx).coerceAtLeast(0L)
-                            targetTx = (curTx - membersCurTx).coerceAtLeast(0L)
-                        } else {
-                            targetRx = curRx
-                            targetTx = curTx
-                        }
-                        val prev = prevProfileBytes[id]
-                        val dRx = if (prev == null) targetRx else if (targetRx >= prev.first) targetRx - prev.first else 0L
-                        val dTx = if (prev == null) targetTx else if (targetTx >= prev.second) targetTx - prev.second else 0L
-                        prevProfileBytes[id] = targetRx to targetTx
-                        if (dRx > 0L || dTx > 0L) {
-                            val meta = profileMetaCache.getOrPut(id) {
-                                val cachedEnt = currentConfig.trafficMap.values.asSequence()
-                                    .flatten()
-                                    .firstOrNull { it.id == id }
-                                    ?: SagerDatabase.proxyDao.getById(id)
-                                val baseType = cachedEnt?.displayType().orEmpty()
-                                val parentName = memberParentName[id]
-                                val displayTypeWithParent = when {
-                                    !parentName.isNullOrBlank() && baseType.isNotBlank() -> "$baseType · $parentName"
-                                    !parentName.isNullOrBlank() -> parentName
-                                    else -> baseType
-                                }
-                                cachedEnt?.displayName().orEmpty() to displayTypeWithParent
-                            }
-                            TrafficStatsRecorder.recordProfileDelta(id, meta.first, meta.second, dRx, dTx)
                         }
                     }
-                }
 
-                if (now - lastAppDrainMs >= appDrainIntervalMs) {
-                    lastAppDrainMs = now
-                    runCatching {
-                        proxy.box.drainAppTrafficDeltaJSON()
-                    }.getOrNull()?.let { json ->
-                        TrafficStatsRecorder.recordAppDeltasJson(json)
+                    idMap.forEach { (id, item) ->
+                        if (id > 0L) {
+                            val (targetRx, targetTx) = historyTargetsOf(id, item, balancerMemberMap, balancerParentIds)
+                            val prev = prevProfileBytes[id]
+                            val dRx = if (prev == null) targetRx else if (targetRx >= prev.first) targetRx - prev.first else 0L
+                            val dTx = if (prev == null) targetTx else if (targetTx >= prev.second) targetTx - prev.second else 0L
+                            prevProfileBytes[id] = targetRx to targetTx
+                            if (dRx > 0L || dTx > 0L) {
+                                val meta = profileMetaCache.getOrPut(id) {
+                                    val cachedEnt = currentConfig.trafficMap.values.asSequence()
+                                        .flatten()
+                                        .firstOrNull { it.id == id }
+                                        ?: SagerDatabase.proxyDao.getById(id)
+                                    val baseType = cachedEnt?.displayType().orEmpty()
+                                    val parentName = memberParentName[id]
+                                    val displayTypeWithParent = when {
+                                        !parentName.isNullOrBlank() && baseType.isNotBlank() -> "$baseType · $parentName"
+                                        !parentName.isNullOrBlank() -> parentName
+                                        else -> baseType
+                                    }
+                                    cachedEnt?.displayName().orEmpty() to displayTypeWithParent
+                                }
+                                TrafficStatsRecorder.recordProfileDelta(id, meta.first, meta.second, dRx, dTx)
+                            }
+                        }
                     }
-                }
-                TrafficStatsRecorder.flushToDb(force = false, intervalMs = statsFlushIntervalMs)
+
+                    if (now - lastAppDrainMs >= appDrainIntervalMs) {
+                        lastAppDrainMs = now
+                        runCatching {
+                            proxy.box.drainAppTrafficDeltaJSON()
+                        }.getOrNull()?.let { json ->
+                            TrafficStatsRecorder.recordAppDeltasJson(json)
+                        }
+                    }
+                    TrafficStatsRecorder.flushToDb(force = false, intervalMs = statsFlushIntervalMs)
+                } // 补丁 57：historyActive
 
                 if (profileTrafficStatistics && now - lastFlushTime >= profileFlushIntervalMs) {
                     lastFlushTime = now
@@ -564,16 +628,11 @@ class TrafficLooper
                         }
                     }
                 }
-                // 真正在跑流量的节点
-                val transmittingIds = arrayListOf<Long>()
-                // 补丁 34：各节点累计收发字节，给路由节点健康做纯内存的“有 tx 没 rx”判断（不额外唤醒）
-                val routeTrafficTotals = HashMap<Long, LongArray>(idMap.size)
-                idMap.forEach { (id, item) ->
-                    if (id > 0L) {
-                        if (item.hasTrafficDelta) transmittingIds.add(id)
-                        routeTrafficTotals[id] = longArrayOf(item.tx, item.rx)
-                    }
-                }
+                // 真正在跑流量的节点 + 补丁 34 路由节点健康的各节点累计收发字节；
+                // 补丁 57：与流量图表开关无关，每轮都生成
+                val healthInputs = TrafficLoopHealthInputs.build(idMap)
+                val transmittingIds = healthInputs.transmittingIds
+                val routeTrafficTotals = healthInputs.routeTrafficTotals
                 val loopSnapshot = LoopSnapshot(
                     speed = SpeedDisplayData(
                         mainTxRate,
@@ -607,7 +666,9 @@ class TrafficLooper
                     LandingIpManager.clearCache()
                     val leafName = ActiveOutboundTracker.getActiveLeafNodeDisplay(proxy.profile)
                         ?: proxy.profile.displayName()
-                    if (prevLeafId <= 0L && proxy.profile.type == ProxyEntity.TYPE_BALANCER) {
+                    if (!historyActive) {
+                        // 补丁 57：流量图表关闭，不记切换标记
+                    } else if (prevLeafId <= 0L && proxy.profile.type == ProxyEntity.TYPE_BALANCER) {
                         LiveStatsRecorder.updateCurrentLeafOnInit(proxy.profile.displayName(), leafName)
                     } else {
                         LiveStatsRecorder.switched(toName = leafName, fromName = prevLeafName)

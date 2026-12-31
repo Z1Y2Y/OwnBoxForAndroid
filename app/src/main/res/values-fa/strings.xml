@@ -704,5 +704,7 @@
     <string name="settings_search_results">نتایج (%1$d)</string>
     <string name="settings_search_empty">تنظیمی پیدا نشد</string>
     <string name="settings_search_retry">کلیدواژه دیگری را امتحان کنید</string>
+    <string name="enable_traffic_charts">فعال‌سازی نمودار ترافیک</string>
+    <string name="enable_traffic_charts_summary">«نمودار ترافیک» را در منوی کناری نمایش می‌دهد و آمار و نمودار زندهٔ ترافیک را ثبت می‌کند؛ با خاموش کردن، ثبت آمار متوقف و ورودی منو پنهان می‌شود (سرعت لحظه‌ای در اعلان حفظ می‌شود).</string>
 </resources>
 

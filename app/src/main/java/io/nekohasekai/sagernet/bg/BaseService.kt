@@ -141,6 +141,19 @@ class BaseService {
                     }
                 }
 
+                Action.SWITCH_TRAFFIC_HISTORY -> {
+                    // 补丁 57：只启停流量历史（统计/实时图表）。节点计数、路由/主节点健康、
+                    // 活动出站跟踪与通知网速都在 TrafficLooper 里照常运行。
+                    val enabled = intent.getBooleanExtra(Action.EXTRA_ENABLED, DataStore.trafficHistoryEnabled)
+                    Logs.i("BaseService: SWITCH_TRAFFIC_HISTORY received, enabled=$enabled")
+                    val looper = proxy?.looper
+                    if (looper != null) {
+                        looper.updateTrafficHistoryEnabled(enabled)
+                    } else if (!enabled) {
+                        LiveStatsRecorder.clear()
+                    }
+                }
+
                 Action.SWITCH_PERFORMANCE_MODE -> {
                     val enabled = DataStore.performancePriorityMode
                     Logs.i("BaseService: SWITCH_PERFORMANCE_MODE received, enabled=$enabled")
@@ -674,6 +687,8 @@ class BaseService {
         private fun drainActiveBoxAppTraffic() {
             val currentData = data ?: return
             if (currentData.state != State.Connected) return
+            // 补丁 57：关闭流量图表时不取核心的应用/工具箱流量增量
+            if (currentData.proxy?.looper?.recordHistory == false) return
             currentData.proxy?.box?.let { box ->
                 runCatching { box.drainAppTrafficDeltaJSON() }.getOrNull()?.let { json ->
                     TrafficStatsRecorder.recordAppDeltasJson(json)
@@ -690,6 +705,7 @@ class BaseService {
         }
 
         override fun flushTrafficStats() {
+            if (data?.proxy?.looper?.recordHistory == false) return
             drainActiveBoxAppTraffic()
             TrafficStatsRecorder.flushToDb(force = true)
         }
@@ -1365,6 +1381,7 @@ class BaseService {
                     }
                     addAction(Action.RESET_UPSTREAM_CONNECTIONS)
                     addAction(Action.SWITCH_PERFORMANCE_MODE)
+                    addAction(Action.SWITCH_TRAFFIC_HISTORY)
                     addAction(Intent.ACTION_SCREEN_ON)
                     addAction(Intent.ACTION_SCREEN_OFF)
                     addAction(Intent.ACTION_USER_PRESENT)

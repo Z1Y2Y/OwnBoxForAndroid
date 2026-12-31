@@ -74,7 +74,7 @@ object LiveStatsRecorder {
 
     private class Marker(val t: Long, val kind: Int, val text: String)
 
-    private val session = Random.nextLong(1L, Long.MAX_VALUE)
+    private var session = Random.nextLong(1L, Long.MAX_VALUE)
     private val series = LiveSeries(CAPACITY, LiveStatsBatch.FIELDS)
     private val point = FloatArray(LiveStatsBatch.FIELDS)
     private val markers = ArrayList<Marker>()
@@ -84,6 +84,26 @@ object LiveStatsRecorder {
     private var lastCpuMs = 0L
     private var restartedAt = 0L
     private var currentNodeName = ""
+
+    /**
+     * 补丁 57：关闭「启用流量图表」时清空实时图表。换一个 session，
+     * 让已打开的图表页按新会话整段重取，而不是接着旧序号。
+     */
+    @Synchronized
+    fun clear() {
+        series.clear()
+        markers.clear()
+        serial = 0L
+        lastTick = 0L
+        lastCpuMs = 0L
+        restartedAt = 0L
+        currentNodeName = ""
+        var next = Random.nextLong(1L, Long.MAX_VALUE)
+        if (next == session) {
+            next = if (session == Long.MAX_VALUE - 1L) 1L else session + 1L
+        }
+        session = next
+    }
 
     /** Record one tick of the running core; rates are in bytes/sec. */
     @Synchronized

@@ -585,8 +585,13 @@ class MainActivity : ThemedActivity(),
         }
     }
 
-    fun refreshNavMenu(clashApi: Boolean = DataStore.enableClashAPI) {
+    fun refreshNavMenu(
+        clashApi: Boolean = DataStore.enableClashAPI,
+        trafficCharts: Boolean = DataStore.trafficHistoryEnabled,
+    ) {
         navigation.menu.findItem(R.id.nav_dashboard)?.isVisible = clashApi
+        // 补丁 57：关闭「启用流量图表」时隐藏侧栏「流量图表」入口
+        navigation.menu.findItem(R.id.nav_live_graphs)?.isVisible = trafficCharts
         rebuildDrawerItems()
     }
 
@@ -1497,7 +1502,15 @@ class MainActivity : ThemedActivity(),
             }
             R.id.nav_tools -> displayFragment(ToolsFragment())
             R.id.nav_logcat -> displayFragment(LogcatFragment())
-            R.id.nav_live_graphs -> displayFragment(LiveGraphsFragment())
+            R.id.nav_live_graphs -> {
+                // 补丁 57：流量图表已关闭（入口已隐藏）时不打开空页面，转到设置
+                if (!DataStore.trafficHistoryEnabled) {
+                    displayFragment(SettingsFragment())
+                    setCheckedItem(R.id.nav_settings)
+                    return true
+                }
+                displayFragment(LiveGraphsFragment())
+            }
             R.id.nav_docs -> displayFragment(DocsFragment())
 
             R.id.nav_about -> displayFragment(AboutFragment())
@@ -1800,8 +1813,8 @@ class MainActivity : ThemedActivity(),
             if (isDestroyed || isFinishing) return@runOnMainDispatcher
             when (key) {
                 Key.SERVICE_MODE -> onBinderDied()
-                Key.ENABLE_CLASH_API, Key.ENABLE_CONNECTIONS_MONITOR -> {
-                    refreshNavMenu(DataStore.enableClashAPI)
+                Key.ENABLE_CLASH_API, Key.ENABLE_CONNECTIONS_MONITOR, Key.TRAFFIC_HISTORY -> {
+                    refreshNavMenu(DataStore.enableClashAPI, DataStore.trafficHistoryEnabled)
                 }
                 Key.PROFILE_ID -> {
                     runOnDefaultDispatcher {

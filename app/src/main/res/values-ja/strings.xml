@@ -642,5 +642,7 @@
     <string name="settings_search_results">検索結果（%1$d）</string>
     <string name="settings_search_empty">一致する設定がありません</string>
     <string name="settings_search_retry">別のキーワードをお試しください</string>
+    <string name="enable_traffic_charts">トラフィックグラフを有効化</string>
+    <string name="enable_traffic_charts_summary">サイドバーに「トラフィックグラフ」を表示し、通信量統計とリアルタイムグラフを記録します。オフにすると記録を停止してサイドバーから非表示にします（通知バーのリアルタイム速度には影響しません）。</string>
 </resources>
 

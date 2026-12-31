@@ -377,4 +377,6 @@
     <string name="settings_search_results">搜尋結果（%1$d）</string>
     <string name="settings_search_empty">找不到相關設定</string>
     <string name="settings_search_retry">試試其他關鍵字</string>
+    <string name="enable_traffic_charts">啟用流量圖表</string>
+    <string name="enable_traffic_charts_summary">開啟後在左側邊欄顯示「流量圖表」並記錄流量統計與即時圖表；關閉後立即停止統計並隱藏入口（不影響通知列即時網速、節點流量與節點檢測）</string>
 </resources>

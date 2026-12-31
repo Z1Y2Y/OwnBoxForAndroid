@@ -39,6 +39,17 @@ class AdvancedSettingsFragment : BaseSettingsPreferenceFragment() {
             true
         }
 
+        // 补丁 57：「启用流量图表」热切换，不需要重连
+        findPreference<SwitchPreferenceCompat>(Key.TRAFFIC_HISTORY)?.setOnPreferenceChangeListener { _, newValue ->
+            val enabled = newValue as Boolean
+            SagerNet.updateTrafficHistoryEnabled(enabled)
+            (activity as? MainActivity)?.refreshNavMenu(
+                clashApi = DataStore.enableClashAPI,
+                trafficCharts = enabled,
+            )
+            true
+        }
+
         findPreference<Preference>(Key.NETWORK_CHANGE_RESET_CONNECTIONS)?.onPreferenceChangeListener = reloadListener
         findPreference<Preference>(Key.WAKE_RESET_CONNECTIONS)?.onPreferenceChangeListener = reloadListener
         findPreference<Preference>(Key.GLOBAL_ALLOW_INSECURE)?.onPreferenceChangeListener = reloadListener

@@ -636,5 +636,7 @@
     <string name="settings_search_results">검색 결과 (%1$d)</string>
     <string name="settings_search_empty">일치하는 설정이 없습니다</string>
     <string name="settings_search_retry">다른 키워드를 입력해 보세요</string>
+    <string name="enable_traffic_charts">트래픽 차트 사용</string>
+    <string name="enable_traffic_charts_summary">사이드바에 트래픽 차트를 표시하고 트래픽 통계 및 실시간 그래프를 기록합니다. 끄면 즉시 기록을 중지하고 사이드바에서 숨깁니다(알림 표시줄 실시간 속도에는 영향 없음).</string>
 </resources>
 

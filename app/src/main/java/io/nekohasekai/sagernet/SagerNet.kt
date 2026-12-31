@@ -409,6 +409,16 @@ class SagerNet : Application(),
             )
         }
 
+        // 补丁 57：写入开关并通知 :bg 立即启停流量历史（统计/图表），不重连。
+        fun updateTrafficHistoryEnabled(enabled: Boolean) {
+            DataStore.trafficHistoryEnabled = enabled
+            application.sendBroadcast(
+                Intent(Action.SWITCH_TRAFFIC_HISTORY)
+                    .setPackage(application.packageName)
+                    .putExtra(Action.EXTRA_ENABLED, enabled)
+            )
+        }
+
         var underlyingNetwork: Network? = null
 
         fun resolveActivePhysicalNetwork(): Network? {
