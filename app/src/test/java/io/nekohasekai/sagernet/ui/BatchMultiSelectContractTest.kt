@@ -111,6 +111,94 @@ class BatchMultiSelectContractTest {
             "speedTest must support targetProfileIds",
             content.contains("fun speedTest(targetProfileIds: Set<Long>?")
         )
+        // 补丁 58
+        assertTrue(content.contains("fun batchExportClipboard()"))
+        assertTrue(content.contains("fun batchExportFile()"))
+        assertTrue(content.contains("fun batchExportQr()"))
+        val batchTcpPingSection = content
+            .substringAfter("fun batchTcpPing()")
+            .substringBefore("private fun getSelectedIdsInDisplayOrder()")
+        assertTrue(
+            "batchTcpPing must delegate to tcpPingTest(selected)",
+            batchTcpPingSection.contains("tcpPingTest(selected)")
+        )
+        assertFalse(
+            "batchTcpPing must not run the speed test",
+            batchTcpPingSection.contains("batchSpeedTest()")
+        )
+        assertTrue(content.contains("fun batchClearTestResults()"))
+        assertTrue(content.contains("fun batchClearTrafficStatistics()"))
+        assertTrue(content.contains("fun styleActionBatchMiscMenu()"))
+        val clearResults = content.substringAfter("fun batchClearTestResults()")
+            .substringBefore("fun batchClearTrafficStatistics()")
+        assertTrue(clearResults.contains("clearTestResultsByIds(chunk.toLongArray())"))
+        assertFalse(clearResults.contains("clearAllTestResults()"))
+        val clearTraffic = content.substringAfter("fun batchClearTrafficStatistics()")
+            .substringBefore("fun batchDelete()")
+        assertTrue(clearTraffic.contains("chunked(500)"))
+        assertTrue(clearTraffic.contains("clearTrafficStatistics(clearedIds)"))
+        val exportOrder = content.substringAfter("private fun getSelectedIdsInDisplayOrder()")
+            .substringBefore("fun batchExportClipboard()")
+        assertTrue(exportOrder.contains("configurationIdList"))
+    }
+
+    @Test
+    fun batchOverflowMenu_containsExportAndActionsWithHooksAndDao() {
+        val menuContent = sourceFile("src/main/res/menu/add_profile_menu.xml").readText()
+        val batchMiscSection = menuContent
+            .substringAfter("android:id=\"@+id/action_batch_misc\"")
+            .substringBefore("android:id=\"@+id/action_misc\"")
+        val submenuIds = listOf(
+            "action_batch_export",
+            "action_batch_export_clipboard",
+            "action_batch_export_file",
+            "action_batch_export_qr",
+            "action_batch_url_test",
+            "action_batch_tcp_ping",
+            "action_batch_speed_test",
+            "action_batch_clear_results",
+            "action_batch_clear_traffic",
+            "action_batch_delete",
+        )
+        for (id in submenuIds) {
+            assertTrue(
+                "action_batch_misc submenu must contain $id",
+                batchMiscSection.contains("android:id=\"@+id/$id\"")
+            )
+        }
+        val topLevelBeforeBatchMisc = menuContent.substringBefore("android:id=\"@+id/action_batch_misc\"")
+        assertFalse(topLevelBeforeBatchMisc.contains("action_batch_url_test"))
+        assertFalse(topLevelBeforeBatchMisc.contains("action_batch_speed_test"))
+        assertFalse(topLevelBeforeBatchMisc.contains("action_batch_delete"))
+
+        val scrimHelper = sourceFile("src/main/java/moe/matsuri/nb4a/ui/MenuScrimHelper.kt").readText()
+        assertTrue(scrimHelper.contains("R.id.action_batch_misc"))
+
+        val proxyEntity = sourceFile("src/main/java/io/nekohasekai/sagernet/database/ProxyEntity.kt").readText()
+        assertTrue(proxyEntity.contains("fun clearTestResultsByIds(profileIds: LongArray)"))
+        val profileManager = sourceFile("src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt").readText()
+        assertTrue(profileManager.contains("chunked(500)"))
+
+        val newKeys = listOf(
+            "batch_export_selected",
+            "batch_export_selected_count",
+            "msg_copied_selected",
+            "batch_url_test",
+            "batch_tcp_ping",
+            "batch_speed_test",
+            "batch_clear_results_completed",
+            "batch_clear_traffic_completed",
+            "batch_delete_selected",
+            "batch_export_no_standard",
+            "batch_export_no_qr",
+            "batch_export_first_qr",
+        )
+        for (dir in listOf("values", "values-zh-rCN", "values-zh-rTW", "values-zh-rHK")) {
+            val strings = sourceFile("src/main/res/$dir/strings.xml").readText()
+            for (key in newKeys) {
+                assertTrue("$dir/strings.xml must contain $key", strings.contains("name=\"$key\""))
+            }
+        }
     }
 
     @Test

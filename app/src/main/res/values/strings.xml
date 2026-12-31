@@ -2482,4 +2482,16 @@
     <string name="settings_search_retry">Try another keyword</string>
     <string name="enable_traffic_charts">Enable Traffic Charts</string>
     <string name="enable_traffic_charts_summary">Show Traffic Charts in the sidebar and record traffic statistics and live graphs; turn off to stop recording immediately and hide the sidebar entry (notification speed, per-node traffic and node checks are unaffected)</string>
+    <string name="batch_export_selected">Export selected</string>
+    <string name="batch_export_selected_count">Export selected (%d)</string>
+    <string name="msg_copied_selected">Copied %1$d selected profile(s) to clipboard</string>
+    <string name="batch_url_test">URL test selected</string>
+    <string name="batch_tcp_ping">TCP Ping selected</string>
+    <string name="batch_speed_test">Speed test selected</string>
+    <string name="batch_clear_results_completed">Cleared test results for %d profile(s)</string>
+    <string name="batch_clear_traffic_completed">Cleared traffic stats for %d profile(s)</string>
+    <string name="batch_delete_selected">Delete selected</string>
+    <string name="batch_export_no_standard">None of the selected profiles support standard link export</string>
+    <string name="batch_export_no_qr">None of the selected profiles support QR code export</string>
+    <string name="batch_export_first_qr">%d profiles selected, showing the QR code of the first one</string>
 </resources>

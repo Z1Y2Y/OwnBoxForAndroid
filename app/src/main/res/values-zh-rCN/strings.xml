@@ -2403,4 +2403,16 @@
     <string name="settings_search_retry">试试其他关键词</string>
     <string name="enable_traffic_charts">启用流量图表</string>
     <string name="enable_traffic_charts_summary">开启后在左侧边栏显示「流量图表」并记录流量统计与实时图表；关闭后立即停止统计并隐藏入口（不影响通知栏实时网速、节点流量与节点检测）</string>
+    <string name="batch_export_selected">导出配置（所选）</string>
+    <string name="batch_export_selected_count">导出配置（已选 %d 项）</string>
+    <string name="msg_copied_selected">已将已选 %1$d 个配置导出到剪贴板</string>
+    <string name="batch_url_test">URL 测试所选</string>
+    <string name="batch_tcp_ping">TCP Ping 测试所选</string>
+    <string name="batch_speed_test">速度测试所选</string>
+    <string name="batch_clear_results_completed">已清理 %d 个节点的测试结果</string>
+    <string name="batch_clear_traffic_completed">已清空 %d 个节点的流量统计</string>
+    <string name="batch_delete_selected">删除所选节点</string>
+    <string name="batch_export_no_standard">所选节点都不支持标准链接导出</string>
+    <string name="batch_export_no_qr">所选节点都不支持二维码导出</string>
+    <string name="batch_export_first_qr">共选中 %d 个节点，已展示第 1 个节点的二维码</string>
 </resources>

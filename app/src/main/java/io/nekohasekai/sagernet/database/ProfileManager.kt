@@ -102,8 +102,14 @@ object ProfileManager {
     }
 
     suspend fun resetTraffic(profileIds: LongArray) {
-        if (profileIds.isNotEmpty()) {
+        if (profileIds.isEmpty()) return
+        // 补丁 58：大批量时按 500 分批，避免超过 SQLite 变量上限
+        if (profileIds.size <= 500) {
             SagerDatabase.proxyDao.resetTraffic(profileIds)
+        } else {
+            profileIds.toList().chunked(500).forEach { chunk ->
+                SagerDatabase.proxyDao.resetTraffic(chunk.toLongArray())
+            }
         }
     }
 

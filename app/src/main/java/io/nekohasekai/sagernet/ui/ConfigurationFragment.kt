@@ -939,6 +939,26 @@ class ConfigurationFragment @JvmOverloads constructor(
         styleDangerMenuItem(sub, R.id.action_clear_traffic_statistics, isDark)
     }
 
+    // 补丁 58：多选模式的 ⋮ 更多菜单：导出标题带已选数量，危险项标红
+    private fun styleActionBatchMiscMenu() {
+        if (!isToolbarInitialized) return
+        val sub = toolbar.menu.findItem(R.id.action_batch_misc)?.subMenu ?: return
+        MenuCompat.setGroupDividerEnabled(sub, true)
+        for (i in 0 until sub.size()) {
+            sub.getItem(i).icon = null
+        }
+        val count = synchronized(multiSelectedIds) { multiSelectedIds.size }
+        sub.findItem(R.id.action_batch_export)?.title = if (count > 0) {
+            getString(R.string.batch_export_selected_count, count)
+        } else {
+            getString(R.string.batch_export_selected)
+        }
+        val ctx = context ?: return
+        val isDark = Theme.isBlackTheme(ctx) || Theme.usingNightMode(ctx)
+        styleDangerMenuItem(sub, R.id.action_batch_clear_traffic, isDark)
+        styleDangerMenuItem(sub, R.id.action_batch_delete, isDark)
+    }
+
     private fun tintMenuIcons(menu: Menu, color: Int) {
         for (i in 0 until menu.size()) {
             val item = menu.getItem(i)
@@ -2145,6 +2165,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             toolbar.inflateMenu(R.menu.add_profile_menu)
             styleSortAndLayoutHeaders(toolbar.menu)
             styleActionMiscMenu()
+            styleActionBatchMiscMenu()
             toolbar.setOnMenuItemClickListener(this)
             tintMenuIcons(toolbar.menu, primaryTextColor)
             adjustToolbarActionButtons()
@@ -2977,6 +2998,8 @@ class ConfigurationFragment @JvmOverloads constructor(
         toolbar.menu.findItem(R.id.action_connection_url_test)?.isVisible = false
         toolbar.menu.findItem(R.id.action_speed_test_group)?.isVisible = false
         toolbar.menu.findItem(R.id.action_misc)?.isVisible = false
+        toolbar.menu.findItem(R.id.action_batch_select_all)?.isVisible = false
+        toolbar.menu.findItem(R.id.action_batch_misc)?.isVisible = false
 
         toolbar.menu.findItem(R.id.action_reorder_save)?.let {
             it.isVisible = true
@@ -3046,6 +3069,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         currentFrag.adapter?.notifyDataSetChanged()
         updateToolbarForBatchMode()
+        adjustToolbarActionButtons()
     }
 
     fun exitBatchMode() {
@@ -3062,7 +3086,10 @@ class ConfigurationFragment @JvmOverloads constructor(
         (activity as? MainActivity)?.binding?.fab?.show()
 
         getCurrentGroupFragment()?.adapter?.notifyDataSetChanged()
+        moe.matsuri.nb4a.ui.MenuScrimHelper.dismissActive()
         restoreToolbarFromBatchMode()
+        adjustToolbarActionButtons()
+        updateToolbarMenuTitles()
     }
 
     fun invertSelectionInBatchMode() {
@@ -3108,8 +3135,171 @@ class ConfigurationFragment @JvmOverloads constructor(
         confirmSpeedTest(selected)
     }
 
+    // 补丁 58：真正的批量 TCP Ping（原来误调用了速度测试）
     fun batchTcpPing() {
-        batchSpeedTest()
+        if (!isBatchMode) return
+        val selected = synchronized(multiSelectedIds) { multiSelectedIds.toSet() }
+        if (selected.isEmpty()) {
+            safeSnackbar(R.string.batch_no_selection_hint)
+            return
+        }
+        tcpPingTest(selected)
+    }
+
+    // 补丁 58：已选节点按当前列表显示顺序排列（不在当前列表里的排在最后）
+    private fun getSelectedIdsInDisplayOrder(): List<Long> {
+        val selected = synchronized(multiSelectedIds) { multiSelectedIds.toList() }
+        if (selected.isEmpty()) return emptyList()
+        val selectedSet = selected.toSet()
+        val visibleOrder = getCurrentGroupFragment()?.adapter?.configurationIdList?.toList().orEmpty()
+        val visibleSet = visibleOrder.toSet()
+        return visibleOrder.filter { it in selectedSet } + selected.filter { it !in visibleSet }
+    }
+
+    private suspend fun selectedStdLinksInDisplayOrder(orderedIds: List<Long>): List<String>? {
+        val profiles = orderedIds.mapNotNull { SagerDatabase.proxyDao.getById(it) }
+        if (profiles.isEmpty()) {
+            onMainDispatcher { safeSnackbar(R.string.batch_no_selection_hint) }
+            return null
+        }
+        val links = profiles.mapNotNull { p ->
+            runCatching { p.toStdLink(compact = true) }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
+        if (links.isEmpty()) {
+            onMainDispatcher { safeSnackbar(R.string.batch_export_no_standard) }
+            return null
+        }
+        return links
+    }
+
+    fun batchExportClipboard() {
+        if (!isBatchMode) return
+        val orderedIds = getSelectedIdsInDisplayOrder()
+        if (orderedIds.isEmpty()) {
+            safeSnackbar(R.string.batch_no_selection_hint)
+            return
+        }
+        runOnDefaultDispatcher {
+            val links = selectedStdLinksInDisplayOrder(orderedIds) ?: return@runOnDefaultDispatcher
+            onMainDispatcher {
+                SagerNet.trySetPrimaryClip(links.joinToString("\n"))
+                safeSnackbar(getString(R.string.msg_copied_selected, links.size))
+            }
+        }
+    }
+
+    fun batchExportFile() {
+        if (!isBatchMode) return
+        val orderedIds = getSelectedIdsInDisplayOrder()
+        if (orderedIds.isEmpty()) {
+            safeSnackbar(R.string.batch_no_selection_hint)
+            return
+        }
+        runOnDefaultDispatcher {
+            val links = selectedStdLinksInDisplayOrder(orderedIds) ?: return@runOnDefaultDispatcher
+            pendingExportProfilesText = links.joinToString("\n")
+            onMainDispatcher {
+                startFilesForResult(exportProfilesToFile, "profiles_selected_${links.size}.txt")
+            }
+        }
+    }
+
+    fun batchExportQr() {
+        if (!isBatchMode) return
+        val orderedIds = getSelectedIdsInDisplayOrder()
+        if (orderedIds.isEmpty()) {
+            safeSnackbar(R.string.batch_no_selection_hint)
+            return
+        }
+        runOnDefaultDispatcher {
+            val profiles = orderedIds.mapNotNull { SagerDatabase.proxyDao.getById(it) }
+            if (profiles.isEmpty()) {
+                onMainDispatcher { safeSnackbar(R.string.batch_no_selection_hint) }
+                return@runOnDefaultDispatcher
+            }
+            val validProfiles = profiles.filter { it.haveStandardLink() || it.haveLink() }
+            if (validProfiles.isEmpty()) {
+                onMainDispatcher { safeSnackbar(R.string.batch_export_no_qr) }
+                return@runOnDefaultDispatcher
+            }
+            val first = validProfiles.first()
+            val stdLink = if (first.haveStandardLink()) runCatching { first.toStdLink() }.getOrNull() else null
+            val universalLink = if (first.haveLink()) runCatching { first.requireBean().toUniversalLink() }.getOrNull() else null
+            val title = first.displayName() ?: ""
+            onMainDispatcher {
+                if (validProfiles.size > 1) {
+                    safeSnackbar(getString(R.string.batch_export_first_qr, validProfiles.size))
+                }
+                QRCodeDialog(
+                    stdLink = stdLink,
+                    universalLink = universalLink,
+                    displayName = title,
+                    displayType = first.displayType(),
+                    typeInt = first.type,
+                    initialIsSn = false
+                ).showAllowingStateLoss(parentFragmentManager)
+            }
+        }
+    }
+
+    // 补丁 58：只清理已选节点的测试结果
+    fun batchClearTestResults() {
+        if (!isBatchMode) return
+        val selectedIds = synchronized(multiSelectedIds) { multiSelectedIds.toList() }
+        if (selectedIds.isEmpty()) {
+            safeSnackbar(R.string.batch_no_selection_hint)
+            return
+        }
+        runOnDefaultDispatcher {
+            selectedIds.chunked(500).forEach { chunk ->
+                SagerDatabase.proxyDao.clearTestResultsByIds(chunk.toLongArray())
+            }
+            onMainDispatcher {
+                adapter.groupFragments.values.forEach { it.adapter?.clearTestResults() }
+                safeSnackbar(getString(R.string.batch_clear_results_completed, selectedIds.size))
+            }
+        }
+    }
+
+    // 补丁 58：只清空已选节点的流量统计（服务运行中同步清 :bg 的节点计数，每批 500）
+    fun batchClearTrafficStatistics() {
+        if (!isBatchMode) return
+        val selectedIds = synchronized(multiSelectedIds) { multiSelectedIds.toList() }
+        if (selectedIds.isEmpty()) {
+            safeSnackbar(R.string.batch_no_selection_hint)
+            return
+        }
+        val trafficService = (activity as? MainActivity)?.connection?.service
+        runOnDefaultDispatcher {
+            val profiles = selectedIds.mapNotNull { SagerDatabase.proxyDao.getById(it) }
+            if (profiles.isEmpty()) {
+                onMainDispatcher { safeSnackbar(R.string.batch_no_selection_hint) }
+                return@runOnDefaultDispatcher
+            }
+            val toClear = mutableListOf<ProxyEntity>()
+            for (profile in profiles) {
+                if (profile.tx != 0L || profile.rx != 0L) {
+                    profile.tx = 0
+                    profile.rx = 0
+                    toClear.add(profile)
+                }
+            }
+            if (toClear.isNotEmpty()) {
+                ProfileManager.updateProfile(toClear)
+            }
+            profiles.map { it.id }.chunked(500).forEach { chunk ->
+                try {
+                    trafficService?.resetTraffic(chunk.toLongArray())
+                } catch (e: Exception) {
+                    Logs.w(e)
+                }
+            }
+            val clearedIds = profiles.mapTo(HashSet()) { it.id }
+            onMainDispatcher {
+                adapter.groupFragments.values.forEach { it.adapter?.clearTrafficStatistics(clearedIds) }
+                safeSnackbar(getString(R.string.batch_clear_traffic_completed, profiles.size))
+            }
+        }
     }
 
     fun batchDelete() {
@@ -3211,18 +3401,15 @@ class ConfigurationFragment @JvmOverloads constructor(
         val allIds = currentFrag?.adapter?.configurationIdList ?: emptyList()
         val isAllSelected = allIds.isNotEmpty() && multiSelectedIds.containsAll(allIds)
 
+        // 补丁 58：顶栏只留「反选」和 ⋮ 更多（导出/测试/清理/删除都在更多菜单里）
         listOf(
             R.id.action_batch_select_all,
-            R.id.action_batch_url_test,
-            R.id.action_batch_speed_test,
-            R.id.action_batch_delete
+            R.id.action_batch_misc,
         ).forEach { id ->
             toolbar.menu.findItem(id)?.let { item ->
                 item.isVisible = true
                 if (id == R.id.action_batch_select_all) {
                     item.title = getString(R.string.invert_selection)
-                } else if (id == R.id.action_batch_speed_test) {
-                    item.title = getString(R.string.speed_test_group)
                 }
                 item.icon?.let { icon ->
                     val tinted = icon.mutate()
@@ -3231,6 +3418,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
         }
+        styleActionBatchMiscMenu()
     }
 
     private fun restoreToolbarFromBatchMode() {
@@ -3257,10 +3445,8 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         listOf(
             R.id.action_batch_select_all,
-            R.id.action_batch_url_test,
-            R.id.action_batch_speed_test,
-            R.id.action_batch_delete,
-            R.id.action_reorder_save
+            R.id.action_batch_misc,
+            R.id.action_reorder_save,
         ).forEach { id ->
             toolbar.menu.findItem(id)?.isVisible = false
         }
@@ -3897,6 +4083,36 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             R.id.action_batch_delete -> {
                 batchDelete()
+                return true
+            }
+
+            R.id.action_batch_export_clipboard -> {
+                batchExportClipboard()
+                return true
+            }
+
+            R.id.action_batch_export_file -> {
+                batchExportFile()
+                return true
+            }
+
+            R.id.action_batch_export_qr -> {
+                batchExportQr()
+                return true
+            }
+
+            R.id.action_batch_tcp_ping -> {
+                batchTcpPing()
+                return true
+            }
+
+            R.id.action_batch_clear_results -> {
+                batchClearTestResults()
+                return true
+            }
+
+            R.id.action_batch_clear_traffic -> {
+                batchClearTrafficStatistics()
                 return true
             }
 
@@ -6816,8 +7032,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
 
-            fun clearTrafficStatistics() {
-                for (profile in configurationList.values) {
+            fun clearTrafficStatistics(profileIds: Set<Long>? = null) {
+                for ((id, profile) in configurationList) {
+                    if (profileIds != null && id !in profileIds) continue
                     if (profile.tx != 0L || profile.rx != 0L) {
                         profile.tx = 0
                         profile.rx = 0
@@ -7679,7 +7896,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                                     setColor(snap.primaryColor)
                                 }
                                 icon.setImageResource(R.drawable.ic_baseline_check_24)
-                                icon.setColorFilter(Color.WHITE)
+                                val checkTint = if (ColorUtils.calculateLuminance(snap.primaryColor) > 0.5) {
+                                    Color.BLACK
+                                } else {
+                                    Color.WHITE
+                                }
+                                icon.setColorFilter(checkTint)
                                 icon.setPadding(snap.checkPadPx, snap.checkPadPx, snap.checkPadPx, snap.checkPadPx)
                             } else {
                                 icon.background = GradientDrawable().apply {

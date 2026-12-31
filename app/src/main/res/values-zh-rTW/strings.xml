@@ -1129,4 +1129,16 @@
     <string name="settings_search_retry">試試其他關鍵字</string>
     <string name="enable_traffic_charts">啟用流量圖表</string>
     <string name="enable_traffic_charts_summary">開啟後在左側邊欄顯示「流量圖表」並記錄流量統計與即時圖表；關閉後立即停止統計並隱藏入口（不影響通知列即時網速、節點流量與節點檢測）</string>
+    <string name="batch_export_selected">匯出設定（所選）</string>
+    <string name="batch_export_selected_count">匯出設定（已選 %d 項）</string>
+    <string name="msg_copied_selected">已將已選 %1$d 個設定匯出到剪貼簿</string>
+    <string name="batch_url_test">URL 測試所選</string>
+    <string name="batch_tcp_ping">TCP Ping 測試所選</string>
+    <string name="batch_speed_test">速度測試所選</string>
+    <string name="batch_clear_results_completed">已清理 %d 個節點的測試結果</string>
+    <string name="batch_clear_traffic_completed">已清空 %d 個節點的流量統計</string>
+    <string name="batch_delete_selected">刪除所選節點</string>
+    <string name="batch_export_no_standard">所選節點都不支援標準連結匯出</string>
+    <string name="batch_export_no_qr">所選節點都不支援 QR 碼匯出</string>
+    <string name="batch_export_first_qr">共選中 %d 個節點，已顯示第 1 個節點的 QR 碼</string>
 </resources>

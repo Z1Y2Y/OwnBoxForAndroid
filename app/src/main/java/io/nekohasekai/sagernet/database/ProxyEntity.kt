@@ -707,6 +707,19 @@ data class ProxyEntity(
         )
         fun clearAllTestResults(): Int
 
+        // 补丁 58：多选「清理测试结果」只清已选节点（调用方按 500 分批）
+        @Query(
+            """UPDATE proxy_entities SET
+                status = 0,
+                ping = 0,
+                error = NULL,
+                speedTestMode = '',
+                speedTestDownloadBitsPerSecond = 0,
+                speedTestUploadBitsPerSecond = 0
+                WHERE id IN (:profileIds)"""
+        )
+        fun clearTestResultsByIds(profileIds: LongArray): Int
+
         @Insert
         fun addProxy(proxy: ProxyEntity): Long
 
