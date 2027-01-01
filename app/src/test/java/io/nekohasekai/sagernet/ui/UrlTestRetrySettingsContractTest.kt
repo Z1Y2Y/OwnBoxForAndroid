@@ -193,13 +193,21 @@ class UrlTestRetrySettingsContractTest {
             .substringBefore("fun updateRetry(profile: ProxyEntity)")
         assertFalse("retry start must not overwrite the last result line", started.contains("binding.nowTesting"))
         assertTrue(started.contains("retryDisplay.started("))
-        assertTrue(started.contains("binding.progress.text = retryProgressText()"))
+        // Progress line is the count only ("重试 x / y"): starting a node changes nothing on screen.
+        assertFalse(started.contains("binding.progress"))
+        assertFalse(started.contains("updateNotification"))
+        assertFalse(started.contains("postRetryNotification"))
         val finished = fragment
             .substringAfter("fun updateRetry(profile: ProxyEntity)")
             .substringBefore("private fun profileLine(")
         assertTrue(finished.contains("retryDisplay.finished(profile.id)"))
         assertTrue(finished.contains("binding.nowTesting.text = retryLastLine"))
-        assertTrue(fragment.contains("R.string.connection_test_retry_progress_testing"))
+        assertTrue(finished.contains("binding.progress.text = retryProgressText()"))
+        assertFalse(fragment.contains("connection_test_retry_progress_testing"))
+        val progressText = fragment
+            .substringAfter("private fun retryProgressText(): String")
+            .substringBefore("private fun postRetryNotification(")
+        assertTrue(progressText.contains("= retryProgressBase"))
         // The final retry result stays on screen briefly before the dialog closes.
         val urlTest = fragment
             .substringAfter("fun urlTest(targetProfileIds:")
@@ -233,7 +241,6 @@ class UrlTestRetrySettingsContractTest {
             "connection_test_retry_fail_percent",
             "connection_test_retry_progress",
             "connection_test_retry_preparing",
-            "connection_test_retry_progress_testing",
             "connection_test_retry_max_count_hint",
             "connection_test_retry_fail_percent_hint",
             "connection_test_retry_scope_note",

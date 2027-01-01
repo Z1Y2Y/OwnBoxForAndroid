@@ -2399,7 +2399,6 @@
     <string name="connection_test_retry_fail_percent">失败占比上限 %（0/100=不限）</string>
     <string name="connection_test_retry_progress">重试 %1$d / %2$d</string>
     <string name="connection_test_retry_preparing">准备重试 %1$d 个节点…</string>
-    <string name="connection_test_retry_progress_testing">%1$s · 测试中 %2$s</string>
     <string name="connection_test_retry_max_count_hint">0 = 不限；超过时只重试前 N 个</string>
     <string name="connection_test_retry_fail_percent_hint">失败超过 5 个且占比超过此值时视为网络异常，不重试；0 或 100 = 不限</string>
     <string name="connection_test_retry_scope_note">只重试超时、断流等偶发错误，证书/认证等错误不重试</string>

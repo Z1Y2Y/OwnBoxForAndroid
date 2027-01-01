@@ -4611,19 +4611,13 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         // The retry pass has its own counter (0..retryN). Queued nodes keep their round-one
         // (failed) rank in the live order and their red result in the list until the retry
-        // result replaces it. The main line always shows the last finished result; the node
-        // being retried goes on the progress line (patch 40).
+        // result replaces it. The main line always shows the last finished result; the progress
+        // line shows only the retry count "重试 x / y" (patch 40).
         private val retryDisplay = UrlTestRetryDisplay()
         private var retryProgressBase = ""
         private var retryLastLine: CharSequence? = null
 
-        private fun retryProgressText(): String {
-            val testing = retryDisplay.testingName()
-            return UrlTestRetryDisplay.progressLine(retryProgressBase, testing) { progress, name ->
-                context?.getString(R.string.connection_test_retry_progress_testing, progress, name)
-                    ?: "$progress · $name"
-            }
-        }
+        private fun retryProgressText(): String = retryProgressBase
 
         private fun postRetryNotification(progress: Int, finished: Boolean) {
             val progressText = retryProgressText()
@@ -4653,20 +4647,14 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
         }
 
-        // A retry test just started: name it on the progress line only. The main line keeps
-        // the last finished result (or the "preparing" line before the first one).
+        // A retry test just started: only tracked. Nothing on screen changes: the main line keeps
+        // the last finished result (or the "preparing" line before the first one) and the
+        // progress line only moves when a retry finishes.
         fun retryStarted(profile: ProxyEntity) {
             val id = profile.id
-            val name = profile.displayName()
             runOnMainDispatcher {
                 if (dialogStatus.get() == 2) return@runOnMainDispatcher
-                retryDisplay.started(id, name)
-                if (dialogStatus.get() >= 1) {
-                    postRetryNotification(retriedN.get(), false)
-                    return@runOnMainDispatcher
-                }
-                if (!isAdded) return@runOnMainDispatcher
-                binding.progress.text = retryProgressText()
+                retryDisplay.started(id)
             }
         }
 
