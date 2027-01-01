@@ -289,30 +289,30 @@ index f6825c52..8fbacf33 100644
          builder
              .setTitle(R.string.subscription_user_agent)
 diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
-index 0d8c57b8..c60cb399 100644
+index da9f2007..c09e60f2 100644
 --- a/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/app/src/main/res/values-zh-rCN/strings.xml
-@@ -2391,4 +2391,5 @@
+@@ -2392,4 +2392,5 @@
      <string name="connection_test_retry_max_count_hint">0 = 不限；超过时只重试前 N 个</string>
      <string name="connection_test_retry_fail_percent_hint">失败超过 5 个且占比超过此值时视为网络异常，不重试；0 或 100 = 不限</string>
      <string name="connection_test_retry_scope_note">只重试超时、断流等偶发错误，证书/认证等错误不重试</string>
 +    <string name="ua_preset_custom">自定义</string>
  </resources>
 diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
-index ea6ed1a3..1f18e420 100644
+index a9002406..0d25fbb8 100644
 --- a/app/src/main/res/values-zh-rHK/strings.xml
 +++ b/app/src/main/res/values-zh-rHK/strings.xml
-@@ -367,4 +367,5 @@
+@@ -368,4 +368,5 @@
      <string name="connection_test_retry_max_count_hint">0 = 不限；超過時只重試前 N 個</string>
      <string name="connection_test_retry_fail_percent_hint">失敗超過 5 個且佔比超過此值時視為網絡異常，不重試；0 或 100 = 不限</string>
      <string name="connection_test_retry_scope_note">只重試逾時、斷流等偶發錯誤，憑證/認證等錯誤不重試</string>
 +    <string name="ua_preset_custom">自訂</string>
  </resources>
 diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
-index aff7a5ae..97b0bf5e 100644
+index 22709b2d..5528df48 100644
 --- a/app/src/main/res/values-zh-rTW/strings.xml
 +++ b/app/src/main/res/values-zh-rTW/strings.xml
-@@ -1,1120 +1,1121 @@
+@@ -1,1121 +1,1122 @@
 -<?xml version="1.0" encoding="utf-8"?>
 -<resources>
 -    <string name="app_desc">適用於 Android 的通用代理工具鏈，由 Kotlin 編寫。</string>
@@ -1429,6 +1429,7 @@ index aff7a5ae..97b0bf5e 100644
 -    <string name="connection_test_retry_fail_percent">失敗佔比上限 %（0/100=不限）</string>
 -    <string name="connection_test_retry_progress">重試 %1$d / %2$d</string>
 -    <string name="connection_test_retry_preparing">準備重試 %1$d 個節點…</string>
+-    <string name="connection_test_retry_progress_testing">%1$s · 正在測試 %2$s</string>
 -    <string name="connection_test_retry_max_count_hint">0 = 不限；超過時只重試前 N 個</string>
 -    <string name="connection_test_retry_fail_percent_hint">失敗超過 5 個且佔比超過此值時視為網路異常，不重試；0 或 100 = 不限</string>
 -    <string name="connection_test_retry_scope_note">只重試逾時、斷流等偶發錯誤，憑證/認證等錯誤不重試</string>
@@ -2549,16 +2550,17 @@ index aff7a5ae..97b0bf5e 100644
 +    <string name="connection_test_retry_fail_percent">失敗佔比上限 %（0/100=不限）</string>
 +    <string name="connection_test_retry_progress">重試 %1$d / %2$d</string>
 +    <string name="connection_test_retry_preparing">準備重試 %1$d 個節點…</string>
++    <string name="connection_test_retry_progress_testing">%1$s · 正在測試 %2$s</string>
 +    <string name="connection_test_retry_max_count_hint">0 = 不限；超過時只重試前 N 個</string>
 +    <string name="connection_test_retry_fail_percent_hint">失敗超過 5 個且佔比超過此值時視為網路異常，不重試；0 或 100 = 不限</string>
 +    <string name="connection_test_retry_scope_note">只重試逾時、斷流等偶發錯誤，憑證/認證等錯誤不重試</string>
 +    <string name="ua_preset_custom">自訂</string>
 +</resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 330a7bd1..c628a576 100644
+index 65524865..6a2a01f5 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -2470,4 +2470,5 @@
+@@ -2471,4 +2471,5 @@
      <string name="connection_test_retry_max_count_hint">0 = unlimited; when there are more failures, only the first N are retried</string>
      <string name="connection_test_retry_fail_percent_hint">When more than 5 nodes fail and their share is above this value, the network is treated as down and nothing is retried; 0 or 100 = no cap</string>
      <string name="connection_test_retry_scope_note">Only occasional errors such as timeouts and dropped connections are retried; certificate, authentication and similar errors are not</string>

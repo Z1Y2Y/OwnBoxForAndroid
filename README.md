@@ -267,6 +267,33 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
   正常；更新正常完成时取消按钮消失。
 
+## 27.1.1 / 2707 同版修复（2027-01-01 晚，不改版本号）：URL 测试自动重试显示复测结果（补丁 40 重新生成，补丁 48 仅上下文重生成）
+
+**版本号不变**：versionName 27.1.1 / versionCode 2707（nb4a `VERSION_CODE=644`、workflow 均未改）。同一标签下现有两个不同 APK，按 APK sha256 区分（见下）。
+
+问题：分组批量 URL 测试的自动重试阶段，对话框一直显示「测试中…」，看不到复测出的延迟；列表里待重试的节点被清空成「测试中」。
+根因：
+- 对话框：每个复测 worker 调 `updateRetry(profile)`（贴出「可用 xx ms」）后立即取下一个节点调 `retryStarted(next)`（贴出「测试中…」），两个 runnable 在主线程连着跑，结果行在同一帧被覆盖、从未绘制；并发 2 时另一个 worker 的 `retryStarted` 也会覆盖。
+- 列表：入队节点被设为 status 0 并 `postUpdate`，而 `postUpdate` 把同一个 `ProxyEntity` 实例放进行缓存（`configurationList`），复测 worker 再改 `profile.status = 0` 也直接改到行缓存，导致整个复测期间行被清空、并进入待测区。
+- 最后一个节点：最后的 `updateRetry` 之后立即关闭对话框，最后结果同样来不及绘制。
+
+修复（只改显示，不动复测策略：超时/次数/并发/上限/libcore 全部不变）：
+- 对话框两行：主行始终是**最后一个已完成**的复测结果（节点名 + 协议 + 可用 xx ms / 失败原因；第一个结果出来前显示「准备重试 N 个节点…」）；进度行「重试 3 / 6 · 测试中 香港03」（新字符串 `connection_test_retry_progress_testing`，4 个语言）。`retryStarted` 只改进度行。新的纯函数类 `UrlTestRetryDisplay` 按节点 id 记录在测节点（多 worker 互不覆盖，一个完成后回落到另一个仍在测的节点）。最小化时通知显示「最后结果 + 进度行」。复测阶段结束时，对话框在屏幕上则先停留 1.2 s（`UrlTestRetryDefaults.RESULT_HOLD_MS`，可取消）再关闭，保证最后一个复测结果真正画出来（否则最后的 `updateRetry` 与关闭对话框在主线程连着跑）。
+- 列表：复测改在 `ProxyEntity.copy()` 上进行（保留 `dirty`），不再把入队节点设为 status 0、不再 post；行保持首轮红色失败直到复测结果替换。实时延迟排序里它们保持失败名次（`beginRetry` 不再 `order.record(it, 0, 0)`），复测结果到达后按新延迟重排。取消/结束时 `reloadProfiles(afterLatencyTest = true)` 从数据库重载：已复测的显示复测结果，未复测的仍是首轮结果（数据库里本来就是首轮结果）。紧凑行与详细行都按 status 3 显示红色「不可用/错误」，无行高跳动。
+- 单测：新增 `UrlTestRetryDisplayTest`（4 例：进度行、同帧完成+开测、双 worker 不互相覆盖、首个结果前）；`LiveLatencyOrderTest` 把「入队回待测区」改为「保持失败名次直到复测结果」并加 2 例；`UrlTestRetrySettingsContractTest` 改/加契约（不再 status-0 重置、retryStarted 不碰主行、复测用副本、新字符串四语言齐全）。
+- 交互审查：补丁 36/56（服务进程 RouteNodeHealth 自有 UrlTest）、53（通知栏测速轮询，与 ConnectionTestNotification 无关）、54、57、61 与此无共享代码；补丁 58 的多选「URL 测试所选」走同一 `urlTest(targetProfileIds)`，同样受益；无阻塞问题。
+
+| 补丁 | 文件 | formal 提交 | 情况 |
+|---|---|---|---|
+| 40（重新生成） | `40-url-test-auto-retry.patch` | `472ee1fd` | 17 → 19 文件（新增 `UrlTestRetryDisplay.kt`、`UrlTestRetryDisplayTest.kt`；另改 `UrlTestRetryPolicy.kt` 加 `RESULT_HOLD_MS`），内容如上 |
+| 48（仅上下文重生成） | `48-subscription-ua-reset.patch` | 无（formal 不变） | 48 的 zh-rTW 整文件 CRLF→LF hunk 必须带上补丁 40 新增的 `connection_test_retry_progress_testing` 一行，内容改动不变 |
+
+### 校验结果（27.1.1 / 2707 同版修复）
+- formal HEAD `472ee1fd`（`804ced43` 之上 `692f2626` 显示修复 + `472ee1fd` 最后结果停留，快进推送，非强推；`692f2626` 的 CI run 53161807516 因追加修订已手动取消）。
+- **重放校验**：全新 v26.12.12（`2febdba1`）按 00a → … → 39 → 40（重新生成）→ 41 → … → 47 → 48（上下文重生成）→ 49 → … → 61（不含 00）逐块 `git apply --check` + `git apply`，**62 块全部通过**；结果树与 formal `472ee1fd` 相比只差正式版身份、workflow、nb4a 与 AboutUpdateCheckTest（与此前一致），补丁 40 涉及的文件完全一致。
+- **CI**：Formal Artifact Only run **53161969929**（head `472ee1fd`）通过（libcore Go 测试、`app:testPreviewDebugUnitTest` 含新用例、`app:assemblePreviewRelease`、签名/身份/ABI 自检；versionName 27.1.1、versionCode 2707）。
+- **APK**：artifact `MyBox-27.1.1-arm64-v8a`（id `18411825377`，到期 `2027-01-09 00:09 CST`），**26,611,494 字节**，SHA256 `57149de306d0e3c3d8510b8c5d0d0d618b92b728903f39d3149471b09ad99440`（与 CI 的 sha256sums.txt 一致）。与上一个 27.1.1 / 2707（sha256 `11d35364…`）不同，靠 sha256 区分。未真机测试。
+
 ## 27.1.1 / 2707（2027-01-01）：同代码重编，版本标签改为 27.1.1（= 上游正式版名称）
 
 **补丁内容不变**：62 块（00a–61）一字未改，功能代码与 27.1.1.1 / 2707（formal `4db39a95`）、26.12.12.7 / 2706（`b269d4a5`）完全相同。
