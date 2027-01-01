@@ -170,20 +170,50 @@ class UrlTestRetrySettingsContractTest {
     }
 
     @Test
-    fun retryProgressHasItsOwnCounterAndQueuedNodesRejoinPending() {
+    fun retryProgressHasItsOwnCounterAndQueuedNodesKeepRoundOneResult() {
         val fragment = sourceFile("src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt").readText()
         val dialog = fragment
             .substringAfter("fun beginRetry(")
             .substringBefore("private fun profileLine(")
-        assertTrue(dialog.contains("order.record(it, 0, 0)"))
+        // Patch 40: queued nodes keep their failed rank (no status-0 reset in the live order).
+        assertFalse(dialog.contains("order.record(it, 0, 0)"))
         // The retry phase announces itself at once, and each retry shows its node when it starts.
         assertTrue(dialog.contains("R.string.connection_test_retry_preparing"))
         assertTrue(dialog.contains("updateNotification(0, retryN, false, \"\$preparing\\n\$detail\")"))
         assertTrue(dialog.contains("fun retryStarted(profile: ProxyEntity)"))
         assertTrue(fragment.contains("test.retryStarted(profile)"))
         assertFalse("retry progress must not jump to proxyN + retryN", dialog.contains("proxyN + retryN"))
-        val order = sourceFile("src/main/java/io/nekohasekai/sagernet/ui/LiveLatencyOrder.kt").readText()
-        assertTrue(order.contains("if (status == 0)"))
+    }
+
+    @Test
+    fun retryStartOnlyTouchesProgressLineAndKeepsLastResult() {
+        val fragment = sourceFile("src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt").readText()
+        val started = fragment
+            .substringAfter("fun retryStarted(profile: ProxyEntity)")
+            .substringBefore("fun updateRetry(profile: ProxyEntity)")
+        assertFalse("retry start must not overwrite the last result line", started.contains("binding.nowTesting"))
+        assertTrue(started.contains("retryDisplay.started("))
+        assertTrue(started.contains("binding.progress.text = retryProgressText()"))
+        val finished = fragment
+            .substringAfter("fun updateRetry(profile: ProxyEntity)")
+            .substringBefore("private fun profileLine(")
+        assertTrue(finished.contains("retryDisplay.finished(profile.id)"))
+        assertTrue(finished.contains("binding.nowTesting.text = retryLastLine"))
+        assertTrue(fragment.contains("R.string.connection_test_retry_progress_testing"))
+    }
+
+    @Test
+    fun queuedRetryRowsAreNotResetToTesting() {
+        val fragment = sourceFile("src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt").readText()
+        val urlTest = fragment
+            .substringAfter("fun urlTest(targetProfileIds:")
+            .substringBefore("fun tcpPingTest(")
+        val retry = urlTest.substringAfter("if (retryPlan.shouldRetry && isActive)")
+        // Retry mutates copies, never the round-one entities the list rows cache.
+        assertTrue(retry.contains("original.copy().also { it.dirty = original.dirty }"))
+        assertFalse(retry.contains("profile.status = 0"))
+        val beforeBegin = retry.substringBefore("test.beginRetry(")
+        assertFalse("queued rows must not be posted as testing", beforeBegin.contains("ProfileManager.postUpdate("))
     }
 
     @Test
@@ -196,6 +226,7 @@ class UrlTestRetrySettingsContractTest {
             "connection_test_retry_fail_percent",
             "connection_test_retry_progress",
             "connection_test_retry_preparing",
+            "connection_test_retry_progress_testing",
             "connection_test_retry_max_count_hint",
             "connection_test_retry_fail_percent_hint",
             "connection_test_retry_scope_note",

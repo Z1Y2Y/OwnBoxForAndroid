@@ -4609,17 +4609,38 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
         }
 
-        // The retry pass has its own counter (0..retryN); queued nodes rejoin the pending
-        // block of the live order (status 0) until their retry result lands.
+        // The retry pass has its own counter (0..retryN). Queued nodes keep their round-one
+        // (failed) rank in the live order and their red result in the list until the retry
+        // result replaces it. The main line always shows the last finished result; the node
+        // being retried goes on the progress line (patch 40).
+        private val retryDisplay = UrlTestRetryDisplay()
+        private var retryProgressBase = ""
+        private var retryLastLine: CharSequence? = null
+
+        private fun retryProgressText(): String {
+            val testing = retryDisplay.testingName()
+            return UrlTestRetryDisplay.progressLine(retryProgressBase, testing) { progress, name ->
+                context?.getString(R.string.connection_test_retry_progress_testing, progress, name)
+                    ?: "$progress · $name"
+            }
+        }
+
+        private fun postRetryNotification(progress: Int, finished: Boolean) {
+            val progressText = retryProgressText()
+            val detail = retryLastLine?.let { "${it.toString().replace('\n', ' ')}\n$progressText" }
+                ?: progressText
+            notification?.updateNotification(progress, retryN, finished, detail)
+        }
+
         fun beginRetry(queuedIds: List<Long>) {
             runOnMainDispatcher {
                 if (dialogStatus.get() == 2) return@runOnMainDispatcher
                 retryN = queuedIds.size
                 retriedN.set(0)
-                queuedIds.forEach { order.record(it, 0, 0) }
-                scheduleSort()
+                retryLastLine = null
                 val detail = context?.getString(R.string.connection_test_retry_progress, 0, retryN)
                     ?: "0 / $retryN"
+                retryProgressBase = detail
                 // Say right away that the retry phase began, instead of leaving the last
                 // round-one node on screen while round-one instances drain.
                 val preparing = context?.getString(R.string.connection_test_retry_preparing, retryN)
@@ -4632,13 +4653,20 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
         }
 
-        // A retry test just started: show that node (as testing) before its result lands.
+        // A retry test just started: name it on the progress line only. The main line keeps
+        // the last finished result (or the "preparing" line before the first one).
         fun retryStarted(profile: ProxyEntity) {
+            val id = profile.id
+            val name = profile.displayName()
             runOnMainDispatcher {
-                if (dialogStatus.get() != 0) return@runOnMainDispatcher
+                if (dialogStatus.get() == 2) return@runOnMainDispatcher
+                retryDisplay.started(id, name)
+                if (dialogStatus.get() >= 1) {
+                    postRetryNotification(retriedN.get(), false)
+                    return@runOnMainDispatcher
+                }
                 if (!isAdded) return@runOnMainDispatcher
-                val context = context ?: return@runOnMainDispatcher
-                binding.nowTesting.text = profileLine(profile, context)
+                binding.progress.text = retryProgressText()
             }
         }
 
@@ -4647,22 +4675,19 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (dialogStatus.get() == 2) return@runOnMainDispatcher
                 order.record(profile.id, profile.status, profile.ping)
                 scheduleSort()
+                retryDisplay.finished(profile.id)
                 val progress = retriedN.addAndGet(1)
                 val status = dialogStatus.get()
-                val detail = context?.getString(R.string.connection_test_retry_progress, progress, retryN)
+                retryProgressBase = context?.getString(R.string.connection_test_retry_progress, progress, retryN)
                     ?: "$progress / $retryN"
-                notification?.updateNotification(
-                    progress,
-                    retryN,
-                    progress >= retryN || status == 2,
-                    detail
-                )
+                val ctx = context
+                if (ctx != null) retryLastLine = profileLine(profile, ctx)
+                postRetryNotification(progress, progress >= retryN || status == 2)
                 if (status >= 1) return@runOnMainDispatcher
-                if (!isAdded) return@runOnMainDispatcher
-                val context = context ?: return@runOnMainDispatcher
+                if (!isAdded || ctx == null) return@runOnMainDispatcher
 
-                binding.nowTesting.text = profileLine(profile, context)
-                binding.progress.text = detail
+                binding.nowTesting.text = retryLastLine
+                binding.progress.text = retryProgressText()
             }
         }
 
@@ -4928,18 +4953,18 @@ class ConfigurationFragment @JvmOverloads constructor(
             )
             if (retryPlan.shouldRetry && isActive) {
                 val failuresById = roundOneFailures.associateBy { it.id }
+                // Retry on copies: the round-one entities were posted to the list and are the
+                // rows' cached items, so mutating them (status 0 while testing) would blank rows.
                 val retryProfiles = retryCandidates
                     .take(retryPlan.retryCount)
                     .mapNotNull { failuresById[it.id] }
+                    .map { original -> original.copy().also { it.dirty = original.dirty } }
                 val retryWorkers = minOf(retryConcurrency, retryProfiles.size).coerceAtLeast(1)
                 val retryQueue = ConcurrentLinkedQueue(retryProfiles)
                 val retryJobs = mutableListOf<Job>()
-                // Queued nodes show as testing (status 0) rather than as red failures; the DB
-                // keeps the round-one result until the retry result replaces it.
-                retryProfiles.forEach { profile ->
-                    profile.status = 0
-                    ProfileManager.postUpdate(profile, false)
-                }
+                // Queued nodes keep their round-one (red) result in the list and their failed
+                // rank in the live order until the retry result replaces it; the DB keeps the
+                // round-one result too, so cancel/finish reloads show it for untried nodes.
                 test.beginRetry(retryProfiles.map { it.id })
                 // Round-one tests that hit the outer timeout keep closing their isolated box in
                 // the background; wait for them so the retry runs on an idle core like a
@@ -4964,7 +4989,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                         val urlTest = UrlTest(targetUrl, service, retryTimeout)
                         while (isActive) {
                             val profile = retryQueue.poll() ?: break
-                            profile.status = 0
                             test.retryStarted(profile)
                             if (!runBatchUrlTest(
                                     urlTest, profile, workerId, "retry",

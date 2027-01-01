@@ -46,14 +46,27 @@ class LiveLatencyOrderTest {
     }
 
     @Test
-    fun nodeQueuedForRetryRejoinsPendingInsteadOfSinkingAsFailure() {
+    fun nodeQueuedForRetryKeepsFailedRankUntilRetryResultLands() {
         run.record(5, 1, 50)
         run.record(4, 3, 0)
         assertEquals(listOf(5L, 3L, 2L, 1L, 4L), LiveLatencyOrder.sorted(nodes, run.snapshot()))
-        // Retry start marks it testing (status 0): it is pending again until the retry result lands.
-        run.record(4, 0, 0)
-        assertEquals(listOf(5L, 4L, 3L, 2L, 1L), LiveLatencyOrder.sorted(nodes, run.snapshot()))
+        // Patch 40: queueing for retry records nothing, so it stays with the failures.
+        assertEquals(listOf(5L, 3L, 2L, 1L, 4L), LiveLatencyOrder.sorted(nodes, run.snapshot()))
         run.record(4, 1, 30)
         assertEquals(4L, LiveLatencyOrder.sorted(nodes, run.snapshot()).first())
+    }
+
+    @Test
+    fun failedRetryStaysWithFailures() {
+        run.record(4, 3, 0)
+        run.record(4, 3, 0)
+        assertEquals(4L, LiveLatencyOrder.sorted(nodes, run.snapshot()).last())
+    }
+
+    @Test
+    fun testingStatusZeroStillMeansPending() {
+        run.record(4, 3, 0)
+        run.record(4, 0, 0)
+        assertEquals(nodes, LiveLatencyOrder.sorted(nodes, run.snapshot()))
     }
 }
