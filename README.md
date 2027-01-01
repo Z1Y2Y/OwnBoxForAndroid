@@ -267,6 +267,27 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
   正常；更新正常完成时取消按钮消失。
 
+## 27.1.1 / 2707 同版修复二（2027-01-02，不改版本号）：复测进度行只显示计数（补丁 40 重新生成，补丁 48 仅上下文重生成）
+
+**版本号不变**：versionName 27.1.1 / versionCode 2707（nb4a `VERSION_CODE=644`、workflow 均未改）。同一标签下现有三个不同 APK，按 sha256 区分（最新 `9efbdad3…`）。
+
+- 对话框底部进度行恢复原格式，只显示「重试 x / y」，去掉「 · 测试中 节点」；最小化时通知的进度文字同样只显示计数。
+- 其余不变：标题/主行显示最后一个已完成的复测节点及结果；第一个结果前显示「准备重试 N 个节点…」；复测结束停留 1.2 s 再关闭。
+- `retryStarted` 现在只记账（`UrlTestRetryDisplay.started(id)`），不改屏幕、不发通知（最小化时「准备重试…」一行保留到第一个结果出来）。`UrlTestRetryDisplay` 精简为按 id 记在测节点 + `lastFinishedId`（去掉 `testingName`/`progressLine`）。
+- 删除字符串 `connection_test_retry_progress_testing`（4 个语言）；补丁 48 的 zh-rTW 整文件 hunk 随之去掉这一行（仅上下文）。
+- 单测：`UrlTestRetryDisplayTest` 改为 4 例（同帧完成+开测、双 worker、同节点重复开测只计一次、首个结果前）；`UrlTestRetrySettingsContractTest`：retryStarted 不碰进度行/通知、updateRetry 写计数、`retryProgressText() = retryProgressBase`、旧字符串已不存在、字符串清单去掉该项。
+
+| 补丁 | 文件 | formal 提交 | 情况 |
+|---|---|---|---|
+| 40（重新生成） | `40-url-test-auto-retry.patch` | `eccbfbf6` | 仍 19 文件，内容如上 |
+| 48（仅上下文重生成） | `48-subscription-ua-reset.patch` | 无（formal 不变） | zh-rTW 整文件 hunk 去掉 `connection_test_retry_progress_testing` 一行 |
+
+### 校验结果（27.1.1 / 2707 同版修复二）
+- formal HEAD `eccbfbf6`（`472ee1fd` 之上快进，非强推）。
+- **重放校验**：全新 v26.12.12（`2febdba1`）按 00a → … → 61（不含 00）逐块应用，**62 块全部通过**；结果树与 formal `eccbfbf6` 相比只差正式版身份、workflow、nb4a 与 AboutUpdateCheckTest，与上次（`472ee1fd`）的差异逐字相同（仅 blob 索引不同）。
+- **CI**：Formal Artifact Only run **53164988594**（head `eccbfbf6`）一次通过（LibCore 缓存命中、`app:testPreviewDebugUnitTest`、`app:assemblePreviewRelease`、签名/身份/ABI 自检）。
+- **APK**：artifact `MyBox-27.1.1-arm64-v8a`（id `18411887414`，到期 `2027-01-09 00:24 CST`），**26,610,114 字节**，SHA256 `9efbdad37f24d0aa0c21aee33785e7fbe11f723cc578badf25d2f390d4711308`（与 CI 的 sha256sums.txt 一致），只有 `lib/arm64-v8a/libgojni.so`。未真机测试。
+
 ## 27.1.1 / 2707 同版修复（2027-01-01 晚，不改版本号）：URL 测试自动重试显示复测结果（补丁 40 重新生成，补丁 48 仅上下文重生成）
 
 **版本号不变**：versionName 27.1.1 / versionCode 2707（nb4a `VERSION_CODE=644`、workflow 均未改）。同一标签下现有两个不同 APK，按 APK sha256 区分（见下）。
