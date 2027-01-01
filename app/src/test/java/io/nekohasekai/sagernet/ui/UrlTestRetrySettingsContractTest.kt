@@ -200,6 +200,13 @@ class UrlTestRetrySettingsContractTest {
         assertTrue(finished.contains("retryDisplay.finished(profile.id)"))
         assertTrue(finished.contains("binding.nowTesting.text = retryLastLine"))
         assertTrue(fragment.contains("R.string.connection_test_retry_progress_testing"))
+        // The final retry result stays on screen briefly before the dialog closes.
+        val urlTest = fragment
+            .substringAfter("fun urlTest(targetProfileIds:")
+            .substringBefore("fun tcpPingTest(")
+        val holdAt = urlTest.indexOf("delay(UrlTestRetryDefaults.RESULT_HOLD_MS)")
+        assertTrue(holdAt > urlTest.indexOf("URLTestTrace batch=retryFinished"))
+        assertTrue(holdAt < urlTest.lastIndexOf("test.cancel()"))
     }
 
     @Test

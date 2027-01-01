@@ -20,6 +20,10 @@ internal object UrlTestRetryDefaults {
     const val INSTANCE_DRAIN_POLL_MS = 100L
     const val INSTANCE_DRAIN_MAX_WAIT_MS = 8000L
 
+    // After the last retry result, keep the dialog open this long so that result (node + latency
+    // or failure) is actually drawn before the dialog closes. Skipped when minimized; cancellable.
+    const val RESULT_HOLD_MS = 1200L
+
     // Floor for the longer per-request timeout used by the retry pass.
     const val RETRY_TIMEOUT_MIN_MS = 5000
 

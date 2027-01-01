@@ -5002,6 +5002,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
                 retryJobs.joinAll()
                 Logs.d("URLTestTrace batch=retryFinished profiles=${retryProfiles.size}")
+                // The last updateRetry and the dialog close would otherwise run back to back on
+                // main, so the final retry result would never be drawn. Hold it briefly while the
+                // dialog is on screen (cancellable: Cancel ends the wait).
+                if (isActive && test.dialogStatus.get() == 0) {
+                    delay(UrlTestRetryDefaults.RESULT_HOLD_MS)
+                }
             }
 
             runOnMainDispatcher {
