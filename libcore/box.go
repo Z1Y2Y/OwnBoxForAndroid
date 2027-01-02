@@ -1101,6 +1101,49 @@ func (b *BoxInstance) resolveStrategyController(groupTag string) urltest.Strateg
 	return nil
 }
 
+// RemoveStrategyMembers removes deleted profiles from every live strategy,
+// including strategies reached via chains and rules. Other users of the
+// underlying outbound and established connections keep their own lifetime.
+func (b *BoxInstance) RemoveStrategyMembers(tagsJSON string) bool {
+	if b == nil || b.Box == nil || b.Outbound() == nil {
+		return false
+	}
+	var tags []string
+	if json.Unmarshal([]byte(tagsJSON), &tags) != nil || len(tags) == 0 {
+		return false
+	}
+	removed := make(map[string]bool, len(tags))
+	for _, tag := range tags {
+		removed[tag] = true
+	}
+	switched := false
+	for _, ob := range b.Outbound().Outbounds() {
+		if group, ok := ob.(*autoselect.AutoSelect); ok && group.RemoveMembers(removed) {
+			switched = true
+		}
+	}
+	if switched {
+		b.resetUrlTestClients()
+	}
+	return true
+}
+
+// SupportsStrategyMemberRemoval reports whether RemoveStrategyMembers can update
+// the live group behind groupTag. MyBox (patch 62): only AutoSelect groups can
+// drop members at runtime; 最低延迟 (urltest) and load-balance groups keep their
+// members until the next rebuild, so Android must not prune their member maps.
+func (b *BoxInstance) SupportsStrategyMemberRemoval(groupTag string) bool {
+	if b == nil || b.Box == nil || b.Outbound() == nil || groupTag == "" {
+		return false
+	}
+	ob, ok := b.Outbound().Outbound(groupTag)
+	if !ok {
+		return false
+	}
+	_, isAutoSelect := ob.(*autoselect.AutoSelect)
+	return isAutoSelect
+}
+
 func (b *BoxInstance) GetGroupSnapshotJSON(groupTag string) string {
 	ctrl := b.resolveStrategyController(groupTag)
 	if ctrl == nil {

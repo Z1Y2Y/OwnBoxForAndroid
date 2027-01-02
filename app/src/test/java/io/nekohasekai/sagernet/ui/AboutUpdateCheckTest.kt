@@ -27,6 +27,9 @@ class AboutUpdateCheckTest {
         assertEquals(0, AboutFragment.AboutContent.compareVersionNames("v27.1.1", "27.1.1"))
         assertTrue(AboutFragment.AboutContent.compareVersionNames("v27.1.1-preview", "27.1.1") < 0)
         assertTrue(AboutFragment.AboutContent.compareVersionNames("v26.12.12.97-preview", "27.1.1") < 0)
+        // MyBox 27.1.1.1 (patch 62): the formal channel (latest v27.1.1) must not offer an "update".
+        assertTrue(AboutFragment.AboutContent.compareVersionNames("v27.1.1", "27.1.1.1") < 0)
+        assertTrue(AboutFragment.AboutContent.compareVersionNames("v27.1.1.1-preview", "27.1.1.1") < 0)
     }
 
     @Test
@@ -39,7 +42,8 @@ class AboutUpdateCheckTest {
         // Startup "preview version" hint (MainActivity) triggers only on preview/beta/alpha labels.
         assertFalse(listOf("preview", "beta", "alpha").any { pre.contains(it, ignoreCase = true) })
         assertEquals(props.getProperty("VERSION_NAME"), pre)
-        assertEquals(0, AboutFragment.AboutContent.compareVersionNames("v" + props.getProperty("LATEST_RELEASE_VERSION"), pre))
+        // LATEST_RELEASE_VERSION may lag a MyBox point release (27.1.1 vs 27.1.1.1) but never lead it.
+        assertTrue(AboutFragment.AboutContent.compareVersionNames("v" + props.getProperty("LATEST_RELEASE_VERSION"), pre) <= 0)
     }
 
 

@@ -512,8 +512,9 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
                     .getOrDefault(emptyList())
                     .filter { !it.ungrouped }
                     .associate { it.id to it.displayName() }
-                val entities = runCatching { SagerDatabase.proxyDao.getEntities(profileIds.toList()) }
-                    .getOrDefault(emptyList())
+                val entities = runCatching {
+                    profileIds.toList().chunked(500).flatMap { SagerDatabase.proxyDao.getEntities(it) }
+                }.getOrDefault(emptyList())
                 buildMap<Long, String> {
                     for (entity in entities) {
                         val groupName = groupMap[entity.groupId]?.takeIf { it.isNotBlank() } ?: continue
@@ -529,7 +530,8 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
 
     private fun updateCheckButtonState(coreChecking: Boolean) {
         val busy = checkingNow || coreChecking
-        binding.btnCheckAll.isEnabled = DataStore.serviceState.started && currentSnapshot != null && !busy
+        // 补丁 62：成员全部删除后的空策略组不可「全部检测」
+        binding.btnCheckAll.isEnabled = DataStore.serviceState.started && !currentSnapshot?.members.isNullOrEmpty() && !busy
         binding.btnCheckAll.setText(if (busy) R.string.strategy_checking else R.string.strategy_check_all)
     }
 

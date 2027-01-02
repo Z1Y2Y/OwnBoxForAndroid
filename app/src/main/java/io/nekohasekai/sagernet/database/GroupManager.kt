@@ -56,7 +56,7 @@ object GroupManager {
 
     suspend fun clearGroup(groupId: Long) {
         DataStore.selectedProxy = 0L
-        SagerDatabase.proxyDao.deleteAll(groupId)
+        if (SagerDatabase.proxyDao.deleteAll(groupId) > 0) ProfileManager.notifyProfilesDeleted()
         iterator { groupUpdated(groupId) }
     }
 
@@ -101,6 +101,7 @@ object GroupManager {
     suspend fun deleteGroup(groupId: Long) {
         SagerDatabase.groupDao.deleteById(groupId)
         SagerDatabase.proxyDao.deleteByGroup(groupId)
+        ProfileManager.notifyProfilesDeleted()
         iterator { groupRemoved(groupId) }
         SubscriptionUpdater.reconfigureUpdater()
     }
@@ -108,6 +109,7 @@ object GroupManager {
     suspend fun deleteGroup(group: List<ProxyGroup>) {
         SagerDatabase.groupDao.deleteGroup(group)
         SagerDatabase.proxyDao.deleteByGroup(group.map { it.id }.toLongArray())
+        ProfileManager.notifyProfilesDeleted()
         for (proxyGroup in group) iterator { groupRemoved(proxyGroup.id) }
         SubscriptionUpdater.reconfigureUpdater()
     }

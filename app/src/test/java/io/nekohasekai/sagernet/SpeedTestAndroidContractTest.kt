@@ -276,9 +276,15 @@ class SpeedTestAndroidContractTest {
         assertTrue(actions.contains("it.adapter?.clearTestResults()"))
         assertTrue(actions.contains("profile.status != 0 && profile.status != 1"))
         assertTrue(
-            actions.contains("SagerDatabase.proxyDao.deleteProxy(toClear)") ||
-                actions.contains("ProfileManager.deleteProfile2("),
+            actions.contains("ProfileManager.deleteProfiles(toClear)"),
         )
+        // 补丁 62：批量删除统一走 deleteProfiles，提交后通知 :bg 同步策略组成员
+        val manager = source("main/java/io/nekohasekai/sagernet/database/ProfileManager.kt")
+        val batch = manager.substringAfter("fun deleteProfiles(").substringBefore("suspend fun deleteProfile(")
+        assertTrue(batch.contains("SagerDatabase.proxyDao.deleteProxy(profiles)"))
+        assertTrue(batch.contains("notifyProfilesDeleted()"))
+        val single = manager.substringAfter("suspend fun deleteProfile(").substringBefore("fun getProfile(")
+        assertTrue(single.contains("notifyProfilesDeleted()"))
         assertTrue(actions.contains("groupFragment.updateSubscriptionInfoCard()"))
     }
 

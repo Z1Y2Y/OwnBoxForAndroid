@@ -1,6 +1,8 @@
 package io.nekohasekai.sagernet.database
 
+import android.content.Intent
 import android.database.sqlite.SQLiteCantOpenDatabaseException
+import io.nekohasekai.sagernet.Action
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.aidl.TrafficData
 import io.nekohasekai.sagernet.fmt.AbstractBean
@@ -113,15 +115,23 @@ object ProfileManager {
         }
     }
 
-    suspend fun deleteProfile2(groupId: Long, profileId: Long) {
-        if (SagerDatabase.proxyDao.deleteById(profileId) == 0) return
-        if (DataStore.selectedProxy == profileId) {
-            DataStore.selectedProxy = 0L
-        }
+    // 补丁 62（上游 4d81fe0e）：每个已提交的删除批次只发一次失效通知，不经 Binder 传大批 ID；
+    // :bg 收到后按数据库实际成员同步运行中的策略组。
+    fun notifyProfilesDeleted() {
+        app.sendBroadcast(Intent(Action.PROFILES_DELETED).setPackage(app.packageName))
+    }
+
+    // 批量删除（多选删除 / 删除不可用 / 去重）：一次事务删除，再发一次通知。
+    fun deleteProfiles(profiles: List<ProxyEntity>) {
+        if (profiles.isEmpty() || SagerDatabase.proxyDao.deleteProxy(profiles) == 0) return
+        val selected = DataStore.selectedProxy
+        if (profiles.any { it.id == selected }) DataStore.selectedProxy = 0L
+        notifyProfilesDeleted()
     }
 
     suspend fun deleteProfile(groupId: Long, profileId: Long) {
         if (SagerDatabase.proxyDao.deleteById(profileId) == 0) return
+        notifyProfilesDeleted()
         if (DataStore.selectedProxy == profileId) {
             DataStore.selectedProxy = 0L
         }

@@ -6,6 +6,7 @@ import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.fmt.TAG_PROXY
+import io.nekohasekai.sagernet.fmt.internal.BalancerMemberResolver
 import io.nekohasekai.sagernet.ktx.Logs
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -18,6 +19,68 @@ import org.json.JSONObject
 object StrategySnapshotHelper {
 
     const val ACTION_CLEAR_LEARNED = -2L
+
+    // A failed query must never be interpreted as a batch of deleted profiles.
+    internal fun missingMembers(
+        groups: Map<Long, List<Long>>,
+        existingIds: (List<Long>) -> List<Long>,
+    ): Set<Long> {
+        val ids = groups.values.flatMapTo(hashSetOf()) { it }
+        val missing = hashSetOf<Long>()
+        for (chunk in ids.asSequence().chunked(500)) {
+            val present = existingIds(chunk).toHashSet()
+            chunk.filterTo(missing) { it !in present }
+        }
+        return missing
+    }
+
+    fun syncDeletedMembers(proxy: ProxyInstance): Boolean {
+        val groups = proxy.safeConfig?.balancerMemberMap ?: return false
+        if (groups.isEmpty()) return false
+        val missing = missingMembers(groups, SagerDatabase.proxyDao::existingIds)
+        return missing.isNotEmpty() && removeMembers(proxy, missing)
+    }
+
+    // A subscription can replace every old ID in one transaction. Only a
+    // rebuild can add the new outbounds if the running strategy has none left.
+    fun hasReplacementMembers(proxy: ProxyInstance): Boolean {
+        val groups = proxy.config.balancerMemberMap
+        if (groups.values.none { it.isEmpty() }) return false
+        val id = resolveActiveStrategy(proxy)?.editProfileId ?: return false
+        if (groups[id]?.isEmpty() != true) return false
+        val bean = SagerDatabase.proxyDao.getById(id)?.balancerBean ?: return false
+        return BalancerMemberResolver.resolve(bean, selfId = id).members.isNotEmpty()
+    }
+
+    // 701bcf1e: BoxInstance so the snapshot path (which only holds a BoxInstance) can call it too.
+    private fun removeMembers(proxy: BoxInstance, missing: Set<Long>): Boolean = synchronized(proxy) {
+        val config = proxy.config
+        // MyBox 补丁 62：只有 AutoSelect（智能选择/优先级/故障转移）能在运行中删成员；
+        // 最低延迟（urltest）与负载均衡组在重建前仍保留旧成员，它们的成员表不能提前裁掉。
+        val box = proxy.box
+        val liveIds = config.balancerMemberMap.filter { (id, members) ->
+            members.any { it in missing } &&
+                config.balancerTagMap[id]?.let { box.supportsStrategyMemberRemoval(it) } == true
+        }.keys
+        if (liveIds.isEmpty()) return@synchronized false
+        val liveMissing = liveIds.flatMapTo(hashSetOf()) { id ->
+            config.balancerMemberMap[id].orEmpty().filter { it in missing }
+        }
+        val tags = config.outboundTagProfileMap.filterValues { it in liveMissing }.keys
+        if (tags.isEmpty() || !box.removeStrategyMembers(JSONArray(tags).toString())) {
+            return@synchronized false
+        }
+        // Publish one complete map to the traffic looper and the active-leaf tracker.
+        config.balancerMemberMap = config.balancerMemberMap.mapValues { (id, members) ->
+            if (id !in liveIds) return@mapValues members
+            val key = "balancer_$id"
+            if (DataStore.getStrategyPinnedProfileId(key) in liveMissing) {
+                DataStore.setStrategyPinnedProfileId(key, 0L)
+            }
+            members.filterNot { it in liveMissing }
+        }
+        true
+    }
 
     data class ActiveStrategyContext(
         val strategyTag: String,
@@ -243,12 +306,14 @@ object StrategySnapshotHelper {
         proxy: BoxInstance,
         ctx: ActiveStrategyContext,
     ): String {
-        val raw = runCatching { JSONObject(rawJson) }.getOrNull() ?: return ""
-        val rawMembers = raw.optJSONArray("members") ?: JSONArray()
+        var raw = runCatching { JSONObject(rawJson) }.getOrNull() ?: return ""
+        var rawMembers = raw.optJSONArray("members") ?: JSONArray()
         val tagProfileMap = proxy.config.outboundTagProfileMap
-        val reverseProfileTagMap = proxy.config.profileTagMap.entries
-            .filter { it.key > 0L }
-            .associate { it.value to it.key }
+        val reverseProfileTagMap by lazy(LazyThreadSafetyMode.NONE) {
+            proxy.config.profileTagMap.entries.asSequence()
+                .filter { it.key > 0L }
+                .associate { it.value to it.key }
+        }
 
         val memberIds = LinkedHashSet<Long>()
         for (i in 0 until rawMembers.length()) {
@@ -257,12 +322,22 @@ object StrategySnapshotHelper {
             val pid = tagProfileMap[tag] ?: reverseProfileTagMap[tag] ?: 0L
             if (pid > 0L) memberIds.add(pid)
         }
-        val entities = if (memberIds.isNotEmpty()) {
-            runCatching { SagerDatabase.proxyDao.getEntities(memberIds.toList()).associateBy { it.id } }
-                .getOrDefault(emptyMap())
-        } else {
-            emptyMap()
+        val entities = runCatching {
+            memberIds.asSequence().chunked(500).flatMap { SagerDatabase.proxyDao.getEntities(it) }
+                .associateBy { it.id }
+        }.getOrNull()
+        // A snapshot can race the deletion broadcast. Re-read the core's new
+        // selection and counts instead of rendering the old tag as a node name.
+        if (entities != null && entities.size < memberIds.size && ctx.kind == "balancer") {
+            val missing = memberIds - entities.keys
+            runCatching {
+                if (removeMembers(proxy, missing)) {
+                    raw = JSONObject(proxy.box.getGroupSnapshotJSON(ctx.strategyTag))
+                    rawMembers = raw.optJSONArray("members") ?: JSONArray()
+                }
+            }.onFailure { Logs.w(it) }
         }
+        val profiles = entities.orEmpty()
 
         val activeTag = raw.optString("activeTag")
         val pinnedTag = raw.optString("pinnedTag")
@@ -278,7 +353,7 @@ object StrategySnapshotHelper {
             val m = rawMembers.optJSONObject(i) ?: continue
             val tag = m.optString("tag")
             val pid = tagProfileMap[tag] ?: reverseProfileTagMap[tag] ?: 0L
-            val displayName = entities[pid]?.displayName() ?: tag
+            val displayName = profiles[pid]?.displayName() ?: tag
             val delay = m.optInt("delay", 0)
             val error = m.optString("error", "")
             val lastCheckMs = m.optLong("lastCheckMs", 0L)
@@ -326,11 +401,11 @@ object StrategySnapshotHelper {
 
         if (activeName.isBlank() && activeTag.isNotBlank()) {
             activeProfileId = tagProfileMap[activeTag] ?: reverseProfileTagMap[activeTag] ?: 0L
-            activeName = entities[activeProfileId]?.displayName() ?: activeTag
+            activeName = profiles[activeProfileId]?.displayName() ?: activeTag
         }
         if (pinnedName.isBlank() && pinnedTag.isNotBlank()) {
             pinnedProfileId = tagProfileMap[pinnedTag] ?: reverseProfileTagMap[pinnedTag] ?: 0L
-            pinnedName = entities[pinnedProfileId]?.displayName() ?: pinnedTag
+            pinnedName = profiles[pinnedProfileId]?.displayName() ?: pinnedTag
         }
 
         val availCount = raw.optInt("availableCount", -1).takeIf { it >= 0 } ?: computedAvailable

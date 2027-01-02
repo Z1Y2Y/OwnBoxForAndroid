@@ -700,6 +700,7 @@ object RawUpdater : GroupUpdater() {
             job.ensureActive()
         }
         if (toDelete.any { it.id == selection }) DataStore.clearRemovedSelection(selection)
+        if (toDelete.isNotEmpty()) ProfileManager.notifyProfilesDeleted()
         finishUpdate(proxyGroup)
 
         currentCoroutineContext().ensureActive()

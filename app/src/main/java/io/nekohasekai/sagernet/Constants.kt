@@ -293,6 +293,8 @@ object Action {
     // 补丁 57：「启用流量图表」开关，热切换 :bg 里的流量历史记录（不重连）
     const val SWITCH_TRAFFIC_HISTORY = "io.nekohasekai.sagernet.SWITCH_TRAFFIC_HISTORY"
     const val EXTRA_ENABLED = "enabled"
+    // 补丁 62（上游 4d81fe0e）：节点删除提交后通知 :bg 同步策略组成员
+    const val PROFILES_DELETED = "com.ownbox.fork.PROFILES_DELETED"
     const val RESTART = "io.nekohasekai.sagernet.RESTART"
 
     // const val SWITCH_WAKE_LOCK = "io.nekohasekai.sagernet.SWITCH_WAKELOCK"
