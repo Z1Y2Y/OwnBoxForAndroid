@@ -1,0 +1,1074 @@
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+index 50518dc3..9022f4a7 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/Constants.kt
+@@ -293,6 +293,8 @@ object Action {
+     // 补丁 57：「启用流量图表」开关，热切换 :bg 里的流量历史记录（不重连）
+     const val SWITCH_TRAFFIC_HISTORY = "io.nekohasekai.sagernet.SWITCH_TRAFFIC_HISTORY"
+     const val EXTRA_ENABLED = "enabled"
++    // 补丁 62（上游 4d81fe0e）：节点删除提交后通知 :bg 同步策略组成员
++    const val PROFILES_DELETED = "com.ownbox.fork.PROFILES_DELETED"
+     const val RESTART = "io.nekohasekai.sagernet.RESTART"
+ 
+     // const val SWITCH_WAKE_LOCK = "io.nekohasekai.sagernet.SWITCH_WAKELOCK"
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
+index def447a6..0f0e1ff9 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt
+@@ -72,10 +72,36 @@ class BaseService {
+ 
+         var lastScreenOffTime = 0L
+ 
++        // 补丁 62（上游 4d81fe0e）：节点被删除后，运行中的策略组不再检测/选用旧成员。
++        private var pendingMemberSync: Job? = null
++
++        private fun syncDeletedMembers() {
++            val current = proxy ?: return
++            pendingMemberSync?.cancel()
++            pendingMemberSync = binder.launch(Dispatchers.IO) {
++                // Let a burst of deletions settle and any in-progress startup finish.
++                delay(100)
++                if (state == State.Connecting) connectingJob?.join()
++                if (state != State.Connected || proxy !== current) return@launch
++                runCatching {
++                    val profileId = current.profile.id
++                    if (StrategySnapshotHelper.syncDeletedMembers(current)) current.looper?.triggerWakeup()
++                    if (StrategySnapshotHelper.hasReplacementMembers(current)) {
++                        withContext(Dispatchers.Main) {
++                            if (proxy === current && state == State.Connected && !manualStopRequested &&
++                                current.profile.id == profileId && DataStore.selectedProxy == profileId
++                            ) service.reload()
++                        }
++                    }
++                }.onFailure { Logs.w(it) }
++            }
++        }
++
+         val receiver = broadcastReceiver { ctx, intent ->
+             when (intent.action) {
+                 Intent.ACTION_SHUTDOWN -> service.persistStats()
+                 Action.RELOAD -> service.reload()
++                Action.PROFILES_DELETED -> syncDeletedMembers()
+                 Action.RESTART -> {
+                     Logs.i("BaseService: received Action.RESTART, forcing full stopRunner(restart = true)")
+                     service.stopRunner(restart = true)
+@@ -837,6 +863,7 @@ class BaseService {
+             if (data.state != State.Connected) return false
+             if (proxy.config.selectorGroupId < 0L) return false
+             if (profileId <= 0L) return false
++            if (proxy.config.balancerMemberMap[profileId]?.isEmpty() == true) return false
+             // A newly selected AWG peer must confirm its own handshake before we report Connected.
+             if (profileId != proxy.profile.id && SagerDatabase.proxyDao.getById(profileId)?.wgBean?.isAwg == true) return false
+             val tag = proxy.config.profileTagMap[profileId]
+@@ -1366,6 +1393,7 @@ class BaseService {
+             if (!data.closeReceiverRegistered) {
+                 val filter = IntentFilter().apply {
+                     addAction(Action.RELOAD)
++                    addAction(Action.PROFILES_DELETED)
+                     addAction(Action.RESTART)
+                     addAction(Intent.ACTION_SHUTDOWN)
+                     addAction(Action.CLOSE)
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt b/app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt
+index f53e1623..67267015 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/bg/StrategySnapshotHelper.kt
+@@ -6,6 +6,7 @@ import io.nekohasekai.sagernet.database.DataStore
+ import io.nekohasekai.sagernet.database.ProxyEntity
+ import io.nekohasekai.sagernet.database.SagerDatabase
+ import io.nekohasekai.sagernet.fmt.TAG_PROXY
++import io.nekohasekai.sagernet.fmt.internal.BalancerMemberResolver
+ import io.nekohasekai.sagernet.ktx.Logs
+ import kotlinx.coroutines.launch
+ import org.json.JSONArray
+@@ -19,6 +20,68 @@ object StrategySnapshotHelper {
+ 
+     const val ACTION_CLEAR_LEARNED = -2L
+ 
++    // A failed query must never be interpreted as a batch of deleted profiles.
++    internal fun missingMembers(
++        groups: Map<Long, List<Long>>,
++        existingIds: (List<Long>) -> List<Long>,
++    ): Set<Long> {
++        val ids = groups.values.flatMapTo(hashSetOf()) { it }
++        val missing = hashSetOf<Long>()
++        for (chunk in ids.asSequence().chunked(500)) {
++            val present = existingIds(chunk).toHashSet()
++            chunk.filterTo(missing) { it !in present }
++        }
++        return missing
++    }
++
++    fun syncDeletedMembers(proxy: ProxyInstance): Boolean {
++        val groups = proxy.safeConfig?.balancerMemberMap ?: return false
++        if (groups.isEmpty()) return false
++        val missing = missingMembers(groups, SagerDatabase.proxyDao::existingIds)
++        return missing.isNotEmpty() && removeMembers(proxy, missing)
++    }
++
++    // A subscription can replace every old ID in one transaction. Only a
++    // rebuild can add the new outbounds if the running strategy has none left.
++    fun hasReplacementMembers(proxy: ProxyInstance): Boolean {
++        val groups = proxy.config.balancerMemberMap
++        if (groups.values.none { it.isEmpty() }) return false
++        val id = resolveActiveStrategy(proxy)?.editProfileId ?: return false
++        if (groups[id]?.isEmpty() != true) return false
++        val bean = SagerDatabase.proxyDao.getById(id)?.balancerBean ?: return false
++        return BalancerMemberResolver.resolve(bean, selfId = id).members.isNotEmpty()
++    }
++
++    // 701bcf1e: BoxInstance so the snapshot path (which only holds a BoxInstance) can call it too.
++    private fun removeMembers(proxy: BoxInstance, missing: Set<Long>): Boolean = synchronized(proxy) {
++        val config = proxy.config
++        // MyBox 补丁 62：只有 AutoSelect（智能选择/优先级/故障转移）能在运行中删成员；
++        // 最低延迟（urltest）与负载均衡组在重建前仍保留旧成员，它们的成员表不能提前裁掉。
++        val box = proxy.box
++        val liveIds = config.balancerMemberMap.filter { (id, members) ->
++            members.any { it in missing } &&
++                config.balancerTagMap[id]?.let { box.supportsStrategyMemberRemoval(it) } == true
++        }.keys
++        if (liveIds.isEmpty()) return@synchronized false
++        val liveMissing = liveIds.flatMapTo(hashSetOf()) { id ->
++            config.balancerMemberMap[id].orEmpty().filter { it in missing }
++        }
++        val tags = config.outboundTagProfileMap.filterValues { it in liveMissing }.keys
++        if (tags.isEmpty() || !box.removeStrategyMembers(JSONArray(tags).toString())) {
++            return@synchronized false
++        }
++        // Publish one complete map to the traffic looper and the active-leaf tracker.
++        config.balancerMemberMap = config.balancerMemberMap.mapValues { (id, members) ->
++            if (id !in liveIds) return@mapValues members
++            val key = "balancer_$id"
++            if (DataStore.getStrategyPinnedProfileId(key) in liveMissing) {
++                DataStore.setStrategyPinnedProfileId(key, 0L)
++            }
++            members.filterNot { it in liveMissing }
++        }
++        true
++    }
++
+     data class ActiveStrategyContext(
+         val strategyTag: String,
+         val strategyKey: String,
+@@ -243,12 +306,14 @@ object StrategySnapshotHelper {
+         proxy: BoxInstance,
+         ctx: ActiveStrategyContext,
+     ): String {
+-        val raw = runCatching { JSONObject(rawJson) }.getOrNull() ?: return ""
+-        val rawMembers = raw.optJSONArray("members") ?: JSONArray()
++        var raw = runCatching { JSONObject(rawJson) }.getOrNull() ?: return ""
++        var rawMembers = raw.optJSONArray("members") ?: JSONArray()
+         val tagProfileMap = proxy.config.outboundTagProfileMap
+-        val reverseProfileTagMap = proxy.config.profileTagMap.entries
+-            .filter { it.key > 0L }
+-            .associate { it.value to it.key }
++        val reverseProfileTagMap by lazy(LazyThreadSafetyMode.NONE) {
++            proxy.config.profileTagMap.entries.asSequence()
++                .filter { it.key > 0L }
++                .associate { it.value to it.key }
++        }
+ 
+         val memberIds = LinkedHashSet<Long>()
+         for (i in 0 until rawMembers.length()) {
+@@ -257,12 +322,22 @@ object StrategySnapshotHelper {
+             val pid = tagProfileMap[tag] ?: reverseProfileTagMap[tag] ?: 0L
+             if (pid > 0L) memberIds.add(pid)
+         }
+-        val entities = if (memberIds.isNotEmpty()) {
+-            runCatching { SagerDatabase.proxyDao.getEntities(memberIds.toList()).associateBy { it.id } }
+-                .getOrDefault(emptyMap())
+-        } else {
+-            emptyMap()
++        val entities = runCatching {
++            memberIds.asSequence().chunked(500).flatMap { SagerDatabase.proxyDao.getEntities(it) }
++                .associateBy { it.id }
++        }.getOrNull()
++        // A snapshot can race the deletion broadcast. Re-read the core's new
++        // selection and counts instead of rendering the old tag as a node name.
++        if (entities != null && entities.size < memberIds.size && ctx.kind == "balancer") {
++            val missing = memberIds - entities.keys
++            runCatching {
++                if (removeMembers(proxy, missing)) {
++                    raw = JSONObject(proxy.box.getGroupSnapshotJSON(ctx.strategyTag))
++                    rawMembers = raw.optJSONArray("members") ?: JSONArray()
++                }
++            }.onFailure { Logs.w(it) }
+         }
++        val profiles = entities.orEmpty()
+ 
+         val activeTag = raw.optString("activeTag")
+         val pinnedTag = raw.optString("pinnedTag")
+@@ -278,7 +353,7 @@ object StrategySnapshotHelper {
+             val m = rawMembers.optJSONObject(i) ?: continue
+             val tag = m.optString("tag")
+             val pid = tagProfileMap[tag] ?: reverseProfileTagMap[tag] ?: 0L
+-            val displayName = entities[pid]?.displayName() ?: tag
++            val displayName = profiles[pid]?.displayName() ?: tag
+             val delay = m.optInt("delay", 0)
+             val error = m.optString("error", "")
+             val lastCheckMs = m.optLong("lastCheckMs", 0L)
+@@ -326,11 +401,11 @@ object StrategySnapshotHelper {
+ 
+         if (activeName.isBlank() && activeTag.isNotBlank()) {
+             activeProfileId = tagProfileMap[activeTag] ?: reverseProfileTagMap[activeTag] ?: 0L
+-            activeName = entities[activeProfileId]?.displayName() ?: activeTag
++            activeName = profiles[activeProfileId]?.displayName() ?: activeTag
+         }
+         if (pinnedName.isBlank() && pinnedTag.isNotBlank()) {
+             pinnedProfileId = tagProfileMap[pinnedTag] ?: reverseProfileTagMap[pinnedTag] ?: 0L
+-            pinnedName = entities[pinnedProfileId]?.displayName() ?: pinnedTag
++            pinnedName = profiles[pinnedProfileId]?.displayName() ?: pinnedTag
+         }
+ 
+         val availCount = raw.optInt("availableCount", -1).takeIf { it >= 0 } ?: computedAvailable
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/GroupManager.kt b/app/src/main/java/io/nekohasekai/sagernet/database/GroupManager.kt
+index aea702b5..d34b25d7 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/GroupManager.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/GroupManager.kt
+@@ -56,7 +56,7 @@ object GroupManager {
+ 
+     suspend fun clearGroup(groupId: Long) {
+         DataStore.selectedProxy = 0L
+-        SagerDatabase.proxyDao.deleteAll(groupId)
++        if (SagerDatabase.proxyDao.deleteAll(groupId) > 0) ProfileManager.notifyProfilesDeleted()
+         iterator { groupUpdated(groupId) }
+     }
+ 
+@@ -101,6 +101,7 @@ object GroupManager {
+     suspend fun deleteGroup(groupId: Long) {
+         SagerDatabase.groupDao.deleteById(groupId)
+         SagerDatabase.proxyDao.deleteByGroup(groupId)
++        ProfileManager.notifyProfilesDeleted()
+         iterator { groupRemoved(groupId) }
+         SubscriptionUpdater.reconfigureUpdater()
+     }
+@@ -108,6 +109,7 @@ object GroupManager {
+     suspend fun deleteGroup(group: List<ProxyGroup>) {
+         SagerDatabase.groupDao.deleteGroup(group)
+         SagerDatabase.proxyDao.deleteByGroup(group.map { it.id }.toLongArray())
++        ProfileManager.notifyProfilesDeleted()
+         for (proxyGroup in group) iterator { groupRemoved(proxyGroup.id) }
+         SubscriptionUpdater.reconfigureUpdater()
+     }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt b/app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt
+index 2755047b..47682956 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/ProfileManager.kt
+@@ -1,6 +1,8 @@
+ package io.nekohasekai.sagernet.database
+ 
++import android.content.Intent
+ import android.database.sqlite.SQLiteCantOpenDatabaseException
++import io.nekohasekai.sagernet.Action
+ import io.nekohasekai.sagernet.R
+ import io.nekohasekai.sagernet.aidl.TrafficData
+ import io.nekohasekai.sagernet.fmt.AbstractBean
+@@ -113,15 +115,23 @@ object ProfileManager {
+         }
+     }
+ 
+-    suspend fun deleteProfile2(groupId: Long, profileId: Long) {
+-        if (SagerDatabase.proxyDao.deleteById(profileId) == 0) return
+-        if (DataStore.selectedProxy == profileId) {
+-            DataStore.selectedProxy = 0L
+-        }
++    // 补丁 62（上游 4d81fe0e）：每个已提交的删除批次只发一次失效通知，不经 Binder 传大批 ID；
++    // :bg 收到后按数据库实际成员同步运行中的策略组。
++    fun notifyProfilesDeleted() {
++        app.sendBroadcast(Intent(Action.PROFILES_DELETED).setPackage(app.packageName))
++    }
++
++    // 批量删除（多选删除 / 删除不可用 / 去重）：一次事务删除，再发一次通知。
++    fun deleteProfiles(profiles: List<ProxyEntity>) {
++        if (profiles.isEmpty() || SagerDatabase.proxyDao.deleteProxy(profiles) == 0) return
++        val selected = DataStore.selectedProxy
++        if (profiles.any { it.id == selected }) DataStore.selectedProxy = 0L
++        notifyProfilesDeleted()
+     }
+ 
+     suspend fun deleteProfile(groupId: Long, profileId: Long) {
+         if (SagerDatabase.proxyDao.deleteById(profileId) == 0) return
++        notifyProfilesDeleted()
+         if (DataStore.selectedProxy == profileId) {
+             DataStore.selectedProxy = 0L
+         }
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/database/ProxyEntity.kt b/app/src/main/java/io/nekohasekai/sagernet/database/ProxyEntity.kt
+index 50faa7bd..85d4555a 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/database/ProxyEntity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/database/ProxyEntity.kt
+@@ -631,6 +631,9 @@ data class ProxyEntity(
+         @Query("SELECT * FROM proxy_entities WHERE id in (:proxyIds)")
+         fun getEntities(proxyIds: List<Long>): List<ProxyEntity>
+ 
++        @Query("SELECT id FROM proxy_entities WHERE id IN (:proxyIds)")
++        fun existingIds(proxyIds: List<Long>): List<Long>
++
+         @Query("SELECT COUNT(*) FROM proxy_entities WHERE groupId = :groupId")
+         fun countByGroup(groupId: Long): Long
+ 
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+index 3b53d507..2da35cdb 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt
+@@ -1430,7 +1430,7 @@ class ConfigBuildResult(
+     var trafficMap: Map<String, List<ProxyEntity>>,
+     var profileTagMap: Map<Long, String>,
+     val selectorGroupId: Long,
+-    val balancerMemberMap: Map<Long, List<Long>> = emptyMap(),
++    @Volatile var balancerMemberMap: Map<Long, List<Long>> = emptyMap(),
+     val balancerTagMap: Map<Long, String> = emptyMap(),
+     val outboundTagProfileMap: Map<String, Long> = emptyMap(),
+     val activeStrategyTag: String = "",
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt b/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt
+index 85b82a4b..fe495b3e 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt
+@@ -700,6 +700,7 @@ object RawUpdater : GroupUpdater() {
+             job.ensureActive()
+         }
+         if (toDelete.any { it.id == selection }) DataStore.clearRemovedSelection(selection)
++        if (toDelete.isNotEmpty()) ProfileManager.notifyProfilesDeleted()
+         finishUpdate(proxyGroup)
+ 
+         currentCoroutineContext().ensureActive()
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
+index 14f1cf26..c0749791 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt
+@@ -3347,9 +3347,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+                     .setMessage(message)
+                     .setPositiveButton(R.string.delete) { _, _ ->
+                         runOnDefaultDispatcher {
+-                            for (profile in toDelete) {
+-                                ProfileManager.deleteProfile2(profile.groupId, profile.id)
+-                            }
++                            ProfileManager.deleteProfiles(toDelete)
+                             onMainDispatcher {
+                                 exitBatchMode()
+                                 if (isCurrentAllGroups()) {
+@@ -3803,7 +3801,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+                                     val removedIds = HashSet<Long>(toClear.size)
+                                     for (profile in toClear) removedIds.add(profile.id)
+                                     runOnDefaultDispatcher {
+-                                        SagerDatabase.proxyDao.deleteProxy(toClear)
++                                        ProfileManager.deleteProfiles(toClear)
+                                         if (removedIds.contains(DataStore.selectedProxy)) {
+                                             DataStore.selectedProxy = 0L
+                                         }
+@@ -3891,7 +3889,7 @@ class ConfigurationFragment @JvmOverloads constructor(
+                                                 DataStore.selectedProxy = keptMapping[currentSelected] ?: 0L
+                                             }
+ 
+-                                            SagerDatabase.proxyDao.deleteProxy(toClear)
++                                            ProfileManager.deleteProfiles(toClear)
+                                             val affectedGroupIds = toClear.map { it.groupId }.distinct().filter { it > 0L }
+                                             if (isAll) {
+                                                 affectedGroupIds.forEach { gid ->
+diff --git a/app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt b/app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt
+index 5bf2e305..718fb02b 100644
+--- a/app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt
++++ b/app/src/main/java/io/nekohasekai/sagernet/ui/StrategyStatsActivity.kt
+@@ -512,8 +512,9 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
+                     .getOrDefault(emptyList())
+                     .filter { !it.ungrouped }
+                     .associate { it.id to it.displayName() }
+-                val entities = runCatching { SagerDatabase.proxyDao.getEntities(profileIds.toList()) }
+-                    .getOrDefault(emptyList())
++                val entities = runCatching {
++                    profileIds.toList().chunked(500).flatMap { SagerDatabase.proxyDao.getEntities(it) }
++                }.getOrDefault(emptyList())
+                 buildMap<Long, String> {
+                     for (entity in entities) {
+                         val groupName = groupMap[entity.groupId]?.takeIf { it.isNotBlank() } ?: continue
+@@ -529,7 +530,8 @@ class StrategyStatsActivity : ThemedActivity(), SagerConnection.Callback {
+ 
+     private fun updateCheckButtonState(coreChecking: Boolean) {
+         val busy = checkingNow || coreChecking
+-        binding.btnCheckAll.isEnabled = DataStore.serviceState.started && currentSnapshot != null && !busy
++        // 补丁 62：成员全部删除后的空策略组不可「全部检测」
++        binding.btnCheckAll.isEnabled = DataStore.serviceState.started && !currentSnapshot?.members.isNullOrEmpty() && !busy
+         binding.btnCheckAll.setText(if (busy) R.string.strategy_checking else R.string.strategy_check_all)
+     }
+ 
+diff --git a/app/src/main/java/moe/matsuri/nb4a/utils/SendLog.kt b/app/src/main/java/moe/matsuri/nb4a/utils/SendLog.kt
+index b861555f..4303f549 100644
+--- a/app/src/main/java/moe/matsuri/nb4a/utils/SendLog.kt
++++ b/app/src/main/java/moe/matsuri/nb4a/utils/SendLog.kt
+@@ -32,8 +32,22 @@ object SendLog {
+         return clean.ifBlank { "OWN" }.take(40)
+     }
+ 
++    private val pemPrivateKeyRegex = Regex(
++        """-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"""
++    )
++    private val jsonSecretFieldRegex = Regex(
++        """(?i)"(password|passwd|uuid|secret|token|private_key|public_key|peer_public_key|pre_shared_key|auth_str|auth|short_id|client_key)"\s*:\s*"[^"]*""""
++    )
++    private val sensitiveSettingLineRegex = Regex(
++        """(?i)^(\s*(?:webdavServer|webdavUrl|webdavUsername|webdavPassword|webdavPath|mixedUsername|mixedPassword|clashApiSecret)\s*:\s*)(.+)$"""
++    )
++    private val dnsHostsSettingLineRegex = Regex("""(?i)^(\s*dnsHosts\s*:\s*)(.*)$""")
++    private val settingEntryRegex = Regex("""^[A-Za-z][A-Za-z0-9_.-]*\s*:""")
++
+     internal fun redactLogText(input: String): String {
+-        return input
++        val preCleaned = input
++            .replace(pemPrivateKeyRegex, "[REDACTED_PEM]")
++            .replace(jsonSecretFieldRegex, "\"$1\":\"[REDACTED]\"")
+             .replace(Regex("""(?i)(authorization\s*[:=]\s*basic\s+)\S+"""), "$1[REDACTED]")
+             .replace(Regex("""(?i)(authorization\s*[:=]\s*bearer\s+)\S+"""), "$1[REDACTED]")
+             .replace(Regex("""(?i)\b(bearer)\s+[A-Za-z0-9\-._~+/]+=*"""), "$1 [REDACTED]")
+@@ -43,6 +57,50 @@ object SendLog {
+             )
+             .replace(Regex("""([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@"""), "$1$2:[REDACTED]@")
+             .replace(Regex("""AGE-SECRET-KEY-1[0-9A-Z]+"""), "[REDACTED_AGE_SECRET_KEY]")
++
++        var inDnsHostsBlock = false
++        val out = StringBuilder(preCleaned.length)
++        val lines = preCleaned.lines()
++        for ((index, line) in lines.withIndex()) {
++            if (index > 0) out.append('\n')
++            val dnsMatch = dnsHostsSettingLineRegex.matchEntire(line)
++            if (dnsMatch != null) {
++                val value = dnsMatch.groupValues[2]
++                out.append(dnsMatch.groupValues[1])
++                if (value.isNotBlank()) out.append("[REDACTED]")
++                inDnsHostsBlock = true
++                continue
++            }
++            if (inDnsHostsBlock) {
++                if (line.isBlank() || settingEntryRegex.containsMatchIn(line) || line == "Logcat:") {
++                    inDnsHostsBlock = false
++                } else {
++                    out.append("[REDACTED]")
++                    continue
++                }
++            }
++            val settingMatch = sensitiveSettingLineRegex.matchEntire(line)
++            if (settingMatch != null) {
++                out.append(settingMatch.groupValues[1]).append("[REDACTED]")
++            } else {
++                out.append(line)
++            }
++        }
++        return out.toString()
++    }
++
++    internal fun buildRedactedLogText(): String {
++        val sb = StringBuilder()
++        sb.appendLine(redactLogText(CrashHandler.buildReportHeader()))
++        sb.appendLine("Logcat:")
++        try {
++            sb.appendLine(redactLogText(readLogcat()))
++        } catch (e: java.io.IOException) {
++            Logs.w(e)
++            sb.appendLine("Export logcat error: " + redactLogText(CrashHandler.formatThrowable(e)))
++        }
++        sb.appendLine(redactLogText(getNekoLog(MAX_NEKO_LOG_EXPORT_BYTES).toString(Charsets.UTF_8)))
++        return sb.toString()
+     }
+ 
+     suspend fun sendLog(context: Context, title: String) {
+@@ -53,15 +111,7 @@ object SendLog {
+                 val file = File.createTempFile("${sanitizeFilenamePrefix(title)}_", ".log", directory)
+                 pendingFile = file
+                 file.bufferedWriter().use { writer ->
+-                    writer.appendLine(redactLogText(CrashHandler.buildReportHeader()))
+-                    writer.appendLine("Logcat:")
+-                    try {
+-                        writer.appendLine(redactLogText(readLogcat()))
+-                    } catch (e: java.io.IOException) {
+-                        Logs.w(e)
+-                        writer.appendLine("Export logcat error: " + redactLogText(CrashHandler.formatThrowable(e)))
+-                    }
+-                    writer.appendLine(redactLogText(getNekoLog(MAX_NEKO_LOG_EXPORT_BYTES).toString(Charsets.UTF_8)))
++                    writer.write(buildRedactedLogText())
+                 }
+                 file
+             }
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/SpeedTestAndroidContractTest.kt b/app/src/test/java/io/nekohasekai/sagernet/SpeedTestAndroidContractTest.kt
+index dca3e8a2..ba62b062 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/SpeedTestAndroidContractTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/SpeedTestAndroidContractTest.kt
+@@ -276,9 +276,15 @@ class SpeedTestAndroidContractTest {
+         assertTrue(actions.contains("it.adapter?.clearTestResults()"))
+         assertTrue(actions.contains("profile.status != 0 && profile.status != 1"))
+         assertTrue(
+-            actions.contains("SagerDatabase.proxyDao.deleteProxy(toClear)") ||
+-                actions.contains("ProfileManager.deleteProfile2("),
++            actions.contains("ProfileManager.deleteProfiles(toClear)"),
+         )
++        // 补丁 62：批量删除统一走 deleteProfiles，提交后通知 :bg 同步策略组成员
++        val manager = source("main/java/io/nekohasekai/sagernet/database/ProfileManager.kt")
++        val batch = manager.substringAfter("fun deleteProfiles(").substringBefore("suspend fun deleteProfile(")
++        assertTrue(batch.contains("SagerDatabase.proxyDao.deleteProxy(profiles)"))
++        assertTrue(batch.contains("notifyProfilesDeleted()"))
++        val single = manager.substringAfter("suspend fun deleteProfile(").substringBefore("fun getProfile(")
++        assertTrue(single.contains("notifyProfilesDeleted()"))
+         assertTrue(actions.contains("groupFragment.updateSubscriptionInfoCard()"))
+     }
+ 
+diff --git a/app/src/test/java/io/nekohasekai/sagernet/bg/StrategySnapshotTest.kt b/app/src/test/java/io/nekohasekai/sagernet/bg/StrategySnapshotTest.kt
+index c93568d2..a355ed46 100644
+--- a/app/src/test/java/io/nekohasekai/sagernet/bg/StrategySnapshotTest.kt
++++ b/app/src/test/java/io/nekohasekai/sagernet/bg/StrategySnapshotTest.kt
+@@ -11,6 +11,30 @@ import org.junit.Test
+ 
+ class StrategySnapshotTest {
+ 
++    // 补丁 62（上游 4d81fe0e）：删除同步只按去重后的运行成员分批查询，查询失败不当成删除。
++    @Test
++    fun deletionChecksOnlyDistinctRuntimeMembersInBoundedQueries() {
++        val groups = mapOf(10L to (1L..97L).toList(), 20L to (27L..1100L).toList())
++        val queries = mutableListOf<Long>()
++        val deleted = StrategySnapshotHelper.missingMembers(groups) { ids ->
++            assertTrue(ids.size in 1..500)
++            queries.addAll(ids)
++            ids.filterNot { it in 27L..97L }
++        }
++        assertEquals(1100, queries.size)
++        assertEquals(1100, queries.distinct().size)
++        assertEquals((27L..97L).toSet(), deleted)
++        assertEquals((1L..26L).toList(), groups.getValue(10L).filterNot { it in deleted })
++    }
++
++    @Test(expected = IllegalStateException::class)
++    fun interruptedMemberQueryNeverReturnsAPartialDeletion() {
++        StrategySnapshotHelper.missingMembers(mapOf(1L to (1L..501L).toList())) {
++            if (it.size < 500) error("database unavailable")
++            emptyList()
++        }
++    }
++
+     @Test
+     fun parseReturnsNullOnEmptyMalformedOrInactiveJson() {
+         assertNull(StrategySnapshot.parse(null))
+diff --git a/app/src/test/java/moe/matsuri/nb4a/utils/SendLogRedactionTest.kt b/app/src/test/java/moe/matsuri/nb4a/utils/SendLogRedactionTest.kt
+new file mode 100644
+index 00000000..c00eaa82
+--- /dev/null
++++ b/app/src/test/java/moe/matsuri/nb4a/utils/SendLogRedactionTest.kt
+@@ -0,0 +1,52 @@
++package moe.matsuri.nb4a.utils
++
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class SendLogRedactionTest {
++
++    @Test
++    fun redactsSettingsLinesMultilineDnsHostsJsonSecretsAndPem() {
++        val raw = """
++            Settings:
++            webdavServer: https://dav.private.example/backup
++            webdavUsername: alice
++            webdavPassword: super-password
++            webdavPath: /ownbox/secret
++            mixedUsername: proxyuser
++            dnsHosts: my.node.example 1.2.3.4
++            other.node.example 5.6.7.8
++            logLevel: 2
++            Logcat:
++            debug {"password":"json-pass","uuid":"1234-5678","private_key":"priv-key-val"}
++            -----BEGIN PRIVATE KEY-----
++            MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw
++            -----END PRIVATE KEY-----
++            AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ
++        """.trimIndent()
++
++        val redacted = SendLog.redactLogText(raw)
++
++        val leaked = listOf(
++            "dav.private.example",
++            "alice",
++            "super-password",
++            "/ownbox/secret",
++            "proxyuser",
++            "my.node.example",
++            "other.node.example",
++            "json-pass",
++            "1234-5678",
++            "priv-key-val",
++            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw",
++            "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
++        )
++        for (secret in leaked) {
++            assertFalse("Log secret leaked: $secret\n$redacted", redacted.contains(secret))
++        }
++        assertTrue(redacted.contains("logLevel: 2"))
++        assertTrue(redacted.contains("[REDACTED_PEM]"))
++        assertTrue(redacted.contains("[REDACTED_AGE_SECRET_KEY]"))
++    }
++}
+diff --git a/libcore/box.go b/libcore/box.go
+index 4e486058..f919d401 100644
+--- a/libcore/box.go
++++ b/libcore/box.go
+@@ -1101,6 +1101,49 @@ func (b *BoxInstance) resolveStrategyController(groupTag string) urltest.Strateg
+ 	return nil
+ }
+ 
++// RemoveStrategyMembers removes deleted profiles from every live strategy,
++// including strategies reached via chains and rules. Other users of the
++// underlying outbound and established connections keep their own lifetime.
++func (b *BoxInstance) RemoveStrategyMembers(tagsJSON string) bool {
++	if b == nil || b.Box == nil || b.Outbound() == nil {
++		return false
++	}
++	var tags []string
++	if json.Unmarshal([]byte(tagsJSON), &tags) != nil || len(tags) == 0 {
++		return false
++	}
++	removed := make(map[string]bool, len(tags))
++	for _, tag := range tags {
++		removed[tag] = true
++	}
++	switched := false
++	for _, ob := range b.Outbound().Outbounds() {
++		if group, ok := ob.(*autoselect.AutoSelect); ok && group.RemoveMembers(removed) {
++			switched = true
++		}
++	}
++	if switched {
++		b.resetUrlTestClients()
++	}
++	return true
++}
++
++// SupportsStrategyMemberRemoval reports whether RemoveStrategyMembers can update
++// the live group behind groupTag. MyBox (patch 62): only AutoSelect groups can
++// drop members at runtime; 最低延迟 (urltest) and load-balance groups keep their
++// members until the next rebuild, so Android must not prune their member maps.
++func (b *BoxInstance) SupportsStrategyMemberRemoval(groupTag string) bool {
++	if b == nil || b.Box == nil || b.Outbound() == nil || groupTag == "" {
++		return false
++	}
++	ob, ok := b.Outbound().Outbound(groupTag)
++	if !ok {
++		return false
++	}
++	_, isAutoSelect := ob.(*autoselect.AutoSelect)
++	return isAutoSelect
++}
++
+ func (b *BoxInstance) GetGroupSnapshotJSON(groupTag string) string {
+ 	ctrl := b.resolveStrategyController(groupTag)
+ 	if ctrl == nil {
+diff --git a/libcore/protocol/amneziawg/bridge.go b/libcore/protocol/amneziawg/bridge.go
+index eb431771..19de61be 100644
+--- a/libcore/protocol/amneziawg/bridge.go
++++ b/libcore/protocol/amneziawg/bridge.go
+@@ -100,16 +100,22 @@ func (b *Bridge) Close() error {
+ 	b.closeOnce.Do(func() {
+ 		b.cancel()
+ 		_ = b.listener.Close()
+-		// A tunnel DNS read can outlive ctx cancellation until its socket deadline.
+-		// Close the session's netstack first to wake those readers. Synchronize
+-		// with lazy initialization so no adapter can appear after shutdown.
++		// Synchronize with lazy initialization before releasing the UDP bind.
+ 		b.deviceMu.Lock()
+ 		active := b.active
+ 		b.deviceMu.Unlock()
+-		if active != nil {
+-			active.Close()
++		if active == nil {
++			b.streams.Wait()
++			return
+ 		}
+-		b.streams.Wait()
++		// DNS writes may outlive cancellation. Down stops the peers and releases
++		// their sockets now. Keep the TUN reader alive until the last writer exits
++		// so WriteNotify cannot send on a closed channel during a reload.
++		_ = active.Down()
++		go func() {
++			b.streams.Wait()
++			active.Close()
++		}()
+ 	})
+ 	return nil
+ }
+diff --git a/libcore/protocol/amneziawg/bridge_test.go b/libcore/protocol/amneziawg/bridge_test.go
+index 349cfb37..b3e4e0c2 100644
+--- a/libcore/protocol/amneziawg/bridge_test.go
++++ b/libcore/protocol/amneziawg/bridge_test.go
+@@ -95,4 +95,13 @@ func TestCloseInterruptsTunnelLookup(t *testing.T) {
+ 	if elapsed := time.Since(start); elapsed > 2*time.Second {
+ 		t.Fatalf("closing a DNS lookup waited for a socket timeout: %v", elapsed)
+ 	}
++	if bridge.PollHandshake() != "closed" {
++		t.Fatal("shutdown still accepts handshake requests")
++	}
++	// The in-flight lookup has two 5-second attempts with this DNS server.
++	select {
++	case <-bridge.active.Wait():
++	case <-time.After(15 * time.Second):
++		t.Fatal("device was not released after pending DNS writes drained")
++	}
+ }
+diff --git a/libcore/protocol/autoselect/outbound.go b/libcore/protocol/autoselect/outbound.go
+index 77f05976..51174ca6 100644
+--- a/libcore/protocol/autoselect/outbound.go
++++ b/libcore/protocol/autoselect/outbound.go
+@@ -372,14 +372,18 @@ func (g *AutoSelect) resolveOutboundsLocked() error {
+ 
+ func (g *AutoSelect) outboundByTag(tag string) adapter.Outbound {
+ 	g.outboundsMu.RLock()
+-	ob := g.outbounds[tag]
++	ob, known := g.outbounds[tag]
+ 	g.outboundsMu.RUnlock()
+-	if ob != nil {
++	if known {
+ 		return ob
+ 	}
+ 	if loaded, ok := g.outbound.Outbound(tag); ok {
+ 		g.outboundsMu.Lock()
+-		g.outbounds[tag] = loaded
++		if current, known := g.outbounds[tag]; known {
++			loaded = current
++		} else {
++			g.outbounds[tag] = loaded
++		}
+ 		g.outboundsMu.Unlock()
+ 		return loaded
+ 	}
+@@ -514,8 +518,54 @@ func (g *AutoSelect) Touch() {
+ 	}
+ }
+ 
++// RemoveMembers updates selection and probe targets together. The original
++// dependency slice belongs to sing-box and must remain immutable after Start.
++// Return true only when the active carrier was removed.
++func (g *AutoSelect) RemoveMembers(removed map[string]bool) bool {
++	s := g.scorer
++	s.mu.Lock()
++	g.outboundsMu.Lock()
++	before := len(s.order)
++	s.order = slices.DeleteFunc(s.order, func(tag string) bool {
++		if !removed[tag] {
++			return false
++		}
++		delete(s.members, tag)
++		// An old probe queue must not reload this entry from the manager.
++		g.outbounds[tag] = nil
++		return true
++	})
++	g.outboundsMu.Unlock()
++	if len(s.order) == before {
++		s.mu.Unlock()
++		return false
++	}
++	if removed[s.pinnedTag] {
++		s.pinnedTag = ""
++	}
++	// MyBox scorer has no fastestTag/lastGoodTag (upstream-only fields); clear
++	// the previous-carrier marker instead so transitions never name a deleted tag.
++	if removed[s.prevActiveTag] {
++		s.prevActiveTag = ""
++	}
++	switched := removed[s.activeTag]
++	if switched {
++		s.activeTag = ""
++		s.evaluateLocked(g.now())
++	}
++	s.mu.Unlock()
++	g.passive.removeMembers(removed)
++	go g.saveStateWithMode(true)
++	return switched
++}
++
+ func (g *AutoSelect) All() []string {
+-	return append([]string(nil), g.tags...)
++	if g.prober == nil {
++		g.scorer.mu.RLock()
++		defer g.scorer.mu.RUnlock()
++		return append([]string(nil), g.scorer.order...)
++	}
++	return g.prober.allTargets()
+ }
+ 
+ func (g *AutoSelect) References() ([]string, []string) {
+@@ -531,12 +581,12 @@ func (g *AutoSelect) PerformUpdateCheck() {
+ }
+ 
+ func (g *AutoSelect) URLTest(ctx context.Context) (map[string]uint16, error) {
+-	results := g.prober.runProbeBatch(ctx, append([]string(nil), g.tags...), time.Time{})
++	results := g.prober.runProbeBatch(ctx, g.All(), time.Time{})
+ 	return results, nil
+ }
+ 
+ func (g *AutoSelect) InterfaceUpdated(ctx context.Context) {
+-	if g.prober != nil {
++	if g.started.Load() && g.prober != nil {
+ 		g.prober.InterfaceUpdated(ctx)
+ 	}
+ }
+diff --git a/libcore/protocol/autoselect/passive.go b/libcore/protocol/autoselect/passive.go
+index c5a19e6d..9064fb26 100644
+--- a/libcore/protocol/autoselect/passive.go
++++ b/libcore/protocol/autoselect/passive.go
+@@ -240,6 +240,30 @@ func (p *passiveTracker) LearnedSiteCount(now time.Time) int {
+ 	return cnt
+ }
+ 
++func (p *passiveTracker) removeMembers(removed map[string]bool) {
++	if p == nil {
++		return
++	}
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	for tag := range p.nodes {
++		if removed[tag] {
++			delete(p.nodes, tag)
++		}
++	}
++	for key := range p.siteAvoid {
++		if removed[key.nodeTag] {
++			delete(p.siteAvoid, key)
++		}
++	}
++	for site, el := range p.siteMap {
++		if removed[el.Value.(*siteEntry).nodeTag] {
++			p.siteList.Remove(el)
++			delete(p.siteMap, site)
++		}
++	}
++}
++
+ func (p *passiveTracker) ClearLearned() {
+ 	if p == nil {
+ 		return
+diff --git a/libcore/protocol/autoselect/probe.go b/libcore/protocol/autoselect/probe.go
+index e14a356e..0c7b0b6f 100644
+--- a/libcore/protocol/autoselect/probe.go
++++ b/libcore/protocol/autoselect/probe.go
+@@ -150,6 +150,8 @@ func (p *prober) allTargets() []string {
+ 	if p.scorer == nil {
+ 		return nil
+ 	}
++	p.scorer.mu.RLock()
++	defer p.scorer.mu.RUnlock()
+ 	return append([]string(nil), p.scorer.order...)
+ }
+ 
+diff --git a/libcore/protocol/autoselect/removal_test.go b/libcore/protocol/autoselect/removal_test.go
+new file mode 100644
+index 00000000..b881482b
+--- /dev/null
++++ b/libcore/protocol/autoselect/removal_test.go
+@@ -0,0 +1,114 @@
++package autoselect
++
++import (
++	"context"
++	"fmt"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/log"
++)
++
++func TestRemoveDeletedStrategyMembers(t *testing.T) {
++	for _, mode := range []string{SelectionModeLatency, SelectionModePriority, SelectionModeFallback} {
++		t.Run(mode, func(t *testing.T) {
++			mgr := &mockOutboundManager{items: make(map[string]adapter.Outbound)}
++			tags := make([]string, 97)
++			removed := make(map[string]bool)
++			for i := range tags {
++				tag := fmt.Sprintf("node-%d", i)
++				tags[i] = tag
++				mgr.items[tag] = newMockMember(tag)
++				if i >= 26 {
++					removed[tag] = true
++				}
++			}
++			g, err := NewAutoSelect(newAutoSelectTestContext(mgr), nil, log.NewNOPFactory().Logger(), "smart",
++				AutoSelectOptions{Outbounds: outboundRefs(tags...), SelectionMode: mode})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer g.Close()
++			now := time.Now()
++			for _, tag := range tags[:26] {
++				g.scorer.recordSample(tag, 100, nil, now)
++			}
++			for _, tag := range tags[26:] {
++				g.scorer.recordSample(tag, 0, errTestFail, now)
++			}
++			g.passive.RecordSuccess(tags[26], "stale.example.org", time.Millisecond)
++			g.PinOutbound(tags[1])
++			if g.RemoveMembers(removed) || g.RemoveMembers(removed) {
++				t.Fatal("deleting backups changed the active carrier")
++			}
++			snap := g.GroupSnapshot()
++			if snap.TotalCount != 26 || snap.AvailableCount != 26 || len(snap.Members) != 26 ||
++				snap.PinnedTag != tags[1] || snap.ActiveTag != tags[1] || snap.LearnedSiteCount != 0 {
++				t.Fatalf("unexpected snapshot after removal: %+v", snap)
++			}
++			if g.PinOutbound(tags[26]) || g.outboundByTag(tags[26]) != nil {
++				t.Fatal("deleted member can still be pinned or resolved")
++			}
++			var probes atomic.Int32
++			g.prober.probeFn = func(_ context.Context, tag string) (uint16, error) {
++				if removed[tag] {
++					t.Errorf("retested deleted member %q", tag)
++				}
++				probes.Add(1)
++				return 100, nil
++			}
++			g.CheckAndSnapshot(context.Background())
++			if probes.Load() != 26 {
++				t.Fatalf("manual check probed %d members, want 26", probes.Load())
++			}
++			if !g.RemoveMembers(map[string]bool{tags[1]: true}) || g.PinnedOutbound() != "" || g.Now() != tags[0] {
++				t.Fatal("deleting a pin did not select a surviving member")
++			}
++			for _, tag := range tags {
++				removed[tag] = true
++			}
++			g.RemoveMembers(removed)
++			if g.Now() != "" || len(g.All()) != 0 || len(g.scorer.candidateOrder("", now, g.passive)) != 0 {
++				t.Fatal("empty strategy retained an outbound")
++			}
++		})
++	}
++}
++
++func TestDeletionDuringLatencyCheck(t *testing.T) {
++	mgr := &mockOutboundManager{items: map[string]adapter.Outbound{"a": newMockMember("a"), "b": newMockMember("b")}}
++	g, err := NewAutoSelect(newAutoSelectTestContext(mgr), nil, log.NewNOPFactory().Logger(), "smart",
++		AutoSelectOptions{Outbounds: outboundRefs("a", "b"), ProbeConcurrency: 1})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer g.Close()
++	started, release := make(chan struct{}), make(chan struct{})
++	g.prober.probeFn = func(_ context.Context, tag string) (uint16, error) {
++		if tag == "a" {
++			close(started)
++			<-release
++			return 1, nil
++		}
++		return 90, nil
++	}
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		g.CheckAndSnapshot(context.Background())
++	}()
++	select {
++	case <-started:
++	case <-time.After(2 * time.Second):
++		t.Fatal("check did not start")
++	}
++	g.RemoveMembers(map[string]bool{"a": true})
++	close(release)
++	<-done
++	snap := g.GroupSnapshot()
++	if snap.TotalCount != 1 || snap.ActiveTag != "b" || snap.AvailableCount != 1 {
++		t.Fatalf("late reply revived a deleted member: %+v", snap)
++	}
++}
+diff --git a/libcore/protocol/autoselect/scorer.go b/libcore/protocol/autoselect/scorer.go
+index 851d0564..7e1969dd 100644
+--- a/libcore/protocol/autoselect/scorer.go
++++ b/libcore/protocol/autoselect/scorer.go
+@@ -234,10 +234,7 @@ func (s *scorer) shouldRetryFailedMember(tag string) bool {
+ 	s.mu.RLock()
+ 	defer s.mu.RUnlock()
+ 	st := s.members[tag]
+-	if st == nil {
+-		return true
+-	}
+-	return st.checkCount == 0 || st.available
++	return st != nil && (st.checkCount == 0 || st.available)
+ }
+ 
+ func (s *scorer) sampleCounts(tag string) (total, fails int, lastDelay uint16) {
+diff --git a/libcore/protocol/urltest/outbound.go b/libcore/protocol/urltest/outbound.go
+index d40ace95..4f2f3a7b 100644
+--- a/libcore/protocol/urltest/outbound.go
++++ b/libcore/protocol/urltest/outbound.go
+@@ -254,10 +254,10 @@ func (s *URLTest) PerformUpdateCheck() {
+ 
+ func (s *URLTest) InterfaceUpdated(ctx context.Context) {
+ 	grp := s.group
+-	if grp == nil {
++	if grp == nil || !grp.started.Load() || grp.closed.Load() {
+ 		return
+ 	}
+-	if grp.pause.IsDevicePaused() || grp.pause.IsNetworkPaused() {
++	if grp.pause != nil && (grp.pause.IsDevicePaused() || grp.pause.IsNetworkPaused()) {
+ 		return
+ 	}
+ 	go func() {
+diff --git a/libcore/protocol/urltest/outbound_test.go b/libcore/protocol/urltest/outbound_test.go
+index cd1f865e..2f703c7b 100644
+--- a/libcore/protocol/urltest/outbound_test.go
++++ b/libcore/protocol/urltest/outbound_test.go
+@@ -707,3 +707,13 @@ func TestURLTestGroupClosePreventsTickerResurrection(t *testing.T) {
+ 	}
+ }
+ 
++
++func TestInterfaceUpdateOutsideGroupLifetime(t *testing.T) {
++	s := &URLTest{group: &URLTestGroup{}}
++	s.InterfaceUpdated(context.Background())
++	s.group.closed.Store(true)
++	s.InterfaceUpdated(context.Background())
++	if s.lastInterfaceCheck.Load() != 0 {
++		t.Fatal("interface change queued a probe outside group lifetime")
++	}
++}
+diff --git a/libcore/strategy_member_removal_test.go b/libcore/strategy_member_removal_test.go
+new file mode 100644
+index 00000000..aa2154f5
+--- /dev/null
++++ b/libcore/strategy_member_removal_test.go
+@@ -0,0 +1,45 @@
++package libcore
++
++import (
++	"testing"
++
++	box "github.com/sagernet/sing-box"
++)
++
++// Upstream 4d81fe0e (v27.1.1.1-preview) regression test, plus the MyBox
++// SupportsStrategyMemberRemoval guard (patch 62).
++func TestRemoveStrategyMembersAcrossGroups(t *testing.T) {
++	ctx, opts, err := parseCandidate(`{"outbounds":[
++		{"type":"direct","tag":"one"},{"type":"direct","tag":"two"},
++		{"type":"autoselect","tag":"main","outbounds":["one","two"]},
++		{"type":"autoselect","tag":"other","outbounds":["two","one"]},
++		{"type":"autoselect","tag":"separate","outbounds":["two"]},
++		{"type":"urltest","tag":"least","outbounds":["one","two"]}
++	]}`)
++	if err != nil {
++		t.Fatal(err)
++	}
++	b, err := box.New(box.Options{Context: ctx, Options: *opts})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer b.Close()
++	instance := &BoxInstance{Box: b}
++	if !instance.SupportsStrategyMemberRemoval("main") || instance.SupportsStrategyMemberRemoval("least") ||
++		instance.SupportsStrategyMemberRemoval("one") || instance.SupportsStrategyMemberRemoval("missing") {
++		t.Fatal("unexpected live-removal support result")
++	}
++	if !instance.PinGroupOutbound("main", "one") || instance.RemoveStrategyMembers("malformed") ||
++		!instance.RemoveStrategyMembers(`["one"]`) {
++		t.Fatal("unexpected membership update result")
++	}
++	for _, group := range []string{"main", "other", "separate"} {
++		snap := instance.resolveStrategyController(group).GroupSnapshot()
++		if snap.TotalCount != 1 || snap.ActiveTag != "two" || snap.PinnedTag != "" {
++			t.Fatalf("%s: %+v", group, snap)
++		}
++	}
++	if _, ok := b.Outbound().Outbound("one"); !ok {
++		t.Fatal("removed unrelated route target")
++	}
++}

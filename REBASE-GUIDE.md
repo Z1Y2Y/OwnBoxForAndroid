@@ -1,7 +1,7 @@
 # 换底包操作手册（OwnBox 补丁集 rebase 指南）
 
 本手册讲：上游 OwnBox 出新版时，如何把 MyBox 的 15 项移植改动 + 正式版修复/撤销
-补丁（15–31、33–61；无 32 号）贴到新底包上，不用从头重做。
+补丁（15–31、33–62；无 32 号）贴到新底包上，不用从头重做。
 
 - 底包（本次补丁基于）：Own716/OwnBoxForAndroid **v26.12.12**（正式版 tag），
   commit `2febdba1`（2026-12-13 由 v26.12.1.27-preview `3eebbc85` 跟进；SINGBOX_VERSION
@@ -9,7 +9,12 @@
 - .85 参考（移植效果的来源）：Z1Y2Y/OwnBoxForAndroid `mybox` 分支，
   commit `db83f95f`（"MyBox 26.11.3.85"，2026-11-14）
 - 移植后状态：test6，test1 分支 HEAD `08cd4562`（= 远程 test1 `d9bd716a`）
-- 正式版当前状态：**27.1.1 / 2707**（2027-01-01，同代码重编：版本标签改为与上游正式版名称相同的 **27.1.1**，代码与 27.1.1.1 / 2707
+- 正式版当前状态：**27.1.1.1 / 2708**（2027-01-02，nb4a VERSION_NAME / PRE_VERSION_NAME 27.1.1.1、VERSION_CODE 645、LATEST_RELEASE_VERSION 仍 27.1.1，
+  `-PoverrideVersionCode=2708`；SINGBOX_VERSION v1.15.0-beta.6 不变），formal `1b89f464`（补丁 62 + nb4a + 单测）+ workflow `22910086`，CI run 53304995213，
+  APK `MyBox-27.1.1.1-arm64-v8a`（26,616,346 字节，sha256 c47bc08b…，未真机测试）。新增补丁 62：上游 v27.1.1.1-preview 4d81fe0e 策略组删除成员同步
+  （MyBox 只对 autoselect 组在线删成员，最低延迟 urltest / 负载均衡保持到重建）+ 701bcf1e AmneziaWG 关闭修复 + v27.1.1.2-preview c46e1994 仅日志脱敏；
+  beta.8 相关（go.mod、DeviceHostname、WireGuard 出站列表、IPMatchPTR、CreateEndpoint 测试桩）与运行时配置导出/排障 ZIP 不取。下一次修复 **27.1.1.2 / 2709**（nb4a 646，按惯例推断）。
+- 前一状态：**27.1.1 / 2707**（2027-01-01，同代码重编：版本标签改为与上游正式版名称相同的 **27.1.1**，代码与 27.1.1.1 / 2707
   （`4db39a95`）及 26.12.12.7 / 2706 同版重编 `b269d4a5` 完全相同；nb4a VERSION_NAME / PRE_VERSION_NAME 27.1.1、VERSION_CODE 644 不变、
   LATEST_RELEASE_VERSION 27.1.1，靠 `-PoverrideVersionCode=2707`），formal `42f73877`（nb4a + 单测）+ workflow `804ced43`，CI run 53003407863，
   APK `MyBox-27.1.1-arm64-v8a`（26,607,835 字节，sha256 11d35364…，未真机测试）。版本标签约定：**标签 = 上游正式版名称**；下一次修复按惯例为 **27.1.1.1 / 2708**（nb4a 645）。
@@ -33,12 +38,12 @@
   2704 为 `324cbf23`（run 52758802323）：只改补丁 56：主节点提醒网络闸门不再要求 VALIDATED，直连检测单独决定（`e376cc92`，workflow `324cbf23`）。
   2703 为 `2b367fcd`（run 52756554481）：  无上游内容：新建补丁 56（当前主节点失效提醒、反复中断提示），路由节点亮屏快档并入补丁 36，URL 测试复测提速并入补丁 40，
   补丁 48 仅上下文重生成（zh-rTW 整文件 hunk 带上补丁 40 新增的一行）。
-  上游已评估到 **v27.1.1**（`ee186074`，= .97-preview + 文档/发布/贡献者；内置指南模块不取）；补丁对应关系截至 **v26.12.12.97-preview**（.77 `b18f9c97`、.80、.81、.83 跳过；.82 `4e2c061d` 部分 → 补丁 55；.84 `f3df457e` 部分 → 并入补丁 40；.85、.87 UA、.91、.92 CI、.93/.94/.96 UI、.89 UI 开关、.97 ProfileNameView/SmoothMenuPopup 跳过；.86 `e9f21d71` → 57、.97 `9abddacb` → 58、.88 `ae93b072`+.90 `889684ea` → 59、.89 `da293490` → 60、.95 `7970bd5e` → 61），
-  **选择性 backport 模式**：补丁 41–55、57–61 每块对应上游 SHA（见下表与 README；61 含 MyBox 自有 urltest 扩展），补丁 56 为自有新功能，树 = v26.12.12 + 62 块补丁 + 正式版身份。
+  上游已评估到 **v27.1.1.2-preview**（`c46e1994`；v27.1.1 `ee186074` = .97-preview + 文档/发布/贡献者，内置指南模块不取；v27.1.1.1-preview `4d81fe0e`+`701bcf1e` 与 v27.1.1.2-preview `c46e1994` 选择性 → 补丁 62，beta.8 升级与运行时配置导出不取）；补丁对应关系截至 **v26.12.12.97-preview**（.77 `b18f9c97`、.80、.81、.83 跳过；.82 `4e2c061d` 部分 → 补丁 55；.84 `f3df457e` 部分 → 并入补丁 40；.85、.87 UA、.91、.92 CI、.93/.94/.96 UI、.89 UI 开关、.97 ProfileNameView/SmoothMenuPopup 跳过；.86 `e9f21d71` → 57、.97 `9abddacb` → 58、.88 `ae93b072`+.90 `889684ea` → 59、.89 `da293490` → 60、.95 `7970bd5e` → 61），
+  **选择性 backport 模式**：补丁 41–55、57–62 每块对应上游 SHA（见下表与 README；61 含 MyBox 自有 urltest 扩展），补丁 56 为自有新功能，树 = v26.12.12 + 63 块补丁 + 正式版身份。
   26.12.12.5 / 2702 为 `b5ed8d2a`（run 52731401135）；26.12.12.4 / 2701 为 `1ca898a6`（run 52519626534）；26.12.12.3 / 2700 为 `214f001d`（run 52479473254）；
   26.12.12.2 / 2699 为 `d7f03a3a`（run 51572063949）；
   formal 历史不改写：换底包提交（26.12.12 / 2695，`41fc21cb`）叠在 26.12.1.16（`c2302af2`）之上，其后 .1 四轮、
-  .2 两轮、.3 一轮（补丁 41–52 + workflow，及补丁 40 修订）、.4 一轮（补丁 53 + workflow）、.5 一轮（补丁 54、补丁 40 修订、补丁 55 + workflow）、.6 一轮（补丁 36 快档、补丁 56、补丁 40 修订 + workflow、补丁 40 追加修订）、2704 一轮（补丁 56 闸门修订 + workflow）、2705 一轮（补丁 56 路由闸门/去重/强制门户修订 + workflow）、2706 一轮（补丁 57–61 + workflow）、2706 同版重编一轮（补丁 53 修订：亮屏后台通知栏测速 2 s/6 s + 新单测）、2707 一轮（只改版本标签 27.1.1.1 + workflow）、2707 同代码重编一轮（版本标签改 27.1.1 + workflow）、2707 同版修复一轮（补丁 40：复测结果显示，`472ee1fd`，run 53161969929）、2707 同版修复二（补丁 40：进度行只显示计数，`eccbfbf6`，run 53164988594）依次叠加
+  .2 两轮、.3 一轮（补丁 41–52 + workflow，及补丁 40 修订）、.4 一轮（补丁 53 + workflow）、.5 一轮（补丁 54、补丁 40 修订、补丁 55 + workflow）、.6 一轮（补丁 36 快档、补丁 56、补丁 40 修订 + workflow、补丁 40 追加修订）、2704 一轮（补丁 56 闸门修订 + workflow）、2705 一轮（补丁 56 路由闸门/去重/强制门户修订 + workflow）、2706 一轮（补丁 57–61 + workflow）、2706 同版重编一轮（补丁 53 修订：亮屏后台通知栏测速 2 s/6 s + 新单测）、2707 一轮（只改版本标签 27.1.1.1 + workflow）、2707 同代码重编一轮（版本标签改 27.1.1 + workflow）、2707 同版修复一轮（补丁 40：复测结果显示，`472ee1fd`，run 53161969929）、2707 同版修复二（补丁 40：进度行只显示计数，`eccbfbf6`，run 53164988594）、2708 一轮（补丁 62 + workflow，`22910086`，run 53304995213）依次叠加
 - 正式版修复后状态：26.12.1.16 / 2694，formal 分支 HEAD `c2302af2`（代码 `8bdd2c8f`
   + workflow 期望单独提交；26.12.1.15 为 `2670024c`，.14 为 `40aad30b`，.13 为 `27c8e94c`，
   .12 为 `0daaf0d6`，.9 为 `4e9e342b`），CI run（见 README 校验结果），APK
@@ -53,7 +58,7 @@
 ## 0. 补丁一览与顺序
 
 按顺序贴（文件名即顺序）。00a 必须最先；00 是测试版身份，正式版见第 5 节；
-15、16、17、18、19、20、21、22、23、24、25、26、27、28、29、30、31、33、34、35、36、37、38、39、40、41–61 是正式版修复/撤销/新增与上游选择性跟进（无 32 号），必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29 → 30 → 31 → 33 → 34 → 35 → 36 → 37 → 38 → 39 → 40 → 41 → 42 → 43 → 44 → 45 → 46 → 47 → 48 → 49 → 50 → 51 → 52 → 53 → 54 → 55 → 56 → 57 → 58 → 59 → 60 → 61 的顺序贴。补丁 43 升内核到 sing-box v1.15.0-beta.6，nb4a.properties 的 SINGBOX_VERSION 需同步改为 v1.15.0-beta.6（该文件不在补丁内）。
+15、16、17、18、19、20、21、22、23、24、25、26、27、28、29、30、31、33、34、35、36、37、38、39、40、41–62 是正式版修复/撤销/新增与上游选择性跟进（无 32 号），必须在 14 之后、按 15 → 16 → 17 → 18 → 19 → 20 → 21 → 22 → 23 → 24 → 25 → 26 → 27 → 28 → 29 → 30 → 31 → 33 → 34 → 35 → 36 → 37 → 38 → 39 → 40 → 41 → 42 → 43 → 44 → 45 → 46 → 47 → 48 → 49 → 50 → 51 → 52 → 53 → 54 → 55 → 56 → 57 → 58 → 59 → 60 → 61 → 62 的顺序贴。补丁 43 升内核到 sing-box v1.15.0-beta.6，nb4a.properties 的 SINGBOX_VERSION 需同步改为 v1.15.0-beta.6（该文件不在补丁内）。
 
 | 顺序 | 补丁 | 对应要求 | 说明 |
 |---|---|---|---|
@@ -120,6 +125,7 @@
 | 61 | 59-route-trace-fakedns-resolve.patch | 上游选择性跟进 26.12.12.7（2706），上游 ae93b072（.88）+ 889684ea（.90）净效果 | 21 文件：路由追踪 FakeIP 下不隐式解析、resolve 规则按自身 server/strategy 解析（BoxInstance.rulesContext）、纯 IP 规则无真实 IP 时报跳过、解析失败返回 resolve_failed；FakeDNS/解析目标说明改正；未取 .88 ConfigBuilder 隐式 resolve（.90 已删） |
 | 62 | 60-selector-startup-sync.patch | 上游选择性跟进 26.12.12.7（2706），上游 da293490（.89）选择器部分 | 3 文件：内核启动后立即选中当前配置 tag（仅 selector）；selector_OnProxySelected 节点已在运行时直接返回不改写 DataStore——**部分撤销补丁 54（.79）的更严守卫**；未取「隐藏卡片流量」UI |
 | 63 | 61-strategy-probe-speedup-tuning.patch | 上游选择性跟进 26.12.12.7（2706），上游 7970bd5e（.95）+ MyBox 扩展 | 23 文件：autoselect 按组 probe_concurrency(1–16)/probe_timeout(1–15 s)、失败成员快速复测（只复测冷启动/曾可用，≤2.5 s，已知不可用不复测）、统计页检测中 1 秒刷新；**扩展到最低延迟 urltest 组**（libcore/protocol/urltest `ProbeSettings`）；**留空保持 MyBox 默认 5 s（故障转移 3 s）/ 并发 autoselect 8、urltest 6，不跟随全局 URL 测试设置（偏离上游）**；UI「高级设置 → 健康检查与切换 → 检测超时/检测并发数」，loadbalance 策略隐藏；BalancerBean v13（仅设值时写） |
+| 64 | 62-upstream-27111-strategy-member-sync-awg-log-redaction.patch | 上游选择性跟进 27.1.1.1（2708），上游 4d81fe0e（v27.1.1.1-preview）+ 701bcf1e + c46e1994（v27.1.1.2-preview，仅 SendLog） | 25 文件：删除节点后运行中 autoselect 组同步成员（PROFILES_DELETED 广播 → BaseService 去抖同步；Go RemoveStrategyMembers/RemoveMembers；所有删除路径发通知，批量删除统一 ProfileManager.deleteProfiles）；MyBox 适配：SupportsStrategyMemberRemoval，仅 autoselect 在线删，最低延迟 urltest/负载均衡保持到重建；AmneziaWG 桥 Close 先 Down、流退出后再 Close；SendLog 脱敏加固 + SendLogRedactionTest。不取 beta.8 部分（go.mod、DeviceHostname、WireGuard 出站列表、IPMatchPTR、CreateEndpoint 桩）与运行时配置导出/排障 ZIP |
 
 无 32 号补丁：26.12.1.14 的 formal 提交直接标注 patch 33，编号照此走。
 无 12 号补丁：要求 12（连接时间）底包→test6 净 diff 为 0（.24 自带，test6 恢复），

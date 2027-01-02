@@ -267,6 +267,54 @@ workflow 用 `-PoverrideVersionCode=2696`），补丁集增至 **37 块**（00a�
   编辑按钮且弹「已取消更新」；取消后节点不被改动；取消后立刻重新更新
   正常；更新正常完成时取消按钮消失。
 
+## 27.1.1.1 / 2708（2027-01-02）：上游 v27.1.1.1/.2-preview 选择性跟进——策略组删除成员同步、AmneziaWG 关闭修复、日志脱敏加固（新增补丁 62）
+
+版本：versionName **27.1.1.1** / versionCode **2708**（nb4a `VERSION_NAME`/`PRE_VERSION_NAME` 27.1.1.1、`VERSION_CODE=645`；`LATEST_RELEASE_VERSION` 仍为 27.1.1）。
+内核不变：sing-box **v1.15.0-beta.6**（上游这两个 preview 升到 beta.8，go.mod 与所有依赖升级**不取**）。补丁数 62 → **63 块（00a–62）**。
+上游评估到 **v27.1.1.2-preview**（`c46e1994`）。一块补丁即可（三项都是上游小修复，互不依赖，拆开反而增加维护），命名为补丁 62。
+
+### 取了什么
+1. **上游 4d81fe0e（v27.1.1.1-preview）策略组删除成员同步**：
+   - 删除节点后，运行中的策略组不再检测、不再选用、不再锁定已删节点；统计页/通知/主节点跟踪按数据库实际成员显示。
+   - Kotlin：`Action.PROFILES_DELETED`（MyBox 包名 `com.ownbox.fork.PROFILES_DELETED`）；`BaseService` 注册该广播，100 ms 去抖后 `syncDeletedMembers`（启动中先等 connectingJob；成员被删空且数据库里已有替换成员、仍是当前配置时整体 reload）；`canReloadSelector` 遇到成员被删空的策略组不走 selector 快切；`StrategySnapshotHelper` 新增 `missingMembers`（去重后按 500 分批查 `ProxyDao.existingIds`，查询失败抛出、绝不当成删除）/`syncDeletedMembers`/`hasReplacementMembers`/`removeMembers`，快照读到已删成员时先同步再重读内核快照（701bcf1e 把 `removeMembers` 参数改为 `BoxInstance`）；`ConfigBuildResult.balancerMemberMap` 改 `@Volatile var`，整表替换发布给流量循环与在用节点跟踪。
+   - 所有删除路径在提交后各发一次通知：单个删除（`deleteProfile`，含编辑页删除与左滑撤销提交）、多选批量删除（补丁 58，改用新的 `ProfileManager.deleteProfiles`，去掉 `deleteProfile2`）、「删除不可用」、去重、清空分组、删除分组（单个/批量）、订阅更新删除（`RawUpdater`）。
+   - Go：`BoxInstance.RemoveStrategyMembers`（遍历所有 autoselect 组，含链式/规则引用的组；活动节点被删时 reset URL 测试客户端）；autoselect `RemoveMembers`（同时更新 scorer 顺序/成员、pin、活动节点并重新评估、被动学习记录、持久化），`outboundByTag` 已知 nil 不再从管理器回填，`All()`/`URLTest` 走 `prober.allTargets`（加 RLock），`shouldRetryFailedMember` 对已删成员返回 false，`InterfaceUpdated` 仅在已启动时转发；urltest `InterfaceUpdated` 增加 started/closed/pause-nil 守卫。
+   - 测试：Go `removal_test.go`（3 种模式删除 71/97 个备用、删 pin、删空；检测进行中删除不复活）、`TestInterfaceUpdateOutsideGroupLifetime`、根包 `strategy_member_removal_test.go`（上游 `TestRemoveStrategyMembersAcrossGroups` + MyBox 的 urltest 不支持断言）；Kotlin `StrategySnapshotTest` 2 例、`SpeedTestAndroidContractTest` 删除路径契约。
+2. **上游 701bcf1e AmneziaWG 桥关闭修复**：`Close` 先 `Down()` 立即释放对端与 UDP 套接字，等所有流（含未完成的隧道 DNS 写）退出后再异步 `Close()`，避免重载时 DNS 写入向已关闭通道发送而崩溃；`bridge_test` 增加关闭后拒绝握手、设备最终释放断言。
+3. **上游 c46e1994 只取日志脱敏加固**：`SendLog.redactLogText` 增加 PEM 私钥块、JSON 敏感字段（password/uuid/secret/token/private_key/public_key/peer_public_key/pre_shared_key/auth_str/auth/short_id/client_key）、敏感设置行（webdav*/mixedUsername/mixedPassword/clashApiSecret）、多行 dnsHosts 块脱敏；导出逻辑抽成 `buildRedactedLogText()`；新增 `SendLogRedactionTest`。
+
+### MyBox 适配（偏离上游之处）
+- **只有 AutoSelect 组（智能选择/优先级/故障转移）在运行中删成员**。上游所有策略组都是 autoselect；MyBox 的「最低延迟」是 urltest、负载均衡是 loadbalance，内核里无法在线删成员。新增 Go `BoxInstance.SupportsStrategyMemberRemoval(tag)`，Kotlin `removeMembers` 只裁剪 autoselect 组的成员表；最低延迟/负载均衡组保持现状（已删节点留到下次重建/重连，与 27.1.1 行为相同，不会把成员表裁掉却让内核继续测旧节点）。如需把最低延迟也做成在线删除，需要另做 urltest 的 RemoveMembers（未做）。
+- MyBox 的 scorer 没有上游的 `fastestTag`/`lastGoodTag`，改为清掉指向已删节点的 `prevActiveTag`。
+- 上游 `acceptReady` 的成员守卫不适用（MyBox 没有 `latency.go`），未取。
+- `All()` 在 prober 为 nil 时回退读 scorer 顺序（上游直接解引用）。
+- `StrategyStatsActivity`：节点名查询按 500 分批；成员为空时「全部检测」不可点（MyBox 无 `pinUpdating`）。
+- `AboutUpdateCheckTest`：正式版元数据断言改为 `LATEST_RELEASE_VERSION` ≤ 标签（27.1.1 ≤ 27.1.1.1），并加 27.1.1.1 用例（正式通道不提示更新）。注意：关于页手动「检查预览版更新」会把上游 v27.1.1.2-preview 判为更新（27.1.1.2 > 27.1.1.1），属预期提示，不影响正式通道。
+
+### 没取什么（及原因）
+- 4d81fe0e：`go.mod` 依赖升级与 sing-box beta.8 适配——`platform_box` `TailscaleHostname`→`DeviceHostname` 改名、`resetStatefulUDPTransports` 把 WireGuard 移到出站列表（保留我们的 endpoint 循环）、`ruleset_kind.go` 的 `IPMatchPTR` 及其测试、测试桩的 `CreateEndpoint`（beta.8 接口）；CHANGELOG/RELEASE_NOTES/nb4a。
+- c46e1994：运行时配置导出、排障 ZIP、`RuntimeConfigRedactor`/`RuntimeConfigSnapshotStore`/`DiagnosticExporter`、导出对话框与 UI/字符串、AIDL、`BoxInstance.kt`、`box.go` 生效配置及其测试——全部不取。
+- 其余上游提交（`0f3c5e8d` 生效配置序列化测试断言）只涉及未取部分，不取。
+
+### 交互审查
+- 补丁 61（.95 检测提速）：删除成员后快速复测不再针对已删成员（nil 守卫），`All()` 取实时成员；按组超时/并发不受影响；urltest 扩展部分因不在线删成员而不受影响。
+- 补丁 56/60（主节点/选择器跟踪）：`canReloadSelector` 多一条空策略组守卫；主节点跟踪读到的是整表替换后的成员表；选择器启动同步不变。
+- 补丁 53（BaseService/流量循环）：同步成功后 `looper.triggerWakeup()`，不改轮询档位。
+- 补丁 40（URL 测试重试）：复测在副本上进行，与删除同步无共享状态。
+- 补丁 58（多选删除）：改调 `ProfileManager.deleteProfiles`（单事务 + 一次通知），选中项清理逻辑相同；「删除不可用」「去重」同样改走它。
+- 无需用户决定的冲突。
+
+| 补丁 | 文件 | formal 提交 | 情况 |
+|---|---|---|---|
+| 62（新增） | `62-upstream-27111-strategy-member-sync-awg-log-redaction.patch` | `1b89f464` | 25 文件（app 14、libcore 11），内容如上 |
+
+### 校验结果（27.1.1.1 / 2708）
+- formal HEAD `22910086`（`eccbfbf6` 之上 `1b89f464` 代码 + nb4a + 单测、`22910086` workflow 期望，快进推送，非强推）。
+- **本地测试**：Go 1.26.11 + 官方 sing-box v1.15.0-beta.6（加仓库内 beta.6 补丁）下 `go test ./protocol/autoselect ./protocol/urltest ./protocol/appsticky ./protocol/loadbalance ./protocol/amneziawg` 与根包 `TestRemoveStrategyMembersAcrossGroups` 通过（本地无 cgo，`-race` 由 CI 跑）；Kotlin 单测由 CI 跑。
+- **重放校验**：全新 v26.12.12（`2febdba1`）按 00a → … → 61 → 62（不含 00）逐块 `git apply --check` + `git apply`，**63 块全部通过**；结果树与 formal `22910086` 相比只差正式版身份、workflow、nb4a 与 AboutUpdateCheckTest（与上次相同的文件集合），补丁 62 涉及的文件完全一致。
+- **CI**：Formal Artifact Only run **53304995213**（head `22910086`）通过（libcore Go `-race` 测试、LibCore 重新编译、`app:testPreviewDebugUnitTest`、`app:assemblePreviewRelease`、签名/身份/ABI 自检；versionName 27.1.1.1、versionCode 2708）。
+- **APK**：artifact `MyBox-27.1.1.1-arm64-v8a`（id `18469093162`，到期 `2027-01-09 21:50 CST`），**26,616,346 字节**，SHA256 `c47bc08ba43d6e360f8e8c90d8daa29b77dc376c6f59b5ec850afbb21bef2f63`（与 CI 的 sha256sums.txt 一致）。未真机测试。
+
 ## 27.1.1 / 2707 同版修复二（2027-01-02，不改版本号）：复测进度行只显示计数（补丁 40 重新生成，补丁 48 仅上下文重生成）
 
 **版本号不变**：versionName 27.1.1 / versionCode 2707（nb4a `VERSION_CODE=644`、workflow 均未改）。同一标签下现有三个不同 APK，按 sha256 区分（最新 `9efbdad3…`）。
